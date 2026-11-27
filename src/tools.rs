@@ -191,7 +191,12 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "field2d_convergence",
-            description: "Self-check of the 2D field solver: solves a problem with a known exact                           solution on a sequence of uniformly refined meshes and returns the                           observed convergence orders of the last two levels (P1 theory: L2                           error order 2, H1-seminorm order 1) plus the errors per level.                           Problem laplace_manufactured: Laplace equation on the unit square                           (1 m x 1 m), u = sin(pi x)·sinh(pi y)/sinh(pi). Units: m.",
+            description: "Self-check of the 2D field solver: solves a problem with a known exact \
+                          solution on a sequence of uniformly refined meshes and returns the \
+                          observed convergence orders of the last two levels (P1 theory: L2 \
+                          error order 2, H1-seminorm order 1) plus the errors per level. \
+                          Problem laplace_manufactured: Laplace equation on the unit square \
+                          (1 m x 1 m), u = sin(pi x)·sinh(pi y)/sinh(pi). Units: m.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
