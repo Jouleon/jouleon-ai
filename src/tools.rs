@@ -1,5 +1,14 @@
 //! Tool definitions shared by the AI assistant and the MCP server.
+//!
+//! Every tool only translates JSON arguments into `jouleon-core` calls and core results back into
+//! JSON. No physics is computed here (AGENTS.md rules 1 and 2). Core errors become tool errors
+//! that keep the core's message (see [`core_error`]).
 
+use jouleon_core::coupling::FixedPointOptions;
+use jouleon_core::losses::{Losses, MosfetParams};
+use jouleon_core::thermal::{
+    Cauer, CauerElement, Foster, FosterElement, HeatsinkDevice, SharedHeatsink,
+};
 use jouleon_core::topology::BuckOperatingPoint;
 use serde_json::{json, Value};
 
@@ -39,8 +48,135 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["v_in", "v_out", "i_out", "f_sw", "high_side", "low_side", "r_th_case_ambient"]
             }),
         },
+        ToolSpec {
+            name: "thermal_impedance",
+            description: "Transient thermal impedance Z_th(t) of a Foster network, \
+                          Z_th(t) = sum R_i·(1 - exp(-t/tau_i)), for a power step at t = 0, and the \
+                          steady-state thermal resistance R_th. Units: K/W, s.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "foster": foster_schema(),
+                    "times": times_schema()
+                },
+                "required": ["foster", "times"]
+            }),
+        },
+        ToolSpec {
+            name: "thermal_step_response",
+            description: "Junction temperature after a power step at t = 0 into a thermal network \
+                          (Cauer ladder or Foster network) that starts at ambient temperature: \
+                          T_j(t) = T_ambient + P·Z_th(t). Give exactly one of `cauer` or `foster`. \
+                          Units: W, °C, K/W, J/K, s.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "power_w": { "type": "number", "description": "Step power into the junction in W, from t = 0 on" },
+                    "t_ambient": { "type": "number", "description": "Ambient (reference and initial) temperature in °C", "default": 25 },
+                    "cauer": cauer_schema(),
+                    "foster": foster_schema(),
+                    "times": times_schema()
+                },
+                "required": ["power_w", "times"]
+            }),
+        },
+        ToolSpec {
+            name: "foster_to_cauer",
+            description: "Convert a Foster network to the equivalent Cauer ladder (same Z(s), Z_th(t) \
+                          and R_th). Returns the ladder stages ordered from the junction (stage k: \
+                          capacitance from node k to the reference, resistance from node k to node \
+                          k+1, the last resistance to the reference), R_th, and Z_th(t) of the \
+                          ladder at the given times. Units: K/W, J/K, s.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "foster": foster_schema(),
+                    "times": times_schema()
+                },
+                "required": ["foster"]
+            }),
+        },
+        ToolSpec {
+            name: "shared_heatsink_temperatures",
+            description: "Steady-state junction, case and heat-sink temperatures of several devices \
+                          on one heat sink (junction -R_th,jc- case -R_th,cs- sink -R_th,sa- ambient). \
+                          Device loss P = p_fixed_w + p_cond_25_w·(1 + alpha_per_k·(T_j - 25 °C)); \
+                          with temperature-dependent losses the electro-thermal fixed point is \
+                          solved and thermal runaway is reported as an error. \
+                          Units: W, °C, K/W, 1/K.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "t_ambient": { "type": "number", "description": "Ambient temperature in °C", "default": 25 },
+                    "r_th_sink_ambient": { "type": "number", "description": "Heat sink to ambient thermal resistance in K/W, > 0" },
+                    "devices": {
+                        "type": "array",
+                        "description": "Devices mounted on the heat sink (at least one)",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string", "description": "Name of the device, echoed in the result and in errors" },
+                                "p_fixed_w": { "type": "number", "description": "Temperature-independent loss (e.g. switching loss) in W, >= 0", "default": 0 },
+                                "p_cond_25_w": { "type": "number", "description": "Conduction loss at T_j = 25 °C in W, >= 0", "default": 0 },
+                                "alpha_per_k": { "type": "number", "description": "Linear temperature coefficient of the conduction loss (of R_DS(on)) in K^-1", "default": 0 },
+                                "r_th_jc": { "type": "number", "description": "Junction to case thermal resistance in K/W, > 0" },
+                                "r_th_case_sink": { "type": "number", "description": "Case to heat sink thermal resistance (interface material) in K/W, > 0" }
+                            },
+                            "required": ["r_th_jc", "r_th_case_sink"]
+                        }
+                    }
+                },
+                "required": ["r_th_sink_ambient", "devices"]
+            }),
+        },
     ]
 }
+
+/// Schema of a Foster network: list of `{ r_th, tau }`.
+fn foster_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Foster network elements (e.g. Z_th,jc from a datasheet)",
+        "items": {
+            "type": "object",
+            "properties": {
+                "r_th": { "type": "number", "description": "Thermal resistance of the element in K/W, >= 0" },
+                "tau": { "type": "number", "description": "Time constant of the element in s, > 0" }
+            },
+            "required": ["r_th", "tau"]
+        }
+    })
+}
+
+/// Schema of a Cauer ladder: list of `{ r_th, c_th }`, ordered from the junction.
+fn cauer_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Cauer ladder stages ordered from the junction; stage k has c_th from node k to the reference and r_th from node k to node k+1 (last stage: to the reference)",
+        "items": {
+            "type": "object",
+            "properties": {
+                "r_th": { "type": "number", "description": "Thermal resistance of the stage in K/W, > 0" },
+                "c_th": { "type": "number", "description": "Thermal capacitance of the stage node in J/K, > 0" }
+            },
+            "required": ["r_th", "c_th"]
+        }
+    })
+}
+
+/// Schema of a list of time points.
+fn times_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Time points after the power step in s (each finite and >= 0)",
+        "maxItems": MAX_TIMES,
+        "items": { "type": "number", "description": "Time after the power step in s" }
+    })
+}
+
+/// Largest accepted number of time points per call (keeps results small enough for an LLM).
+const MAX_TIMES: usize = 10_000;
 
 /// Executes a tool. Returns a JSON result or an error message for the caller.
 pub fn call(name: &str, args: &Value) -> Result<Value, String> {
@@ -57,6 +193,10 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
             }))
             .collect::<Vec<_>>())),
         "buck_losses" => buck_losses(args),
+        "thermal_impedance" => thermal_impedance(args),
+        "thermal_step_response" => thermal_step_response(args),
+        "foster_to_cauer" => foster_to_cauer(args),
+        "shared_heatsink_temperatures" => shared_heatsink_temperatures(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -95,13 +235,282 @@ fn buck_losses(args: &Value) -> Result<Value, String> {
             (hs.z_th_jc.r_th() + r_ca, ls.z_th_jc.r_th() + r_ca),
             t_a,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
     Ok(json!({
         "duty": op.duty(),
         "high_side": { "conduction_w": r.losses.high_side.conduction, "switching_w": r.losses.high_side.switching, "t_j_c": r.t_j_high_side },
         "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side },
         "total_w": r.losses.total(),
         "efficiency_switches_only": (op.v_out * op.i_out) / (op.v_out * op.i_out + r.losses.total()),
+    }))
+}
+
+/// Turns a core error into a tool error. The core's message is kept and, for the electro-thermal
+/// errors, followed by what it means for the user. `devices` names the devices in the order the
+/// core indexes them (used for [`jouleon_core::Error::ThermalRunaway`]).
+fn core_error(e: jouleon_core::Error, devices: &[&str]) -> String {
+    use jouleon_core::Error;
+    match &e {
+        Error::ThermalRunaway { device, .. } => {
+            let name = devices
+                .get(*device)
+                .map(|n| format!(" (`{n}`)"))
+                .unwrap_or_default();
+            format!(
+                "{e}{name}. No stable operating point exists: the electro-thermal loop gain \
+                 (thermal resistance × dP/dT_j) is >= 1. Reduce the losses or the thermal \
+                 resistances."
+            )
+        }
+        Error::NoConvergence { .. } => format!(
+            "{e}. The electro-thermal iteration found no stable operating point; most likely \
+             thermal runaway (loop gain thermal resistance × dP/dT_j >= 1). Reduce the losses or \
+             the thermal resistances."
+        ),
+        _ => e.to_string(),
+    }
+}
+
+/// Array argument `key`, or an error.
+fn array<'a>(args: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing array: {key}"))
+}
+
+/// Number `key` of the array entry `what[k]`.
+fn item_num(
+    item: &Value,
+    what: &str,
+    k: usize,
+    key: &str,
+    default: Option<f64>,
+) -> Result<f64, String> {
+    num(item, key, default).map_err(|_| format!("{what}[{k}]: missing number: {key}"))
+}
+
+/// Parses `[{ "r_th": K/W, "tau": s }, ...]` into a validated core [`Foster`] network.
+fn foster_arg(args: &Value, key: &str) -> Result<Foster, String> {
+    let elements = array(args, key)?
+        .iter()
+        .enumerate()
+        .map(|(k, e)| {
+            Ok(FosterElement {
+                r: item_num(e, key, k, "r_th", None)?,
+                tau: item_num(e, key, k, "tau", None)?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if elements.is_empty() {
+        return Err(format!("{key}: needs at least one element"));
+    }
+    Foster::new(elements).map_err(|e| core_error(e, &[]))
+}
+
+/// Parses `[{ "r_th": K/W, "c_th": J/K }, ...]` into a validated core [`Cauer`] ladder.
+fn cauer_arg(args: &Value, key: &str) -> Result<Cauer, String> {
+    let elements = array(args, key)?
+        .iter()
+        .enumerate()
+        .map(|(k, e)| {
+            Ok(CauerElement {
+                r: item_num(e, key, k, "r_th", None)?,
+                c: item_num(e, key, k, "c_th", None)?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if elements.is_empty() {
+        return Err(format!("{key}: needs at least one stage"));
+    }
+    Cauer::new(elements).map_err(|e| core_error(e, &[]))
+}
+
+/// Parses the `times` argument: finite, `>= 0` s, at most [`MAX_TIMES`] entries.
+fn times_arg(args: &Value) -> Result<Vec<f64>, String> {
+    let raw = array(args, "times")?;
+    if raw.len() > MAX_TIMES {
+        return Err(format!(
+            "times: at most {MAX_TIMES} entries, got {}",
+            raw.len()
+        ));
+    }
+    raw.iter()
+        .enumerate()
+        .map(|(k, t)| match t.as_f64() {
+            Some(t) if t.is_finite() && t >= 0.0 => Ok(t),
+            _ => Err(format!(
+                "times[{k}]: must be a finite number >= 0 s, got {t}"
+            )),
+        })
+        .collect()
+}
+
+/// `thermal_impedance`: core [`Foster::z_th`] and [`Foster::r_th`].
+fn thermal_impedance(args: &Value) -> Result<Value, String> {
+    let foster = foster_arg(args, "foster")?;
+    let times = times_arg(args)?;
+    let z_th: Vec<f64> = times.iter().map(|&t| foster.z_th(t)).collect();
+    Ok(json!({ "r_th": foster.r_th(), "z_th": z_th, "units": { "r_th": "K/W", "z_th": "K/W" } }))
+}
+
+/// `thermal_step_response`: Z_th(t) from the core (a Cauer ladder through its exact modal
+/// equivalent [`Cauer::to_foster`]), scaled by the step power: T_j = T_a + P·Z_th(t).
+fn thermal_step_response(args: &Value) -> Result<Value, String> {
+    let p = num(args, "power_w", None)?;
+    let t_a = num(args, "t_ambient", Some(25.0))?;
+    let times = times_arg(args)?;
+    let foster = match (args.get("cauer"), args.get("foster")) {
+        (Some(_), None) => cauer_arg(args, "cauer")?
+            .to_foster()
+            .map_err(|e| core_error(e, &[]))?,
+        (None, Some(_)) => foster_arg(args, "foster")?,
+        _ => return Err("give exactly one of `cauer` or `foster`".into()),
+    };
+    let z_th: Vec<f64> = times.iter().map(|&t| foster.z_th(t)).collect();
+    let t_j: Vec<f64> = z_th.iter().map(|z| t_a + p * z).collect();
+    Ok(json!({
+        "t_j_c": t_j,
+        "z_th": z_th,
+        "r_th": foster.r_th(),
+        "units": { "t_j_c": "°C", "z_th": "K/W", "r_th": "K/W" },
+    }))
+}
+
+/// `foster_to_cauer`: core [`Foster::to_cauer`], Z_th(t) of the resulting ladder via
+/// [`Cauer::to_foster`] (computed from the Cauer network, not copied from the input).
+fn foster_to_cauer(args: &Value) -> Result<Value, String> {
+    let foster = foster_arg(args, "foster")?;
+    let times = match args.get("times") {
+        Some(_) => times_arg(args)?,
+        None => Vec::new(),
+    };
+    let cauer = foster.to_cauer().map_err(|e| core_error(e, &[]))?;
+    let back = cauer.to_foster().map_err(|e| core_error(e, &[]))?;
+    let z_th: Vec<f64> = times.iter().map(|&t| back.z_th(t)).collect();
+    let stages: Vec<Value> = cauer
+        .elements
+        .iter()
+        .map(|e| json!({ "r_th": e.r, "c_th": e.c }))
+        .collect();
+    Ok(json!({
+        "r_th": cauer.r_th(),
+        "cauer": stages,
+        "z_th": z_th,
+        "units": { "r_th": "K/W", "cauer.r_th": "K/W", "cauer.c_th": "J/K", "z_th": "K/W" },
+    }))
+}
+
+/// One parsed device of `shared_heatsink_temperatures`.
+struct DeviceArg {
+    id: String,
+    /// Loss model: conduction part as the core's linear R_DS(on) law, see [`device_loss`].
+    fet: MosfetParams,
+    /// Temperature-independent loss in W.
+    p_fixed: f64,
+}
+
+/// Loss of a device in W at junction temperature `t_j` in °C, evaluated with the core's MOSFET
+/// model: conduction loss `I_rms²·R_DS(on)(T_j)` with `R_DS(on)(T_j) = R_25·(1 + α·(T_j − 25 °C))`
+/// ([`MosfetParams::conduction_loss`]), normalised to `I_rms = 1 A` so that `R_25` in Ω equals
+/// `p_cond_25_w` in W, plus the fixed loss ([`Losses::total`]).
+fn device_loss(d: &DeviceArg, t_j: f64) -> f64 {
+    Losses {
+        conduction: d.fet.conduction_loss(1.0, t_j),
+        switching: d.p_fixed,
+    }
+    .total()
+}
+
+/// `shared_heatsink_temperatures`: core [`SharedHeatsink::temperatures`] for fixed losses,
+/// [`SharedHeatsink::solve_coupled`] (electro-thermal fixed point with runaway detection) for
+/// temperature-dependent losses.
+fn shared_heatsink_temperatures(args: &Value) -> Result<Value, String> {
+    let t_a = num(args, "t_ambient", Some(25.0))?;
+    let r_sa = num(args, "r_th_sink_ambient", None)?;
+    let raw = array(args, "devices")?;
+    let mut devices = Vec::with_capacity(raw.len());
+    let mut mounted = Vec::with_capacity(raw.len());
+    for (k, d) in raw.iter().enumerate() {
+        let p_fixed = item_num(d, "devices", k, "p_fixed_w", Some(0.0))?;
+        let p_c25 = item_num(d, "devices", k, "p_cond_25_w", Some(0.0))?;
+        let alpha = item_num(d, "devices", k, "alpha_per_k", Some(0.0))?;
+        if p_fixed < 0.0 || p_c25 < 0.0 {
+            return Err(format!(
+                "devices[{k}]: p_fixed_w = {p_fixed} W and p_cond_25_w = {p_c25} W must be >= 0"
+            ));
+        }
+        let r_jc = item_num(d, "devices", k, "r_th_jc", None)?;
+        mounted.push(HeatsinkDevice {
+            // Steady state uses only R_th,jc = Σ R_i; the time constant is not used (any τ > 0).
+            junction_case: Foster {
+                elements: vec![FosterElement { r: r_jc, tau: 1.0 }],
+            },
+            r_case_sink: item_num(d, "devices", k, "r_th_case_sink", None)?,
+        });
+        devices.push(DeviceArg {
+            id: d
+                .get("id")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("device {k}"), str::to_owned),
+            fet: MosfetParams {
+                r_ds_on_25: p_c25,
+                r_ds_on_tc: alpha,
+                e_on_ref: 0.0,
+                e_off_ref: 0.0,
+                i_ref: 1.0,
+                v_ref: 1.0,
+            },
+            p_fixed,
+        });
+    }
+    let names: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+    let sink = SharedHeatsink {
+        devices: mounted,
+        r_sink_ambient: r_sa,
+    };
+    let temperature_dependent = devices
+        .iter()
+        .any(|d| d.fet.r_ds_on_25 != 0.0 && d.fet.r_ds_on_tc != 0.0);
+    let (temps, powers) = if temperature_dependent {
+        let (temps, res) = sink
+            .solve_coupled(
+                |t_j| {
+                    Ok(devices
+                        .iter()
+                        .zip(t_j)
+                        .map(|(d, &t)| device_loss(d, t))
+                        .collect())
+                },
+                t_a,
+                &FixedPointOptions::default(),
+            )
+            .map_err(|e| core_error(e, &names))?;
+        (temps, res.losses)
+    } else {
+        // Losses do not depend on T_j: evaluate them once, then one linear network solve.
+        let p: Vec<f64> = devices.iter().map(|d| device_loss(d, 25.0)).collect();
+        let temps = sink
+            .temperatures(&p, t_a)
+            .map_err(|e| core_error(e, &names))?;
+        (temps, p)
+    };
+    let out: Vec<Value> = devices
+        .iter()
+        .enumerate()
+        .map(|(k, d)| {
+            json!({
+                "id": d.id,
+                "t_j_c": temps.t_j[k],
+                "t_case_c": temps.t_case[k],
+                "power_w": powers[k],
+            })
+        })
+        .collect();
+    Ok(json!({
+        "t_ambient_c": t_a,
+        "t_sink_c": temps.t_sink,
+        "devices": out,
+        "total_w": powers.iter().sum::<f64>(),
     }))
 }
 
@@ -134,5 +543,242 @@ mod tests {
     #[test]
     fn missing_argument_is_an_error() {
         assert!(call("buck_losses", &json!({ "v_in": 48 })).is_err());
+    }
+
+    fn foster3() -> Value {
+        json!([{ "r_th": 0.05, "tau": 1e-4 }, { "r_th": 0.15, "tau": 2e-3 }, { "r_th": 0.3, "tau": 0.05 }])
+    }
+
+    fn core_foster3() -> Foster {
+        Foster::new(vec![
+            FosterElement { r: 0.05, tau: 1e-4 },
+            FosterElement { r: 0.15, tau: 2e-3 },
+            FosterElement { r: 0.3, tau: 0.05 },
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn thermal_impedance_passes_core_values_through() {
+        let r = call(
+            "thermal_impedance",
+            &json!({ "foster": foster3(), "times": [0.0, 1e-3, 1.0] }),
+        )
+        .unwrap();
+        let f = core_foster3();
+        assert_eq!(r["r_th"].as_f64().unwrap(), f.r_th());
+        for (k, t) in [0.0, 1e-3, 1.0].into_iter().enumerate() {
+            assert_eq!(r["z_th"][k].as_f64().unwrap(), f.z_th(t));
+        }
+    }
+
+    #[test]
+    fn thermal_impedance_rejects_bad_input() {
+        for args in [
+            json!({ "times": [0.0] }),
+            json!({ "foster": [], "times": [0.0] }),
+            json!({ "foster": foster3() }),
+            json!({ "foster": [{ "r_th": 0.1 }], "times": [0.0] }),
+            json!({ "foster": [{ "r_th": 0.1, "tau": 0.0 }], "times": [0.0] }),
+            json!({ "foster": [{ "r_th": -0.1, "tau": 1.0 }], "times": [0.0] }),
+            json!({ "foster": foster3(), "times": [-1.0] }),
+            json!({ "foster": foster3(), "times": ["1 ms"] }),
+        ] {
+            assert!(
+                call("thermal_impedance", &args).is_err(),
+                "accepted: {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn step_response_passes_core_values_through() {
+        let cauer = Cauer::new(vec![
+            CauerElement { r: 0.3, c: 0.01 },
+            CauerElement { r: 0.5, c: 0.2 },
+        ])
+        .unwrap();
+        let times = [0.0, 1e-3, 0.1, 10.0];
+        let r = call(
+            "thermal_step_response",
+            &json!({ "power_w": 20.0, "t_ambient": 40.0, "times": times,
+                     "cauer": [{ "r_th": 0.3, "c_th": 0.01 }, { "r_th": 0.5, "c_th": 0.2 }] }),
+        )
+        .unwrap();
+        for (k, &t) in times.iter().enumerate() {
+            let z = cauer.z_th(t).unwrap();
+            assert_eq!(r["z_th"][k].as_f64().unwrap(), z);
+            assert_eq!(r["t_j_c"][k].as_f64().unwrap(), 40.0 + 20.0 * z);
+        }
+        // Foster input uses Foster::z_th directly; t_ambient defaults to 25 °C.
+        let r = call(
+            "thermal_step_response",
+            &json!({ "power_w": 10.0, "times": [1e-3], "foster": foster3() }),
+        )
+        .unwrap();
+        assert_eq!(
+            r["t_j_c"][0].as_f64().unwrap(),
+            25.0 + 10.0 * core_foster3().z_th(1e-3)
+        );
+    }
+
+    #[test]
+    fn step_response_rejects_bad_input() {
+        let cauer = json!([{ "r_th": 0.8, "c_th": 0.025 }]);
+        for args in [
+            json!({ "power_w": 1.0, "times": [0.0] }),
+            json!({ "power_w": 1.0, "times": [0.0], "cauer": cauer, "foster": foster3() }),
+            json!({ "times": [0.0], "cauer": cauer }),
+            json!({ "power_w": 1.0, "cauer": cauer }),
+            json!({ "power_w": 1.0, "times": [0.0], "cauer": [{ "r_th": 0.8, "c_th": 0.0 }] }),
+            json!({ "power_w": 1.0, "times": [0.0], "cauer": [{ "r_th": 0.8 }] }),
+        ] {
+            assert!(
+                call("thermal_step_response", &args).is_err(),
+                "accepted: {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn foster_to_cauer_passes_core_values_through() {
+        let r = call(
+            "foster_to_cauer",
+            &json!({ "foster": foster3(), "times": [1e-3] }),
+        )
+        .unwrap();
+        let cauer = core_foster3().to_cauer().unwrap();
+        assert_eq!(r["cauer"].as_array().unwrap().len(), cauer.elements.len());
+        for (k, e) in cauer.elements.iter().enumerate() {
+            assert_eq!(r["cauer"][k]["r_th"].as_f64().unwrap(), e.r);
+            assert_eq!(r["cauer"][k]["c_th"].as_f64().unwrap(), e.c);
+        }
+        assert_eq!(r["r_th"].as_f64().unwrap(), cauer.r_th());
+        assert_eq!(r["z_th"][0].as_f64().unwrap(), cauer.z_th(1e-3).unwrap());
+        // `times` is optional.
+        let r = call("foster_to_cauer", &json!({ "foster": foster3() })).unwrap();
+        assert_eq!(r["z_th"], json!([]));
+    }
+
+    #[test]
+    fn foster_to_cauer_rejects_bad_input() {
+        for args in [
+            json!({}),
+            json!({ "foster": [] }),
+            json!({ "foster": [{ "tau": 1.0 }] }),
+            json!({ "foster": foster3(), "times": [f64::MAX, -0.5] }),
+        ] {
+            assert!(call("foster_to_cauer", &args).is_err(), "accepted: {args}");
+        }
+    }
+
+    fn heatsink_device(r_jc: f64, r_cs: f64) -> HeatsinkDevice {
+        HeatsinkDevice {
+            junction_case: Foster::new(vec![FosterElement { r: r_jc, tau: 1.0 }]).unwrap(),
+            r_case_sink: r_cs,
+        }
+    }
+
+    #[test]
+    fn shared_heatsink_fixed_losses_pass_core_values_through() {
+        let r = call(
+            "shared_heatsink_temperatures",
+            &json!({ "t_ambient": 40.0, "r_th_sink_ambient": 0.5, "devices": [
+                { "id": "A", "p_fixed_w": 10.0, "r_th_jc": 0.5, "r_th_case_sink": 0.2 },
+                { "p_fixed_w": 15.0, "p_cond_25_w": 5.0, "r_th_jc": 0.4, "r_th_case_sink": 0.1 }
+            ] }),
+        )
+        .unwrap();
+        let sink = SharedHeatsink {
+            devices: vec![heatsink_device(0.5, 0.2), heatsink_device(0.4, 0.1)],
+            r_sink_ambient: 0.5,
+        };
+        let t = sink.temperatures(&[10.0, 20.0], 40.0).unwrap();
+        assert_eq!(r["t_sink_c"].as_f64().unwrap(), t.t_sink);
+        for k in 0..2 {
+            assert_eq!(r["devices"][k]["t_j_c"].as_f64().unwrap(), t.t_j[k]);
+            assert_eq!(r["devices"][k]["t_case_c"].as_f64().unwrap(), t.t_case[k]);
+        }
+        assert_eq!(r["devices"][0]["id"], "A");
+        assert_eq!(r["devices"][1]["id"], "device 1");
+        assert_eq!(r["devices"][1]["power_w"].as_f64().unwrap(), 20.0);
+        assert_eq!(r["total_w"].as_f64().unwrap(), 30.0);
+    }
+
+    #[test]
+    fn shared_heatsink_coupled_passes_core_values_through() {
+        let args = json!({ "t_ambient": 40.0, "r_th_sink_ambient": 0.4, "devices": [
+            { "p_fixed_w": 20.0, "p_cond_25_w": 8.0, "alpha_per_k": 0.007, "r_th_jc": 0.5, "r_th_case_sink": 0.2 }
+        ] });
+        let r = call("shared_heatsink_temperatures", &args).unwrap();
+        let sink = SharedHeatsink {
+            devices: vec![heatsink_device(0.5, 0.2)],
+            r_sink_ambient: 0.4,
+        };
+        let fet = MosfetParams {
+            r_ds_on_25: 8.0,
+            r_ds_on_tc: 0.007,
+            e_on_ref: 0.0,
+            e_off_ref: 0.0,
+            i_ref: 1.0,
+            v_ref: 1.0,
+        };
+        let (t, res) = sink
+            .solve_coupled(
+                |t_j| Ok(vec![20.0 + fet.conduction_loss(1.0, t_j[0])]),
+                40.0,
+                &FixedPointOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(r["devices"][0]["t_j_c"].as_f64().unwrap(), t.t_j[0]);
+        assert_eq!(r["devices"][0]["power_w"].as_f64().unwrap(), res.losses[0]);
+        assert_eq!(r["t_sink_c"].as_f64().unwrap(), t.t_sink);
+    }
+
+    #[test]
+    fn shared_heatsink_runaway_is_a_clear_error() {
+        // Loop gain R_th·P_c25·alpha = 2.5 K/W · 40 W · 0.02 1/K = 2 >= 1 (single device).
+        let err = call(
+            "shared_heatsink_temperatures",
+            &json!({ "r_th_sink_ambient": 2.0, "devices": [
+                { "id": "Q7", "p_cond_25_w": 40.0, "alpha_per_k": 0.02, "r_th_jc": 0.3, "r_th_case_sink": 0.2 }
+            ] }),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("thermal runaway"), "{err}");
+        assert!(err.contains("`Q7`"), "{err}");
+        assert!(err.contains("No stable operating point"), "{err}");
+    }
+
+    #[test]
+    fn shared_heatsink_rejects_bad_input() {
+        let dev = json!({ "p_fixed_w": 1.0, "r_th_jc": 0.5, "r_th_case_sink": 0.2 });
+        for args in [
+            json!({ "devices": [dev] }),
+            json!({ "r_th_sink_ambient": 0.4 }),
+            json!({ "r_th_sink_ambient": 0.4, "devices": [] }),
+            json!({ "r_th_sink_ambient": 0.0, "devices": [dev] }),
+            json!({ "r_th_sink_ambient": 0.4, "devices": [{ "r_th_jc": 0.5 }] }),
+            json!({ "r_th_sink_ambient": 0.4, "devices": [{ "r_th_jc": 0.0, "r_th_case_sink": 0.2 }] }),
+            json!({ "r_th_sink_ambient": 0.4, "devices": [{ "p_fixed_w": -1.0, "r_th_jc": 0.5, "r_th_case_sink": 0.2 }] }),
+            json!({ "r_th_sink_ambient": 0.4, "t_ambient": -300.0, "devices": [dev] }),
+        ] {
+            assert!(
+                call("shared_heatsink_temperatures", &args).is_err(),
+                "accepted: {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_convergence_error_explains_runaway() {
+        let msg = core_error(jouleon_core::Error::NoConvergence { iterations: 500 }, &[]);
+        assert!(
+            msg.starts_with("no convergence after 500 iterations"),
+            "{msg}"
+        );
+        assert!(msg.contains("thermal runaway"), "{msg}");
+        let msg = core_error(jouleon_core::Error::SingularMatrix, &[]);
+        assert_eq!(msg, jouleon_core::Error::SingularMatrix.to_string());
     }
 }
