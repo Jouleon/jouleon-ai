@@ -3,9 +3,12 @@
 //! - [`tools`]: the tool definitions that both the built-in AI assistant and the MCP server use.
 //!   There is exactly one definition per tool, so the assistant and external agents see the same
 //!   capabilities. The AI never calculates numbers itself; it calls these tools.
+//! - [`reference`]: runner for the reference cases in `tests/reference/` (used by the test suite
+//!   and `jouleon check`).
 //! - [`LlmBackend`]: abstraction over language model providers. Phase 5 adds a local backend
 //!   (llama.cpp) and an optional, opt-in cloud backend.
 
+pub mod reference;
 pub mod tools;
 
 /// A chat message for an LLM backend.
