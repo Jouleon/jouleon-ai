@@ -5,11 +5,11 @@
 //! that keep the core's message (see [`core_error`]).
 
 use jouleon_core::coupling::FixedPointOptions;
-use jouleon_core::losses::{Losses, MosfetParams};
+use jouleon_core::losses::{DiodeParams, EnergyScaling, IgbtParams, Losses, MosfetParams};
 use jouleon_core::thermal::{
     Cauer, CauerElement, Foster, FosterElement, HeatsinkDevice, SharedHeatsink,
 };
-use jouleon_core::topology::BuckOperatingPoint;
+use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
 use serde_json::{json, Value};
 
 /// Description of a tool with a JSON schema for its input.
@@ -46,6 +46,65 @@ pub fn specs() -> Vec<ToolSpec> {
                     "r_th_case_ambient": { "type": "number", "description": "Case to ambient thermal resistance per switch in K/W" }
                 },
                 "required": ["v_in", "v_out", "i_out", "f_sw", "high_side", "low_side", "r_th_case_ambient"]
+            }),
+        },
+        ToolSpec {
+            name: "half_bridge_losses",
+            description: "Calculate conduction and switching losses and junction temperatures of a \
+                          synchronous DC-DC half bridge (MOSFET leg with inductor) in buck or boost \
+                          mode, with electro-thermal coupling. The sign of the inductor current at \
+                          each commutation decides which switch switches hard. Units: V, A, Hz, °C, K/W.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "v_dc": { "type": "number", "description": "DC-link (high-side) voltage in V, > 0" },
+                    "v_out": { "type": "number", "description": "Voltage at the inductor's far terminal in V, 0 < v_out < v_dc" },
+                    "i_l_avg": { "type": "number", "description": "Signed average inductor current in A, positive out of the switch node (buck mode), negative for boost mode" },
+                    "i_ripple": { "type": "number", "description": "Peak-to-peak inductor ripple in A, >= 0", "default": 0 },
+                    "f_sw": { "type": "number", "description": "Switching frequency in Hz" },
+                    "high_side": { "type": "string", "description": "Component id of the high-side switch" },
+                    "low_side": { "type": "string", "description": "Component id of the low-side switch" },
+                    "t_ambient": { "type": "number", "description": "Ambient temperature in °C", "default": 25 },
+                    "r_th_case_ambient": { "type": "number", "description": "Case to ambient thermal resistance per switch in K/W" }
+                },
+                "required": ["v_dc", "v_out", "i_l_avg", "f_sw", "high_side", "low_side", "r_th_case_ambient"]
+            }),
+        },
+        ToolSpec {
+            name: "b6_losses",
+            description: "Calculate the conduction and switching losses of one IGBT and one diode of a \
+                          two-level three-phase B6 inverter with sinusoidal PWM (m <= 1) at a given \
+                          junction temperature, and the bridge total 6·(P_IGBT + P_diode). Linear \
+                          on-state characteristics, switching energies scaled linearly with current \
+                          and voltage. Units: V, A, Hz, °C, Ω, J.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "v_dc": { "type": "number", "description": "DC-link voltage in V, > 0" },
+                    "i_peak": { "type": "number", "description": "Peak phase current in A, >= 0" },
+                    "m": { "type": "number", "description": "Modulation index in 1, 0 <= m <= 1" },
+                    "cos_phi": { "type": "number", "description": "Displacement power factor cos φ in 1, -1 <= cos φ <= 1 (negative: generator mode)" },
+                    "f_sw": { "type": "number", "description": "Switching frequency in Hz" },
+                    "t_j": { "type": "number", "description": "Junction temperature of IGBT and diode in °C" },
+                    "device": {
+                        "type": "object",
+                        "description": "IGBT with antiparallel diode, datasheet values at t_j",
+                        "properties": {
+                            "id": { "type": "string", "description": "Name of the device (informational)" },
+                            "u_ce0": { "type": "number", "description": "IGBT collector-emitter threshold voltage V_CE0 in V, >= 0" },
+                            "r_ce": { "type": "number", "description": "IGBT slope resistance r_CE in Ω, >= 0" },
+                            "u_f0": { "type": "number", "description": "Diode forward threshold voltage V_F0 in V, >= 0" },
+                            "r_f": { "type": "number", "description": "Diode forward slope resistance r_F in Ω, >= 0" },
+                            "e_on_ref": { "type": "number", "description": "IGBT turn-on energy at i_ref and v_ref in J, >= 0" },
+                            "e_off_ref": { "type": "number", "description": "IGBT turn-off energy at i_ref and v_ref in J, >= 0" },
+                            "e_rec_ref": { "type": "number", "description": "Diode reverse-recovery energy at i_ref and v_ref in J, >= 0" },
+                            "i_ref": { "type": "number", "description": "Test current of the switching energies in A, > 0" },
+                            "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0" }
+                        },
+                        "required": ["u_ce0", "r_ce", "u_f0", "r_f", "e_on_ref", "e_off_ref", "e_rec_ref", "i_ref", "v_ref"]
+                    }
+                },
+                "required": ["v_dc", "i_peak", "m", "cos_phi", "f_sw", "t_j", "device"]
             }),
         },
         ToolSpec {
@@ -193,6 +252,8 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
             }))
             .collect::<Vec<_>>())),
         "buck_losses" => buck_losses(args),
+        "half_bridge_losses" => half_bridge_losses(args),
+        "b6_losses" => b6_losses(args),
         "thermal_impedance" => thermal_impedance(args),
         "thermal_step_response" => thermal_step_response(args),
         "foster_to_cauer" => foster_to_cauer(args),
@@ -242,6 +303,87 @@ fn buck_losses(args: &Value) -> Result<Value, String> {
         "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side },
         "total_w": r.losses.total(),
         "efficiency_switches_only": (op.v_out * op.i_out) / (op.v_out * op.i_out + r.losses.total()),
+    }))
+}
+
+fn half_bridge_losses(args: &Value) -> Result<Value, String> {
+    let op = HalfBridgeOperatingPoint {
+        v_dc: num(args, "v_dc", None)?,
+        v_out: num(args, "v_out", None)?,
+        i_l_avg: num(args, "i_l_avg", None)?,
+        i_ripple: num(args, "i_ripple", Some(0.0))?,
+        f_sw: num(args, "f_sw", None)?,
+    };
+    let hs = part(args, "high_side")?;
+    let ls = part(args, "low_side")?;
+    let r_ca = num(args, "r_th_case_ambient", None)?;
+    let t_a = num(args, "t_ambient", Some(25.0))?;
+    let r = op
+        .losses_coupled(
+            &hs.electrical,
+            &ls.electrical,
+            (hs.z_th_jc.r_th() + r_ca, ls.z_th_jc.r_th() + r_ca),
+            t_a,
+        )
+        .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
+    let side = |s: &jouleon_core::topology::HalfBridgeSwitch, t_j: f64| {
+        json!({
+            "i_rms_a": s.i_rms,
+            "i_avg_a": s.i_avg,
+            "conduction_w": s.losses.conduction,
+            "switching_w": s.losses.switching,
+            "t_j_c": t_j,
+        })
+    };
+    Ok(json!({
+        "duty": r.losses.duty,
+        "high_side": side(&r.losses.high_side, r.t_j_high_side),
+        "low_side": side(&r.losses.low_side, r.t_j_low_side),
+        "total_w": r.losses.total(),
+    }))
+}
+
+fn b6_losses(args: &Value) -> Result<Value, String> {
+    let op = B6OperatingPoint {
+        v_dc: num(args, "v_dc", None)?,
+        i_peak: num(args, "i_peak", None)?,
+        m: num(args, "m", None)?,
+        cos_phi: num(args, "cos_phi", None)?,
+        f_sw: num(args, "f_sw", None)?,
+    };
+    let t_j = num(args, "t_j", None)?;
+    let d = args
+        .get("device")
+        .filter(|d| d.is_object())
+        .ok_or("missing object: device")?;
+    let field = |key: &str| num(d, key, None).map_err(|e| format!("device: {e}"));
+    let scaling = EnergyScaling::linear(field("i_ref")?, field("v_ref")?, t_j);
+    let igbt = IgbtParams {
+        t_j_ref: t_j,
+        v_ce0_ref: field("u_ce0")?,
+        v_ce0_tc: 0.0,
+        r_ce_ref: field("r_ce")?,
+        r_ce_tc: 0.0,
+        e_on_ref: field("e_on_ref")?,
+        e_off_ref: field("e_off_ref")?,
+        e_scaling: scaling.clone(),
+    };
+    let diode = DiodeParams {
+        t_j_ref: t_j,
+        v_f0_ref: field("u_f0")?,
+        v_f0_tc: 0.0,
+        r_f_ref: field("r_f")?,
+        r_f_tc: 0.0,
+        e_rec_ref: field("e_rec_ref")?,
+        e_scaling: scaling,
+    };
+    let r = op
+        .losses(&igbt, &diode, t_j, t_j)
+        .map_err(|e| core_error(e, &[]))?;
+    Ok(json!({
+        "igbt": { "conduction_w": r.igbt.conduction, "switching_w": r.igbt.switching },
+        "diode": { "conduction_w": r.diode.conduction, "switching_w": r.diode.switching },
+        "total_w": r.total(),
     }))
 }
 
@@ -538,6 +680,95 @@ mod tests {
         .unwrap();
         assert!(r["total_w"].as_f64().unwrap() > 0.0);
         assert!(r["high_side"]["t_j_c"].as_f64().unwrap() > 25.0);
+    }
+
+    #[test]
+    fn half_bridge_tool_passes_core_values_through() {
+        let args = json!({ "v_dc": 48, "v_out": 12, "i_l_avg": -20, "i_ripple": 4, "f_sw": 200e3,
+                           "high_side": "example-si-100v", "low_side": "example-si-100v",
+                           "t_ambient": 40, "r_th_case_ambient": 2.0 });
+        let r = call("half_bridge_losses", &args).unwrap();
+        let sw = jouleon_library::find("example-si-100v").unwrap();
+        let op = HalfBridgeOperatingPoint {
+            v_dc: 48.0,
+            v_out: 12.0,
+            i_l_avg: -20.0,
+            i_ripple: 4.0,
+            f_sw: 200e3,
+        };
+        let r_ja = sw.z_th_jc.r_th() + 2.0;
+        let c = op
+            .losses_coupled(&sw.electrical, &sw.electrical, (r_ja, r_ja), 40.0)
+            .unwrap();
+        assert_eq!(r["duty"], json!(c.losses.duty));
+        assert_eq!(r["low_side"]["i_rms_a"], json!(c.losses.low_side.i_rms));
+        assert_eq!(
+            r["low_side"]["switching_w"],
+            json!(c.losses.low_side.losses.switching)
+        );
+        assert_eq!(r["high_side"]["t_j_c"], json!(c.t_j_high_side));
+        assert_eq!(r["total_w"], json!(c.losses.total()));
+    }
+
+    fn b6_args() -> Value {
+        json!({ "v_dc": 600, "i_peak": 100, "m": 0.9, "cos_phi": 0.85, "f_sw": 10e3, "t_j": 125,
+                "device": { "u_ce0": 0.8, "r_ce": 0.008, "u_f0": 0.9, "r_f": 0.006,
+                            "e_on_ref": 0.006, "e_off_ref": 0.008, "e_rec_ref": 0.004,
+                            "i_ref": 150.0, "v_ref": 600.0 } })
+    }
+
+    #[test]
+    fn b6_tool_maps_device_fields() {
+        let r = call("b6_losses", &b6_args()).unwrap();
+        let s = EnergyScaling::linear(150.0, 600.0, 125.0);
+        let igbt = IgbtParams {
+            t_j_ref: 125.0,
+            v_ce0_ref: 0.8,
+            v_ce0_tc: 0.0,
+            r_ce_ref: 0.008,
+            r_ce_tc: 0.0,
+            e_on_ref: 0.006,
+            e_off_ref: 0.008,
+            e_scaling: s.clone(),
+        };
+        let diode = DiodeParams {
+            t_j_ref: 125.0,
+            v_f0_ref: 0.9,
+            v_f0_tc: 0.0,
+            r_f_ref: 0.006,
+            r_f_tc: 0.0,
+            e_rec_ref: 0.004,
+            e_scaling: s,
+        };
+        let op = B6OperatingPoint {
+            v_dc: 600.0,
+            i_peak: 100.0,
+            m: 0.9,
+            cos_phi: 0.85,
+            f_sw: 10e3,
+        };
+        let c = op.losses(&igbt, &diode, 125.0, 125.0).unwrap();
+        assert_eq!(r["igbt"]["conduction_w"], json!(c.igbt.conduction));
+        assert_eq!(r["igbt"]["switching_w"], json!(c.igbt.switching));
+        assert_eq!(r["diode"]["conduction_w"], json!(c.diode.conduction));
+        assert_eq!(r["diode"]["switching_w"], json!(c.diode.switching));
+        assert_eq!(r["total_w"], json!(c.total()));
+    }
+
+    #[test]
+    fn b6_tool_rejects_bad_input() {
+        let mut a = b6_args();
+        a.as_object_mut().unwrap().remove("device");
+        assert_eq!(call("b6_losses", &a), Err("missing object: device".into()));
+        let mut a = b6_args();
+        a["device"].as_object_mut().unwrap().remove("r_ce");
+        assert_eq!(
+            call("b6_losses", &a),
+            Err("device: missing number: r_ce".into())
+        );
+        let mut a = b6_args();
+        a["m"] = json!(1.2);
+        assert!(call("b6_losses", &a).unwrap_err().contains('m'));
     }
 
     #[test]
