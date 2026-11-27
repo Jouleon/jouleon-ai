@@ -227,6 +227,62 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["problem", "h"]
             }),
         },
+        ToolSpec {
+            name: "field2d_capacitance",
+            description: "2D electrostatic field solver (FEM, planar cross-section, per unit \
+                          length): Maxwell capacitance matrix of conductors over ground, \
+                          Q_i = sum_j C_ij·V_j, in F/m. Templates: coax (inner conductor 0, \
+                          outer conductor ground; geometry r_inner, r_outer; materials.eps_r), \
+                          concentric_shells (rod 0, shell 1, grounded outer boundary; geometry \
+                          r_inner, r_shell_inner, r_shell_outer, r_ground; materials.eps_r_gap1, \
+                          eps_r_gap2), parallel_plate (top plate 0 over grounded bottom plate, \
+                          insulating sides without fringing; geometry width and layers bottom up). \
+                          Units: m, F/m.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "template": { "type": "string", "enum": ["coax", "concentric_shells", "parallel_plate"], "description": "Geometry template" },
+                    "geometry": {
+                        "type": "object",
+                        "description": "Template dimensions in m (fields per template, see the tool description)",
+                        "properties": {
+                            "r_inner": { "type": "number", "description": "Radius of the inner conductor (rod) in m" },
+                            "r_outer": { "type": "number", "description": "coax: inner radius of the outer (ground) conductor in m" },
+                            "r_shell_inner": { "type": "number", "description": "concentric_shells: inner radius of the shell in m" },
+                            "r_shell_outer": { "type": "number", "description": "concentric_shells: outer radius of the shell in m" },
+                            "r_ground": { "type": "number", "description": "concentric_shells: radius of the grounded outer boundary in m" },
+                            "width": { "type": "number", "description": "parallel_plate: plate width in m" },
+                            "layers": {
+                                "type": "array",
+                                "description": "parallel_plate: dielectric layers from the bottom plate up",
+                                "minItems": 1,
+                                "maxItems": 32,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "thickness": { "type": "number", "description": "Layer thickness in m" },
+                                        "eps_r": { "type": "number", "description": "Relative permittivity of the layer (dimensionless)" }
+                                    },
+                                    "required": ["thickness", "eps_r"]
+                                }
+                            }
+                        }
+                    },
+                    "materials": {
+                        "type": "object",
+                        "description": "Dielectric constants of coax and concentric_shells",
+                        "properties": {
+                            "eps_r": { "type": "number", "description": "coax: relative permittivity of the filling (dimensionless)" },
+                            "eps_r_gap1": { "type": "number", "description": "concentric_shells: relative permittivity rod-shell (dimensionless)" },
+                            "eps_r_gap2": { "type": "number", "description": "concentric_shells: relative permittivity shell-ground (dimensionless)" }
+                        }
+                    },
+                    "side_boundary": { "type": "string", "enum": ["neumann"], "description": "parallel_plate side boundary: neumann = insulating, no fringing", "default": "neumann" },
+                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 }
+                },
+                "required": ["template", "geometry"]
+            }),
+        },
     ]
 }
 
@@ -337,6 +393,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "foster_to_cauer" => foster_to_cauer(args),
         "shared_heatsink_temperatures" => shared_heatsink_temperatures(args),
         "field2d_convergence" => field2d_convergence(args),
+        "field2d_capacitance" => field2d_capacitance(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -601,6 +658,78 @@ fn field2d_convergence(args: &Value) -> Result<Value, String> {
             "l2_error": l.l2_error,
             "h1_error": l.h1_error,
         })).collect::<Vec<_>>(),
+    }))
+}
+
+fn field2d_capacitance(args: &Value) -> Result<Value, String> {
+    use jouleon_fem2d::templates;
+    let template = args
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or("missing string: template")?;
+    let empty = json!({});
+    let g = args.get("geometry").ok_or("missing object: geometry")?;
+    let m = args.get("materials").unwrap_or(&empty);
+    let gnum =
+        |key: &str| num(g, key, None).map_err(|_| format!("geometry: missing number: {key}"));
+    let mnum =
+        |key: &str| num(m, key, None).map_err(|_| format!("materials: missing number: {key}"));
+    let fineness = num(args, "fineness", Some(1.0))?;
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let model = match template {
+        "coax" => templates::coax_capacitance(
+            gnum("r_inner")?,
+            gnum("r_outer")?,
+            mnum("eps_r")?,
+            fineness,
+        )
+        .map_err(fem)?,
+        "concentric_shells" => templates::concentric_shells(
+            gnum("r_inner")?,
+            gnum("r_shell_inner")?,
+            gnum("r_shell_outer")?,
+            gnum("r_ground")?,
+            mnum("eps_r_gap1")?,
+            mnum("eps_r_gap2")?,
+            fineness,
+        )
+        .map_err(fem)?,
+        "parallel_plate" => {
+            match args
+                .get("side_boundary")
+                .map_or(Some("neumann"), Value::as_str)
+            {
+                Some("neumann") => {}
+                _ => return Err("side_boundary must be \"neumann\"".into()),
+            }
+            let layers = array(g, "layers")
+                .map_err(|_| "geometry: missing array: layers".to_string())?
+                .iter()
+                .enumerate()
+                .map(|(k, l)| {
+                    Ok((
+                        item_num(l, "layers", k, "thickness", None)?,
+                        item_num(l, "layers", k, "eps_r", None)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if layers.len() > 32 {
+                return Err(format!("layers: at most 32, got {}", layers.len()));
+            }
+            templates::parallel_plate(gnum("width")?, &layers, fineness).map_err(fem)?
+        }
+        other => {
+            return Err(format!(
+                "unknown template: {other} (supported: coax, concentric_shells, parallel_plate)"
+            ))
+        }
+    };
+    let r = model.solve().map_err(fem)?;
+    Ok(json!({
+        "c_matrix_f_per_m": r.c,
+        "energy_j_per_m": r.energy_j_per_m,
+        "vertices": r.vertices,
+        "triangles": r.triangles,
     }))
 }
 
@@ -1211,6 +1340,53 @@ mod tests {
         let mut a = ok;
         a["h"] = json!(["fine", 0.1]);
         assert!(call("field2d_convergence", &a).is_err());
+    }
+
+    #[test]
+    fn field2d_capacitance_passes_fem2d_values_through() {
+        let r = call(
+            "field2d_capacitance",
+            &json!({ "template": "coax", "geometry": { "r_inner": 0.001, "r_outer": 0.002 },
+                     "materials": { "eps_r": 1.0 }, "fineness": 0.5 }),
+        )
+        .unwrap();
+        let c = jouleon_fem2d::templates::coax_capacitance(0.001, 0.002, 1.0, 0.5)
+            .unwrap()
+            .solve()
+            .unwrap();
+        assert_eq!(r["c_matrix_f_per_m"][0][0], json!(c.c[0][0]));
+        assert_eq!(r["vertices"], json!(c.vertices));
+    }
+
+    #[test]
+    fn field2d_capacitance_rejects_bad_input() {
+        let ok = json!({ "template": "parallel_plate",
+                         "geometry": { "width": 0.01, "layers": [{ "thickness": 0.001, "eps_r": 4.4 }] } });
+        assert!(call("field2d_capacitance", &ok).is_ok());
+        let mut a = ok.clone();
+        a["template"] = json!("microstrip");
+        assert!(call("field2d_capacitance", &a)
+            .unwrap_err()
+            .contains("unknown template"));
+        let mut a = ok.clone();
+        a["side_boundary"] = json!("periodic");
+        assert!(call("field2d_capacitance", &a).is_err());
+        let mut a = ok.clone();
+        a["geometry"]["layers"] = json!([{ "thickness": 0.001 }]);
+        assert!(call("field2d_capacitance", &a)
+            .unwrap_err()
+            .contains("eps_r"));
+        let mut a = ok.clone();
+        a["fineness"] = json!(100.0);
+        assert!(call("field2d_capacitance", &a).is_err());
+        let coax = json!({ "template": "coax", "geometry": { "r_inner": 0.003, "r_outer": 0.001 },
+                           "materials": { "eps_r": 1.0 } });
+        assert!(call("field2d_capacitance", &coax).is_err());
+        let mut a = coax;
+        a["materials"] = json!({});
+        assert!(call("field2d_capacitance", &a)
+            .unwrap_err()
+            .contains("materials: missing number: eps_r"));
     }
 
     #[test]
