@@ -74,9 +74,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "b6_losses",
             description: "Calculate the conduction and switching losses of one IGBT and one diode of a \
                           two-level three-phase B6 inverter with sinusoidal PWM (m <= 1) at a given \
-                          junction temperature, and the bridge total 6·(P_IGBT + P_diode). Linear \
-                          on-state characteristics, switching energies scaled linearly with current \
-                          and voltage. Units: V, A, Hz, °C, Ω, J.",
+                          junction temperature, and the bridge total 6·(P_IGBT + P_diode). Device: \
+                          inline values (device: linear on-state characteristics, switching \
+                          energies scaled linearly with current and voltage) or a library IGBT \
+                          (device_id: its own temperature coefficients and energy scaling). \
+                          Units: V, A, Hz, °C, Ω, J.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -86,25 +88,37 @@ pub fn specs() -> Vec<ToolSpec> {
                     "cos_phi": { "type": "number", "description": "Displacement power factor cos φ in 1, -1 <= cos φ <= 1 (negative: generator mode)" },
                     "f_sw": { "type": "number", "description": "Switching frequency in Hz" },
                     "t_j": { "type": "number", "description": "Junction temperature of IGBT and diode in °C" },
-                    "device": {
-                        "type": "object",
-                        "description": "IGBT with antiparallel diode, datasheet values at t_j",
-                        "properties": {
-                            "id": { "type": "string", "description": "Name of the device (informational)" },
-                            "u_ce0": { "type": "number", "description": "IGBT collector-emitter threshold voltage V_CE0 in V, >= 0" },
-                            "r_ce": { "type": "number", "description": "IGBT slope resistance r_CE in Ω, >= 0" },
-                            "u_f0": { "type": "number", "description": "Diode forward threshold voltage V_F0 in V, >= 0" },
-                            "r_f": { "type": "number", "description": "Diode forward slope resistance r_F in Ω, >= 0" },
-                            "e_on_ref": { "type": "number", "description": "IGBT turn-on energy at i_ref and v_ref in J, >= 0" },
-                            "e_off_ref": { "type": "number", "description": "IGBT turn-off energy at i_ref and v_ref in J, >= 0" },
-                            "e_rec_ref": { "type": "number", "description": "Diode reverse-recovery energy at i_ref and v_ref in J, >= 0" },
-                            "i_ref": { "type": "number", "description": "Test current of the switching energies in A, > 0" },
-                            "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0" }
-                        },
-                        "required": ["u_ce0", "r_ce", "u_f0", "r_f", "e_on_ref", "e_off_ref", "e_rec_ref", "i_ref", "v_ref"]
-                    }
+                    "device_id": b6_device_id_schema(),
+                    "device": b6_device_schema("datasheet values at t_j")
                 },
-                "required": ["v_dc", "i_peak", "m", "cos_phi", "f_sw", "t_j", "device"]
+                "required": ["v_dc", "i_peak", "m", "cos_phi", "f_sw", "t_j"]
+            }),
+        },
+        ToolSpec {
+            name: "b6_thermal",
+            description: "Electro-thermal steady state of a two-level three-phase B6 inverter with \
+                          sinusoidal PWM (m <= 1): all 6 IGBTs and 6 diodes on one shared heat \
+                          sink (junction -R_th,jc- case -R_th,cs- sink -R_th,sa- ambient). Each \
+                          device's losses are evaluated at its own junction temperature and the \
+                          fixed point is solved; thermal runaway is an error. Device: a library \
+                          IGBT (device_id, with its temperature coefficients) or inline values \
+                          (device, temperature-independent). Units: V, A, Hz, °C, K/W, W.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "v_dc": { "type": "number", "description": "DC-link voltage in V, > 0" },
+                    "i_peak": { "type": "number", "description": "Peak phase current in A, >= 0" },
+                    "m": { "type": "number", "description": "Modulation index in 1, 0 <= m <= 1" },
+                    "cos_phi": { "type": "number", "description": "Displacement power factor cos φ in 1, -1 <= cos φ <= 1 (negative: generator mode)" },
+                    "f_sw": { "type": "number", "description": "Switching frequency in Hz" },
+                    "device_id": b6_device_id_schema(),
+                    "device": b6_device_schema("temperature-independent; reference temperature of the values is irrelevant"),
+                    "t_ambient": { "type": "number", "description": "Ambient temperature in °C", "default": 25 },
+                    "r_th_sink_ambient": { "type": "number", "description": "Heat sink to ambient thermal resistance in K/W, > 0" },
+                    "igbt_thermal": b6_thermal_path_schema("IGBT"),
+                    "diode_thermal": b6_thermal_path_schema("diode")
+                },
+                "required": ["v_dc", "i_peak", "m", "cos_phi", "f_sw", "r_th_sink_ambient", "igbt_thermal", "diode_thermal"]
             }),
         },
         ToolSpec {
@@ -234,6 +248,45 @@ fn times_schema() -> Value {
     })
 }
 
+/// Schema of a library IGBT id (alternative to an inline device).
+fn b6_device_id_schema() -> Value {
+    json!({ "type": "string", "description": "Id of an IGBT/diode record of the component library (e.g. example-igbt-1200v); alternative to device" })
+}
+
+/// Schema of an inline IGBT + diode device; `values` says at which temperature the values hold.
+fn b6_device_schema(values: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": format!("IGBT with antiparallel diode given inline ({values}); alternative to device_id"),
+        "properties": {
+            "id": { "type": "string", "description": "Name of the device (informational)" },
+            "u_ce0": { "type": "number", "description": "IGBT collector-emitter threshold voltage V_CE0 in V, >= 0" },
+            "r_ce": { "type": "number", "description": "IGBT slope resistance r_CE in Ω, >= 0" },
+            "u_f0": { "type": "number", "description": "Diode forward threshold voltage V_F0 in V, >= 0" },
+            "r_f": { "type": "number", "description": "Diode forward slope resistance r_F in Ω, >= 0" },
+            "e_on_ref": { "type": "number", "description": "IGBT turn-on energy at i_ref and v_ref in J, >= 0" },
+            "e_off_ref": { "type": "number", "description": "IGBT turn-off energy at i_ref and v_ref in J, >= 0" },
+            "e_rec_ref": { "type": "number", "description": "Diode reverse-recovery energy at i_ref and v_ref in J, >= 0" },
+            "i_ref": { "type": "number", "description": "Test current of the switching energies in A, > 0" },
+            "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0" }
+        },
+        "required": ["u_ce0", "r_ce", "u_f0", "r_f", "e_on_ref", "e_off_ref", "e_rec_ref", "i_ref", "v_ref"]
+    })
+}
+
+/// Schema of the thermal path of one device class on the shared heat sink.
+fn b6_thermal_path_schema(class: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": format!("Thermal path of each {class} (all six identical)"),
+        "properties": {
+            "r_th_jc": { "type": "number", "description": "Junction to case thermal resistance in K/W, > 0" },
+            "r_th_case_sink": { "type": "number", "description": "Case to heat sink thermal resistance (interface material) in K/W, > 0" }
+        },
+        "required": ["r_th_jc", "r_th_case_sink"]
+    })
+}
+
 /// Largest accepted number of time points per call (keeps results small enough for an LLM).
 const MAX_TIMES: usize = 10_000;
 
@@ -254,6 +307,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "buck_losses" => buck_losses(args),
         "half_bridge_losses" => half_bridge_losses(args),
         "b6_losses" => b6_losses(args),
+        "b6_thermal" => b6_thermal(args),
         "thermal_impedance" => thermal_impedance(args),
         "thermal_step_response" => thermal_step_response(args),
         "foster_to_cauer" => foster_to_cauer(args),
@@ -343,40 +397,64 @@ fn half_bridge_losses(args: &Value) -> Result<Value, String> {
     }))
 }
 
-fn b6_losses(args: &Value) -> Result<Value, String> {
-    let op = B6OperatingPoint {
+fn b6_operating_point(args: &Value) -> Result<B6OperatingPoint, String> {
+    Ok(B6OperatingPoint {
         v_dc: num(args, "v_dc", None)?,
         i_peak: num(args, "i_peak", None)?,
         m: num(args, "m", None)?,
         cos_phi: num(args, "cos_phi", None)?,
         f_sw: num(args, "f_sw", None)?,
-    };
+    })
+}
+
+/// IGBT and diode parameters from exactly one of `device_id` (library record, mapped by
+/// `jouleon-library`) or `device` (inline values without temperature coefficients, taken to
+/// hold at `t_j_ref` in °C).
+fn b6_device(args: &Value, t_j_ref: f64) -> Result<(IgbtParams, DiodeParams), String> {
+    match (args.get("device_id"), args.get("device")) {
+        (Some(_), Some(_)) => Err("give either device_id or device, not both".into()),
+        (Some(id), None) => {
+            let id = id.as_str().ok_or("device_id must be a string")?;
+            let rec = jouleon_library::find_igbt(id)
+                .ok_or_else(|| format!("unknown IGBT in the library: {id}"))?;
+            let igbt = rec.igbt_params().map_err(|e| format!("{id}: {e}"))?;
+            let diode = rec.diode_params().map_err(|e| format!("{id}: {e}"))?;
+            Ok((igbt, diode))
+        }
+        (None, d) => {
+            let d = d
+                .filter(|d| d.is_object())
+                .ok_or("missing object: device (or a library IGBT id in device_id)")?;
+            let field = |key: &str| num(d, key, None).map_err(|e| format!("device: {e}"));
+            let scaling = EnergyScaling::linear(field("i_ref")?, field("v_ref")?, t_j_ref);
+            let igbt = IgbtParams {
+                t_j_ref,
+                v_ce0_ref: field("u_ce0")?,
+                v_ce0_tc: 0.0,
+                r_ce_ref: field("r_ce")?,
+                r_ce_tc: 0.0,
+                e_on_ref: field("e_on_ref")?,
+                e_off_ref: field("e_off_ref")?,
+                e_scaling: scaling.clone(),
+            };
+            let diode = DiodeParams {
+                t_j_ref,
+                v_f0_ref: field("u_f0")?,
+                v_f0_tc: 0.0,
+                r_f_ref: field("r_f")?,
+                r_f_tc: 0.0,
+                e_rec_ref: field("e_rec_ref")?,
+                e_scaling: scaling,
+            };
+            Ok((igbt, diode))
+        }
+    }
+}
+
+fn b6_losses(args: &Value) -> Result<Value, String> {
+    let op = b6_operating_point(args)?;
     let t_j = num(args, "t_j", None)?;
-    let d = args
-        .get("device")
-        .filter(|d| d.is_object())
-        .ok_or("missing object: device")?;
-    let field = |key: &str| num(d, key, None).map_err(|e| format!("device: {e}"));
-    let scaling = EnergyScaling::linear(field("i_ref")?, field("v_ref")?, t_j);
-    let igbt = IgbtParams {
-        t_j_ref: t_j,
-        v_ce0_ref: field("u_ce0")?,
-        v_ce0_tc: 0.0,
-        r_ce_ref: field("r_ce")?,
-        r_ce_tc: 0.0,
-        e_on_ref: field("e_on_ref")?,
-        e_off_ref: field("e_off_ref")?,
-        e_scaling: scaling.clone(),
-    };
-    let diode = DiodeParams {
-        t_j_ref: t_j,
-        v_f0_ref: field("u_f0")?,
-        v_f0_tc: 0.0,
-        r_f_ref: field("r_f")?,
-        r_f_tc: 0.0,
-        e_rec_ref: field("e_rec_ref")?,
-        e_scaling: scaling,
-    };
+    let (igbt, diode) = b6_device(args, t_j)?;
     let r = op
         .losses(&igbt, &diode, t_j, t_j)
         .map_err(|e| core_error(e, &[]))?;
@@ -384,6 +462,84 @@ fn b6_losses(args: &Value) -> Result<Value, String> {
         "igbt": { "conduction_w": r.igbt.conduction, "switching_w": r.igbt.switching },
         "diode": { "conduction_w": r.diode.conduction, "switching_w": r.diode.switching },
         "total_w": r.total(),
+    }))
+}
+
+/// Device names of the B6 heat sink in the core's order (see
+/// `B6OperatingPoint::losses_coupled`): IGBTs of legs a, b, c (upper, lower), then the diodes.
+const B6_DEVICE_NAMES: [&str; 12] = [
+    "igbt_a_upper",
+    "igbt_a_lower",
+    "igbt_b_upper",
+    "igbt_b_lower",
+    "igbt_c_upper",
+    "igbt_c_lower",
+    "diode_a_upper",
+    "diode_a_lower",
+    "diode_b_upper",
+    "diode_b_lower",
+    "diode_c_upper",
+    "diode_c_lower",
+];
+
+fn b6_thermal(args: &Value) -> Result<Value, String> {
+    let op = b6_operating_point(args)?;
+    // Inline values carry no temperature coefficient, so their reference temperature is
+    // irrelevant; 25 °C is only a valid placeholder for the core's range check.
+    let (igbt, diode) = b6_device(args, 25.0)?;
+    let t_a = num(args, "t_ambient", Some(25.0))?;
+    let path = |key: &str| -> Result<HeatsinkDevice, String> {
+        let p = args
+            .get(key)
+            .filter(|p| p.is_object())
+            .ok_or_else(|| format!("missing object: {key}"))?;
+        let r_jc = num(p, "r_th_jc", None).map_err(|e| format!("{key}: {e}"))?;
+        Ok(HeatsinkDevice {
+            // Steady state uses only R_th,jc = Σ R_i; the time constant is not used (any τ > 0).
+            junction_case: Foster {
+                elements: vec![FosterElement { r: r_jc, tau: 1.0 }],
+            },
+            r_case_sink: num(p, "r_th_case_sink", None).map_err(|e| format!("{key}: {e}"))?,
+        })
+    };
+    let (p_igbt, p_diode) = (path("igbt_thermal")?, path("diode_thermal")?);
+    let mut devices = vec![p_igbt; 6];
+    devices.extend(std::iter::repeat_n(p_diode, 6));
+    let sink = SharedHeatsink {
+        devices,
+        r_sink_ambient: num(args, "r_th_sink_ambient", None)?,
+    };
+    let r = op
+        .losses_coupled(&igbt, &diode, &sink, t_a, &FixedPointOptions::default())
+        .map_err(|e| core_error(e, &B6_DEVICE_NAMES))?;
+    let t = &r.temperatures;
+    let out: Vec<Value> = B6_DEVICE_NAMES
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            json!({
+                "id": name,
+                "conduction_w": r.devices[k].conduction,
+                "switching_w": r.devices[k].switching,
+                "t_j_c": t.t_j[k],
+                "t_case_c": t.t_case[k],
+            })
+        })
+        .collect();
+    let max_of = |range: std::ops::Range<usize>| {
+        t.t_j[range]
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    Ok(json!({
+        "t_ambient_c": t_a,
+        "t_sink_c": t.t_sink,
+        "t_j_max_igbt_c": max_of(0..6),
+        "t_j_max_diode_c": max_of(6..12),
+        "devices": out,
+        "total_w": r.total(),
+        "iterations": r.iterations,
     }))
 }
 
@@ -759,7 +915,10 @@ mod tests {
     fn b6_tool_rejects_bad_input() {
         let mut a = b6_args();
         a.as_object_mut().unwrap().remove("device");
-        assert_eq!(call("b6_losses", &a), Err("missing object: device".into()));
+        assert_eq!(
+            call("b6_losses", &a),
+            Err("missing object: device (or a library IGBT id in device_id)".into())
+        );
         let mut a = b6_args();
         a["device"].as_object_mut().unwrap().remove("r_ce");
         assert_eq!(
@@ -769,6 +928,175 @@ mod tests {
         let mut a = b6_args();
         a["m"] = json!(1.2);
         assert!(call("b6_losses", &a).unwrap_err().contains('m'));
+    }
+
+    fn b6_op() -> B6OperatingPoint {
+        B6OperatingPoint {
+            v_dc: 600.0,
+            i_peak: 100.0,
+            m: 0.9,
+            cos_phi: 0.85,
+            f_sw: 10e3,
+        }
+    }
+
+    #[test]
+    fn b6_tool_takes_a_library_igbt() {
+        let mut a = b6_args();
+        a.as_object_mut().unwrap().remove("device");
+        a["device_id"] = json!("example-igbt-1200v");
+        let r = call("b6_losses", &a).unwrap();
+        let rec = jouleon_library::find_igbt("example-igbt-1200v").unwrap();
+        let c = b6_op()
+            .losses(
+                &rec.igbt_params().unwrap(),
+                &rec.diode_params().unwrap(),
+                125.0,
+                125.0,
+            )
+            .unwrap();
+        assert_eq!(r["igbt"]["conduction_w"], json!(c.igbt.conduction));
+        assert_eq!(r["diode"]["switching_w"], json!(c.diode.switching));
+        assert_eq!(r["total_w"], json!(c.total()));
+    }
+
+    #[test]
+    fn b6_device_choice_errors() {
+        let mut a = b6_args();
+        a["device_id"] = json!("example-igbt-1200v");
+        assert!(call("b6_losses", &a).unwrap_err().contains("not both"));
+        a.as_object_mut().unwrap().remove("device");
+        a["device_id"] = json!("no-such-igbt");
+        assert_eq!(
+            call("b6_losses", &a),
+            Err("unknown IGBT in the library: no-such-igbt".into())
+        );
+        a["device_id"] = json!(3);
+        assert!(call("b6_losses", &a).is_err());
+    }
+
+    fn b6_thermal_args() -> Value {
+        let mut a = b6_args();
+        let o = a.as_object_mut().unwrap();
+        o.remove("t_j");
+        o.insert("t_ambient".into(), json!(40));
+        o.insert("r_th_sink_ambient".into(), json!(0.05));
+        o.insert(
+            "igbt_thermal".into(),
+            json!({ "r_th_jc": 0.2, "r_th_case_sink": 0.05 }),
+        );
+        o.insert(
+            "diode_thermal".into(),
+            json!({ "r_th_jc": 0.35, "r_th_case_sink": 0.05 }),
+        );
+        a
+    }
+
+    fn b6_sink() -> SharedHeatsink {
+        let dev = |r: f64, rcs: f64| HeatsinkDevice {
+            junction_case: Foster {
+                elements: vec![FosterElement { r, tau: 1.0 }],
+            },
+            r_case_sink: rcs,
+        };
+        let mut devices = vec![dev(0.2, 0.05); 6];
+        devices.extend(vec![dev(0.35, 0.05); 6]);
+        SharedHeatsink {
+            devices,
+            r_sink_ambient: 0.05,
+        }
+    }
+
+    #[test]
+    fn b6_thermal_passes_core_values_through() {
+        for library in [false, true] {
+            let mut a = b6_thermal_args();
+            let (igbt, diode) = if library {
+                a.as_object_mut().unwrap().remove("device");
+                a["device_id"] = json!("example-igbt-1200v");
+                let rec = jouleon_library::find_igbt("example-igbt-1200v").unwrap();
+                (rec.igbt_params().unwrap(), rec.diode_params().unwrap())
+            } else {
+                let s = EnergyScaling::linear(150.0, 600.0, 25.0);
+                (
+                    IgbtParams {
+                        t_j_ref: 25.0,
+                        v_ce0_ref: 0.8,
+                        v_ce0_tc: 0.0,
+                        r_ce_ref: 0.008,
+                        r_ce_tc: 0.0,
+                        e_on_ref: 0.006,
+                        e_off_ref: 0.008,
+                        e_scaling: s.clone(),
+                    },
+                    DiodeParams {
+                        t_j_ref: 25.0,
+                        v_f0_ref: 0.9,
+                        v_f0_tc: 0.0,
+                        r_f_ref: 0.006,
+                        r_f_tc: 0.0,
+                        e_rec_ref: 0.004,
+                        e_scaling: s,
+                    },
+                )
+            };
+            let r = call("b6_thermal", &a).unwrap();
+            let c = b6_op()
+                .losses_coupled(
+                    &igbt,
+                    &diode,
+                    &b6_sink(),
+                    40.0,
+                    &FixedPointOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(r["t_sink_c"], json!(c.temperatures.t_sink));
+            assert_eq!(r["total_w"], json!(c.total()));
+            assert_eq!(r["iterations"], json!(c.iterations));
+            for k in [0, 5, 6, 11] {
+                assert_eq!(r["devices"][k]["id"], json!(B6_DEVICE_NAMES[k]));
+                assert_eq!(r["devices"][k]["t_j_c"], json!(c.temperatures.t_j[k]));
+                assert_eq!(
+                    r["devices"][k]["conduction_w"],
+                    json!(c.devices[k].conduction)
+                );
+            }
+            assert_eq!(
+                r["t_j_max_diode_c"],
+                json!(c.temperatures.t_j[6..]
+                    .iter()
+                    .copied()
+                    .fold(f64::MIN, f64::max))
+            );
+        }
+    }
+
+    #[test]
+    fn b6_thermal_rejects_bad_input() {
+        let mut a = b6_thermal_args();
+        a.as_object_mut().unwrap().remove("igbt_thermal");
+        assert_eq!(
+            call("b6_thermal", &a),
+            Err("missing object: igbt_thermal".into())
+        );
+        let mut a = b6_thermal_args();
+        a["diode_thermal"]["r_th_jc"] = json!(0.0);
+        assert!(call("b6_thermal", &a).is_err());
+        let mut a = b6_thermal_args();
+        a["r_th_sink_ambient"] = json!(-1.0);
+        assert!(call("b6_thermal", &a).is_err());
+    }
+
+    #[test]
+    fn b6_thermal_runaway_names_the_device() {
+        // A library device has a positive R_CE temperature coefficient; with an absurd heat-sink
+        // resistance the fixed point diverges and the core reports thermal runaway.
+        let mut a = b6_thermal_args();
+        a.as_object_mut().unwrap().remove("device");
+        a["device_id"] = json!("example-igbt-1200v");
+        a["r_th_sink_ambient"] = json!(50.0);
+        let e = call("b6_thermal", &a).unwrap_err();
+        assert!(e.contains("runaway") || e.contains("converge"), "{e}");
     }
 
     #[test]
