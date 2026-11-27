@@ -164,6 +164,10 @@ fn collect_into(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 ///
 /// An expected value passes if `|got − want| ≤ max(abs_tol, rel_tol·|want|)` (missing tolerances
 /// count as 0). NaN never passes.
+///
+/// A case with `"expect_error": true` passes if and only if the tool returns an error (e.g.
+/// thermal runaway: the tool must not return a number). Its `expected` list may be empty; any
+/// entries there are format-checked but not compared, since an error has no result.
 pub fn check_case(case: &Value) -> Outcome {
     let mut fail = Vec::new();
     for key in ["id", "description", "source", "tool", "input", "expected"] {
@@ -187,6 +191,14 @@ pub fn check_case(case: &Value) -> Outcome {
             ));
         }
     }
+    let expect_error = match case.get("expect_error") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => {
+            fail.push(format!("`expect_error` must be true or false, got {other}"));
+            false
+        }
+    };
     if !fail.is_empty() {
         return Outcome::Failed(fail);
     }
@@ -195,9 +207,21 @@ pub fn check_case(case: &Value) -> Outcome {
     }
 
     let tool = case["tool"].as_str().unwrap_or_default();
-    let result = match crate::tools::call(tool, &case["input"]) {
-        Ok(v) => v,
-        Err(msg) => return Outcome::Failed(vec![format!("tool `{tool}` failed: {msg}")]),
+    let result = match (crate::tools::call(tool, &case["input"]), expect_error) {
+        (Ok(v), false) => v,
+        (Err(msg), false) => {
+            return Outcome::Failed(vec![format!("tool `{tool}` failed: {msg}")]);
+        }
+        // An unknown tool is a broken case, not the expected error.
+        (Err(msg), true) if msg == format!("unknown tool: {tool}") => {
+            return Outcome::Failed(vec![format!("expected an error, but {msg}")]);
+        }
+        (Err(_), true) => return Outcome::Passed,
+        (Ok(v), true) => {
+            return Outcome::Failed(vec![format!(
+                "expected tool `{tool}` to return an error, got {v}"
+            )]);
+        }
     };
     for e in expected {
         let (Some(pointer), Some(want)) = (e["path"].as_str(), e["value"].as_f64()) else {
@@ -332,6 +356,50 @@ mod tests {
         c["expected"] =
             json!([{ "path": "/low_side/switching_w", "value": 0.0, "abs_tol": 1e-12 }]);
         assert_eq!(check_case(&c), Outcome::Passed);
+    }
+
+    /// Thermal runaway of the low side (topology/buck-runaway): loop gain
+    /// R_th·P_c0·alpha = 1.1928 ≥ 1 (closed form in that case's README), so the tool must fail.
+    fn runaway_case(status: &str) -> Value {
+        let mut c = buck_case(0.25, status);
+        c["expect_error"] = json!(true);
+        c["expected"] = json!([]);
+        c["input"] = json!({ "v_in": 48, "v_out": 12, "i_out": 40, "i_ripple": 0, "f_sw": 20e3,
+                              "high_side": "example-si-100v", "low_side": "example-si-100v",
+                              "t_ambient": 25, "r_th_case_ambient": 35.0 });
+        c
+    }
+
+    #[test]
+    fn expect_error_passes_iff_the_tool_fails() {
+        assert_eq!(check_case(&runaway_case("active")), Outcome::Passed);
+        // Same flag on a case whose tool succeeds: must fail and say so.
+        let mut ok = buck_case(0.25, "active");
+        ok["expect_error"] = json!(true);
+        let Outcome::Failed(msgs) = check_case(&ok) else {
+            panic!("expected failure");
+        };
+        assert!(msgs[0].contains("expected tool `buck_losses` to return an error"));
+    }
+
+    #[test]
+    fn expect_error_does_not_accept_an_unknown_tool() {
+        let mut c = runaway_case("active");
+        c["tool"] = json!("no_such_tool");
+        assert!(matches!(check_case(&c), Outcome::Failed(_)));
+    }
+
+    #[test]
+    fn expect_error_must_be_a_bool_and_false_is_normal() {
+        let mut c = runaway_case("active");
+        c["expect_error"] = json!("yes");
+        let Outcome::Failed(msgs) = check_case(&c) else {
+            panic!("expected failure");
+        };
+        assert!(msgs[0].contains("`expect_error` must be true or false"));
+        let mut normal = buck_case(0.25, "active");
+        normal["expect_error"] = json!(false);
+        assert_eq!(check_case(&normal), Outcome::Passed);
     }
 
     #[test]
