@@ -203,6 +203,30 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["r_th_sink_ambient", "devices"]
             }),
         },
+        ToolSpec {
+            name: "field2d_convergence",
+            description: "Self-check of the 2D field solver: solves a problem with a known exact \
+                          solution on a sequence of uniformly refined meshes and returns the \
+                          observed convergence orders of the last two levels (P1 theory: L2 \
+                          error order 2, H1-seminorm order 1) plus the errors per level. \
+                          Problem laplace_manufactured: Laplace equation on the unit square \
+                          (1 m x 1 m), u = sin(pi x)·sinh(pi y)/sinh(pi). Units: m.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "problem": { "type": "string", "enum": ["laplace_manufactured"], "description": "Verification problem" },
+                    "element": { "type": "string", "enum": ["p1"], "description": "Element type", "default": "p1" },
+                    "h": {
+                        "type": "array",
+                        "description": "Mesh sizes in m, coarse to fine, each half of the previous one (uniform refinement), 0 < h <= 0.5 m",
+                        "minItems": 2,
+                        "maxItems": 8,
+                        "items": { "type": "number", "description": "Mesh size in m" }
+                    }
+                },
+                "required": ["problem", "h"]
+            }),
+        },
     ]
 }
 
@@ -312,6 +336,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "thermal_step_response" => thermal_step_response(args),
         "foster_to_cauer" => foster_to_cauer(args),
         "shared_heatsink_temperatures" => shared_heatsink_temperatures(args),
+        "field2d_convergence" => field2d_convergence(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -540,6 +565,42 @@ fn b6_thermal(args: &Value) -> Result<Value, String> {
         "devices": out,
         "total_w": r.total(),
         "iterations": r.iterations,
+    }))
+}
+
+fn field2d_convergence(args: &Value) -> Result<Value, String> {
+    let problem = args
+        .get("problem")
+        .and_then(Value::as_str)
+        .ok_or("missing string: problem")?;
+    if problem != "laplace_manufactured" {
+        return Err(format!(
+            "unknown problem: {problem} (supported: laplace_manufactured)"
+        ));
+    }
+    let element = args.get("element").map_or(Some("p1"), Value::as_str);
+    if element != Some("p1") {
+        return Err("element must be \"p1\"".into());
+    }
+    let h = array(args, "h")?
+        .iter()
+        .map(|v| v.as_f64().ok_or("h: every entry must be a number in m"))
+        .collect::<Result<Vec<f64>, _>>()?;
+    if h.len() > 8 {
+        return Err(format!("h: at most 8 mesh sizes, got {}", h.len()));
+    }
+    let s = jouleon_fem2d::laplace_manufactured_study(&h).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "l2_order": s.l2_order,
+        "h1_order": s.h1_order,
+        "levels": s.levels.iter().map(|l| json!({
+            "h": l.h,
+            "h_max": l.h_max,
+            "vertices": l.vertices,
+            "triangles": l.triangles,
+            "l2_error": l.l2_error,
+            "h1_error": l.h1_error,
+        })).collect::<Vec<_>>(),
     }))
 }
 
@@ -1098,6 +1159,58 @@ mod tests {
         let e = call("b6_thermal", &a).unwrap_err();
         assert!(e.contains("thermal runaway"), "{e}");
         assert!(e.contains("(`igbt_") || e.contains("(`diode_"), "{e}");
+    }
+
+    #[test]
+    fn field2d_convergence_passes_fem2d_values_through() {
+        let h = [0.25, 0.125, 0.0625];
+        let r = call(
+            "field2d_convergence",
+            &json!({ "problem": "laplace_manufactured", "element": "p1", "h": h }),
+        )
+        .unwrap();
+        let s = jouleon_fem2d::laplace_manufactured_study(&h).unwrap();
+        assert_eq!(r["l2_order"], json!(s.l2_order));
+        assert_eq!(r["h1_order"], json!(s.h1_order));
+        assert_eq!(r["levels"][2]["l2_error"], json!(s.levels[2].l2_error));
+        assert_eq!(r["levels"][1]["triangles"], json!(s.levels[1].triangles));
+    }
+
+    #[test]
+    fn field2d_convergence_rejects_bad_input() {
+        let ok = json!({ "problem": "laplace_manufactured", "h": [0.25, 0.125] });
+        assert!(call("field2d_convergence", &ok).is_ok());
+        let mut a = ok.clone();
+        a["problem"] = json!("poisson");
+        assert!(call("field2d_convergence", &a)
+            .unwrap_err()
+            .contains("unknown problem"));
+        let mut a = ok.clone();
+        a["element"] = json!("p2");
+        assert!(call("field2d_convergence", &a).is_err());
+        let mut a = ok.clone();
+        a["h"] = json!([0.25, 0.1]);
+        assert!(call("field2d_convergence", &a)
+            .unwrap_err()
+            .contains("halve"));
+        let mut a = ok.clone();
+        a["h"] = json!([
+            0.5,
+            0.25,
+            0.125,
+            0.0625,
+            0.03125,
+            0.015625,
+            0.0078125,
+            0.00390625,
+            0.001953125
+        ]);
+        assert!(call("field2d_convergence", &a)
+            .unwrap_err()
+            .contains("at most 8"));
+        let mut a = ok;
+        a["h"] = json!(["fine", 0.1]);
+        assert!(call("field2d_convergence", &a).is_err());
     }
 
     #[test]
