@@ -1,0 +1,14 @@
+[package]
+name = "jouleon-ai"
+description = "Jouleon tool definitions shared by the AI assistant and the MCP server, plus LLM backend abstraction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+jouleon-core = { workspace = true }
+jouleon-library = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
