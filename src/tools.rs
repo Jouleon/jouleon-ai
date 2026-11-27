@@ -1096,7 +1096,8 @@ mod tests {
         a["device_id"] = json!("example-igbt-1200v");
         a["r_th_sink_ambient"] = json!(50.0);
         let e = call("b6_thermal", &a).unwrap_err();
-        assert!(e.contains("runaway") || e.contains("converge"), "{e}");
+        assert!(e.contains("thermal runaway"), "{e}");
+        assert!(e.contains("(`igbt_") || e.contains("(`diode_"), "{e}");
     }
 
     #[test]
