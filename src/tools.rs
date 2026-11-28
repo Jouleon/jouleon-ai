@@ -285,30 +285,43 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "field2d_extract_rl",
-            description: "2D magnetic field solver (FEM, planar cross-section, magnetostatics \
-                          with current-driven conductors): inductance and DC resistance of a \
-                          conductor loop. Templates: coax (solid inner conductor +I, outer \
-                          return conductor -I; geometry r_inner, r_outer_inner, r_outer_outer; \
-                          materials.sigma, mu_r; result per unit length l_h_per_m, r_ohm_per_m), \
-                          toroid_top_view (ring core seen from above, length_z = core height, N \
-                          turns as uniform current layers inside and outside the core; geometry \
+            description: "2D magnetic field solver (FEM, planar cross-section, per unit length): \
+                          resistance and inductance of a conductor loop, static (f = 0) or time \
+                          harmonic with eddy currents (f > 0: skin and proximity effect, \
+                          R_ac(f), L(f); peak phasors, R = 2P/|I|^2, L = 4W/|I|^2). Templates: \
+                          coax (f = 0 only; solid inner conductor +I, outer return conductor -I; \
+                          geometry r_inner, r_outer_inner, r_outer_outer; materials.sigma, \
+                          mu_r), toroid_top_view (f = 0 only; ring core seen from above, length_z \
+                          = core height, N turns as uniform current layers; geometry \
                           r_core_inner, r_core_outer, height, winding_thickness, turns; \
-                          materials.mu_r_core; result l_h_per_m and l_h for the full height). \
-                          Only f = 0 (static) so far. Units: m, S/m, Hz, H/m, H, Ω/m.",
+                          materials.mu_r_core; result also l_h), round_wire (solid wire, \
+                          coaxial thin return with A = 0 at r_return; geometry radius, \
+                          r_return), tube (tube wall carries I, hole is air, coaxial return at \
+                          r_return; geometry r_inner, r_outer, r_return), slot_conductor \
+                          (conductor filling a slot of ideal iron, mu -> infinity, slot opening \
+                          on top; geometry height, width; materials.iron = ideal; L is the \
+                          internal inductance), two_wire (two parallel wires +I and -I in open \
+                          space; geometry radius, distance centre to centre; loop R and L of \
+                          both wires). Units: m, S/m, Hz, H/m, H, Ω/m.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["coax", "toroid_top_view"], "description": "Geometry template" },
+                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire"], "description": "Geometry template" },
                     "geometry": {
                         "type": "object",
                         "description": "Template dimensions in m (fields per template, see the tool description)",
                         "properties": {
-                            "r_inner": { "type": "number", "description": "coax: radius of the solid inner conductor in m" },
+                            "r_inner": { "type": "number", "description": "coax: radius of the solid inner conductor in m; tube: inner radius of the tube in m" },
                             "r_outer_inner": { "type": "number", "description": "coax: inner radius of the return conductor in m" },
                             "r_outer_outer": { "type": "number", "description": "coax: outer radius of the return conductor in m" },
+                            "r_outer": { "type": "number", "description": "tube: outer radius of the tube in m" },
+                            "r_return": { "type": "number", "description": "round_wire, tube: radius of the coaxial thin return conductor (A = 0) in m" },
+                            "radius": { "type": "number", "description": "round_wire, two_wire: wire radius in m" },
+                            "distance": { "type": "number", "description": "two_wire: centre-to-centre distance in m (> 2·radius)" },
+                            "height": { "type": "number", "description": "toroid_top_view: core height (model depth) in m; slot_conductor: conductor height (slot bottom to opening) in m" },
+                            "width": { "type": "number", "description": "slot_conductor: conductor (= slot) width in m" },
                             "r_core_inner": { "type": "number", "description": "toroid_top_view: inner core radius in m" },
                             "r_core_outer": { "type": "number", "description": "toroid_top_view: outer core radius in m" },
-                            "height": { "type": "number", "description": "toroid_top_view: core height (model depth) in m" },
                             "winding_thickness": { "type": "number", "description": "toroid_top_view: thickness of each winding layer in m" },
                             "turns": { "type": "number", "description": "toroid_top_view: number of turns (count)" }
                         }
@@ -317,20 +330,22 @@ pub fn specs() -> Vec<ToolSpec> {
                         "type": "object",
                         "description": "Material constants",
                         "properties": {
-                            "sigma": { "type": "number", "description": "coax: conductivity of both conductors in S/m" },
-                            "mu_r": { "type": "number", "description": "coax: relative permeability of the conductors (dimensionless)", "default": 1.0 },
-                            "mu_r_core": { "type": "number", "description": "toroid_top_view: relative permeability of the linear core (dimensionless)" }
+                            "sigma": { "type": "number", "description": "Conductivity of the conductor(s) in S/m (all templates except toroid_top_view)" },
+                            "mu_r": { "type": "number", "description": "Relative permeability of the conductor(s) (dimensionless); surrounding air has 1", "default": 1.0 },
+                            "mu_r_core": { "type": "number", "description": "toroid_top_view: relative permeability of the linear core (dimensionless)" },
+                            "iron": { "type": "string", "enum": ["ideal"], "description": "slot_conductor: slot iron model; ideal = mu -> infinity (natural boundary dA/dn = 0 on slot bottom and sides)", "default": "ideal" }
                         }
                     },
                     "frequencies": {
                         "type": "array",
-                        "description": "Frequencies in Hz; only 0 (static) is supported so far",
+                        "description": "Frequencies in Hz, >= 0; 0 = static solution; f > 0 for round_wire, tube, slot_conductor, two_wire. One result per entry",
                         "minItems": 1,
                         "maxItems": 64,
                         "items": { "type": "number", "description": "Frequency in Hz" },
                         "default": [0.0]
                     },
-                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 }
+                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size (new mesh); range (0, 16]", "default": 1.0 },
+                    "refinement": { "type": "integer", "description": "round_wire, tube, slot_conductor, two_wire: number of uniform refinements of the mesh (count), 0 to 3; each splits every triangle into four (h halves exactly, nested meshes, boundary nodes on the true circles); for convergence studies", "default": 0, "minimum": 0, "maximum": 3 }
                 },
                 "required": ["template", "geometry"]
             }),
@@ -816,14 +831,104 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
             frequencies.len()
         ));
     }
-    if let Some(f) = frequencies.iter().find(|&&f| f != 0.0) {
-        return Err(format!(
-            "frequency {f} Hz: only f = 0 (static) is supported so far; the time-harmonic \
-             solver (R_ac, skin effect) is task P5-FEM-04"
-        ));
+    if let Some(f) = frequencies.iter().find(|&&f| !(f >= 0.0 && f.is_finite())) {
+        return Err(format!("frequency {f} Hz: must be finite and >= 0"));
     }
     let fineness = num(args, "fineness", Some(1.0))?;
+    let refinement = match args.get("refinement") {
+        None => 0,
+        Some(v) => v
+            .as_u64()
+            .filter(|&r| r <= 3)
+            .ok_or("refinement must be an integer 0 to 3 (count)")? as u32,
+    };
     let fem = |e: jouleon_core::Error| e.to_string();
+    let eddy = match template {
+        "round_wire" => Some(
+            templates::round_wire(
+                gnum("radius")?,
+                gnum("r_return")?,
+                mnum("sigma", None)?,
+                mnum("mu_r", Some(1.0))?,
+                fineness,
+            )
+            .map_err(fem)?,
+        ),
+        "tube" => Some(
+            templates::tube(
+                gnum("r_inner")?,
+                gnum("r_outer")?,
+                gnum("r_return")?,
+                mnum("sigma", None)?,
+                mnum("mu_r", Some(1.0))?,
+                fineness,
+            )
+            .map_err(fem)?,
+        ),
+        "slot_conductor" => {
+            match m.get("iron").map_or(Some("ideal"), Value::as_str) {
+                Some("ideal") => {}
+                _ => return Err("materials.iron must be \"ideal\" (mu -> infinity)".into()),
+            }
+            Some(
+                templates::slot_conductor(
+                    gnum("height")?,
+                    gnum("width")?,
+                    mnum("sigma", None)?,
+                    mnum("mu_r", Some(1.0))?,
+                    fineness,
+                )
+                .map_err(fem)?,
+            )
+        }
+        "two_wire" => Some(
+            templates::two_wire(
+                gnum("radius")?,
+                gnum("distance")?,
+                mnum("sigma", None)?,
+                mnum("mu_r", Some(1.0))?,
+                fineness,
+            )
+            .map_err(fem)?,
+        ),
+        _ => None,
+    };
+    if let Some(model) = eddy {
+        let results = frequencies
+            .iter()
+            .map(|&f| {
+                let r = model.solve(f, refinement).map_err(fem)?;
+                Ok(json!({
+                    "f_hz": f,
+                    "r_ohm_per_m": r.r_ohm_per_m,
+                    "l_h_per_m": r.l_h_per_m,
+                    "z_re_ohm_per_m": r.z_ohm_per_m.re,
+                    "z_im_ohm_per_m": r.z_ohm_per_m.im,
+                    "delta_skin_m": if r.delta_skin_m.is_finite() { json!(r.delta_skin_m) } else { Value::Null },
+                    "vertices": r.vertices,
+                    "triangles": r.triangles,
+                }))
+            })
+            .collect::<Result<Vec<Value>, String>>()?;
+        return Ok(json!({
+            "vertices": results[0]["vertices"],
+            "triangles": results[0]["triangles"],
+            "results": results,
+            "length_z_m": Value::Null,
+            "refinement": refinement,
+        }));
+    }
+    if let Some(f) = frequencies.iter().find(|&&f| f != 0.0) {
+        return Err(format!(
+            "frequency {f} Hz: template {template} supports only f = 0 (static); use \
+             round_wire, tube, slot_conductor or two_wire for f > 0"
+        ));
+    }
+    if refinement != 0 {
+        return Err(format!(
+            "refinement is not supported for template {template}; use fineness"
+        ));
+    }
     let model = match template {
         "coax" => templates::coax_inductance(
             gnum("r_inner")?,
@@ -846,7 +951,8 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
         .map_err(fem)?,
         other => {
             return Err(format!(
-                "unknown template: {other} (supported: coax, toroid_top_view)"
+                "unknown template: {other} (supported: coax, toroid_top_view, round_wire, \
+                 tube, slot_conductor, two_wire)"
             ))
         }
     };
@@ -1548,6 +1654,46 @@ mod tests {
     }
 
     #[test]
+    fn field2d_extract_rl_time_harmonic_passes_fem2d_values_through() {
+        let r = call(
+            "field2d_extract_rl",
+            &json!({ "template": "slot_conductor",
+                     "geometry": { "height": 0.01, "width": 0.005 },
+                     "materials": { "sigma": 5.8e7, "iron": "ideal" },
+                     "frequencies": [0.0, 1000.0], "fineness": 0.5, "refinement": 1 }),
+        )
+        .unwrap();
+        let m = jouleon_fem2d::templates::slot_conductor(0.01, 0.005, 5.8e7, 1.0, 0.5).unwrap();
+        for (k, f) in [0.0, 1000.0].into_iter().enumerate() {
+            let e = m.solve(f, 1).unwrap();
+            let res = &r["results"][k];
+            assert_eq!(res["f_hz"], json!(f));
+            assert_eq!(res["r_ohm_per_m"], json!(e.r_ohm_per_m));
+            assert_eq!(res["l_h_per_m"], json!(e.l_h_per_m));
+            assert_eq!(res["vertices"], json!(e.vertices));
+        }
+        assert!(r["results"][0]["delta_skin_m"].is_null());
+        assert!(r["results"][1]["delta_skin_m"].as_f64().unwrap() > 0.0);
+        let bad = json!({ "template": "slot_conductor",
+                          "geometry": { "height": 0.01, "width": 0.005 },
+                          "materials": { "sigma": 5.8e7, "iron": "finite" } });
+        assert!(call("field2d_extract_rl", &bad)
+            .unwrap_err()
+            .contains("ideal"));
+        let bad = json!({ "template": "round_wire", "geometry": { "radius": 0.001 },
+                          "materials": { "sigma": 5.8e7 } });
+        assert!(call("field2d_extract_rl", &bad)
+            .unwrap_err()
+            .contains("r_return"));
+        let bad = json!({ "template": "round_wire",
+                          "geometry": { "radius": 0.001, "r_return": 0.01 },
+                          "materials": { "sigma": 5.8e7 }, "refinement": 4 });
+        assert!(call("field2d_extract_rl", &bad)
+            .unwrap_err()
+            .contains("refinement"));
+    }
+
+    #[test]
     fn field2d_extract_rl_rejects_bad_input() {
         let ok = json!({ "template": "coax",
                          "geometry": { "r_inner": 0.001, "r_outer_inner": 0.002, "r_outer_outer": 0.0025 },
@@ -1558,7 +1704,13 @@ mod tests {
         a["frequencies"] = json!([0.0, 1e3]);
         assert!(call("field2d_extract_rl", &a)
             .unwrap_err()
-            .contains("P5-FEM-04"));
+            .contains("only f = 0"));
+        let mut a = ok.clone();
+        a["frequencies"] = json!([-1.0]);
+        assert!(call("field2d_extract_rl", &a).is_err());
+        let mut a = ok.clone();
+        a["refinement"] = json!(1);
+        assert!(call("field2d_extract_rl", &a).is_err());
         let mut a = ok.clone();
         a["frequencies"] = json!([]);
         assert!(call("field2d_extract_rl", &a).is_err());
