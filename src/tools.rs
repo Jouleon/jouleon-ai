@@ -9,7 +9,9 @@ use jouleon_core::losses::{DiodeParams, EnergyScaling, IgbtParams, Losses, Mosfe
 use jouleon_core::thermal::{
     Cauer, CauerElement, Foster, FosterElement, HeatsinkDevice, SharedHeatsink,
 };
-use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
+use jouleon_core::topology::{
+    efficiency, B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint,
+};
 use serde_json::{json, Value};
 
 /// Description of a tool with a JSON schema for its input.
@@ -46,6 +48,39 @@ pub fn specs() -> Vec<ToolSpec> {
                     "r_th_case_ambient": { "type": "number", "description": "Case to ambient thermal resistance per switch in K/W" }
                 },
                 "required": ["v_in", "v_out", "i_out", "f_sw", "high_side", "low_side", "r_th_case_ambient"]
+            }),
+        },
+        ToolSpec {
+            name: "buck_thermal",
+            description: "Electro-thermal steady state of a synchronous buck converter with both \
+                          switches on one shared heat sink (junction -R_th,jc- case -R_th,cs- sink \
+                          -R_th,sa- ambient). Each switch's losses are evaluated at its own junction \
+                          temperature and the coupled fixed point is solved; thermal runaway is an \
+                          error. Switches: device_id (library MOSFET) or device (inline values) for \
+                          both, or per switch high_side_id / high_side_device and low_side_id / \
+                          low_side_device. Also returns the output \
+                          power and the efficiency counting only the switch losses. \
+                          Units: V, A, Hz, °C, K/W, Ω, J, W.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "v_in": { "type": "number", "description": "Input voltage in V, > 0" },
+                    "v_out": { "type": "number", "description": "Output voltage in V, 0 < v_out < v_in" },
+                    "i_out": { "type": "number", "description": "Output current in A, >= 0" },
+                    "i_ripple": { "type": "number", "description": "Peak-to-peak inductor ripple in A, >= 0", "default": 0 },
+                    "f_sw": { "type": "number", "description": "Switching frequency in Hz" },
+                    "device_id": { "type": "string", "description": "Component id of a library MOSFET used for both switches (e.g. example-si-100v); alternative to device and the per-switch fields" },
+                    "device": buck_mosfet_schema("Inline MOSFET used for both switches; alternative to device_id and the per-switch fields"),
+                    "high_side_id": buck_switch_id_schema("high-side"),
+                    "high_side_device": buck_mosfet_schema("Inline high-side MOSFET; alternative to high_side_id, device_id, device"),
+                    "low_side_id": buck_switch_id_schema("low-side"),
+                    "low_side_device": buck_mosfet_schema("Inline low-side MOSFET; alternative to low_side_id, device_id, device"),
+                    "t_ambient": { "type": "number", "description": "Ambient temperature in °C", "default": 25 },
+                    "r_th_sink_ambient": { "type": "number", "description": "Heat sink to ambient thermal resistance in K/W, > 0" },
+                    "high_side_thermal": buck_thermal_path_schema("high-side"),
+                    "low_side_thermal": buck_thermal_path_schema("low-side")
+                },
+                "required": ["v_in", "v_out", "i_out", "f_sw", "r_th_sink_ambient", "high_side_thermal", "low_side_thermal"]
             }),
         },
         ToolSpec {
@@ -517,6 +552,42 @@ fn b6_thermal_path_schema(class: &str) -> Value {
     })
 }
 
+/// Schema of an inline MOSFET (`description` says what it is used for).
+fn buck_mosfet_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "id": { "type": "string", "description": "Name of the device (informational)" },
+            "r_ds_on_25": { "type": "number", "description": "On-state resistance R_DS(on) at 25 °C in Ω, >= 0" },
+            "r_ds_on_tc": { "type": "number", "description": "Linear temperature coefficient of R_DS(on) in K^-1 (e.g. 0.006)", "default": 0 },
+            "e_on_ref": { "type": "number", "description": "Turn-on energy at i_ref and v_ref in J, >= 0" },
+            "e_off_ref": { "type": "number", "description": "Turn-off energy at i_ref and v_ref in J, >= 0" },
+            "i_ref": { "type": "number", "description": "Test current of the switching energies in A, > 0 (energies scale linearly with current)" },
+            "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0 (energies scale linearly with voltage)" }
+        },
+        "required": ["r_ds_on_25", "e_on_ref", "e_off_ref", "i_ref", "v_ref"]
+    })
+}
+
+/// Schema of the library id of one buck switch.
+fn buck_switch_id_schema(side: &str) -> Value {
+    json!({ "type": "string", "description": format!("Component id of the {side} library MOSFET; alternative to the inline {side} device, device_id, device") })
+}
+
+/// Schema of the thermal path of one buck switch on the shared heat sink.
+fn buck_thermal_path_schema(side: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": format!("Thermal path of the {side} switch"),
+        "properties": {
+            "r_th_jc": { "type": "number", "description": "Junction to case thermal resistance in K/W, > 0; default for a library switch: its R_th,jc; required for an inline switch" },
+            "r_th_case_sink": { "type": "number", "description": "Case to heat sink thermal resistance (interface material) in K/W, > 0" }
+        },
+        "required": ["r_th_case_sink"]
+    })
+}
+
 /// Largest accepted number of time points per call (keeps results small enough for an LLM).
 const MAX_TIMES: usize = 10_000;
 
@@ -538,6 +609,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "half_bridge_losses" => half_bridge_losses(args),
         "b6_losses" => b6_losses(args),
         "b6_thermal" => b6_thermal(args),
+        "buck_thermal" => buck_thermal(args),
         "thermal_impedance" => thermal_impedance(args),
         "thermal_step_response" => thermal_step_response(args),
         "foster_to_cauer" => foster_to_cauer(args),
@@ -566,13 +638,7 @@ fn part(args: &Value, key: &str) -> Result<jouleon_library::Switch, String> {
 }
 
 fn buck_losses(args: &Value) -> Result<Value, String> {
-    let op = BuckOperatingPoint {
-        v_in: num(args, "v_in", None)?,
-        v_out: num(args, "v_out", None)?,
-        i_out: num(args, "i_out", None)?,
-        i_ripple: num(args, "i_ripple", Some(0.0))?,
-        f_sw: num(args, "f_sw", None)?,
-    };
+    let op = buck_operating_point(args)?;
     let hs = part(args, "high_side")?;
     let ls = part(args, "low_side")?;
     let r_ca = num(args, "r_th_case_ambient", None)?;
@@ -590,7 +656,126 @@ fn buck_losses(args: &Value) -> Result<Value, String> {
         "high_side": { "conduction_w": r.losses.high_side.conduction, "switching_w": r.losses.high_side.switching, "t_j_c": r.t_j_high_side },
         "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side },
         "total_w": r.losses.total(),
-        "efficiency_switches_only": (op.v_out * op.i_out) / (op.v_out * op.i_out + r.losses.total()),
+        "efficiency_switches_only": buck_efficiency(&op, r.losses.total())?,
+    }))
+}
+
+/// Efficiency counting only the switch losses, from core `p_out()` and `efficiency()`.
+/// `null` when no power flows at all (P_out = 0 and no loss: η undefined, as the earlier NaN).
+fn buck_efficiency(op: &BuckOperatingPoint, p_loss: f64) -> Result<Option<f64>, String> {
+    let p_out = op.p_out().map_err(|e| core_error(e, &[]))?;
+    Ok(efficiency(p_out, p_loss).ok())
+}
+
+fn buck_operating_point(args: &Value) -> Result<BuckOperatingPoint, String> {
+    Ok(BuckOperatingPoint {
+        v_in: num(args, "v_in", None)?,
+        v_out: num(args, "v_out", None)?,
+        i_out: num(args, "i_out", None)?,
+        i_ripple: num(args, "i_ripple", Some(0.0))?,
+        f_sw: num(args, "f_sw", None)?,
+    })
+}
+
+/// At most one of `args[id_key]` (library id, string) and `args[dev_key]` (inline MOSFET,
+/// object), checked for its type; `Ok(None)` if neither is given.
+fn buck_switch_arg<'a>(
+    args: &'a Value,
+    id_key: &'a str,
+    dev_key: &'a str,
+) -> Result<Option<(&'a str, &'a Value)>, String> {
+    match (args.get(id_key), args.get(dev_key)) {
+        (Some(_), Some(_)) => Err(format!("give either {id_key} or {dev_key}, not both")),
+        (Some(id), None) if !id.is_string() => Err(format!("{id_key} must be a string")),
+        (None, Some(d)) if !d.is_object() => Err(format!("{dev_key} must be an object")),
+        (Some(v), None) => Ok(Some((id_key, v))),
+        (None, Some(v)) => Ok(Some((dev_key, v))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// MOSFET parameters and the library R_th,jc in K/W (`None` for inline values) from a library
+/// id (string) or an inline object; `key` names the argument in error messages.
+fn buck_switch(key: &str, v: &Value) -> Result<(MosfetParams, Option<f64>), String> {
+    if let Some(id) = v.as_str() {
+        let s = jouleon_library::find(id).ok_or_else(|| format!("unknown component: {id}"))?;
+        return Ok((s.electrical, Some(s.z_th_jc.r_th())));
+    }
+    let field = |k: &str, d: Option<f64>| num(v, k, d).map_err(|e| format!("{key}: {e}"));
+    Ok((
+        MosfetParams {
+            r_ds_on_25: field("r_ds_on_25", None)?,
+            r_ds_on_tc: field("r_ds_on_tc", Some(0.0))?,
+            e_on_ref: field("e_on_ref", None)?,
+            e_off_ref: field("e_off_ref", None)?,
+            i_ref: field("i_ref", None)?,
+            v_ref: field("v_ref", None)?,
+        },
+        None,
+    ))
+}
+
+fn buck_thermal(args: &Value) -> Result<Value, String> {
+    let op = buck_operating_point(args)?;
+    let shared = buck_switch_arg(args, "device_id", "device")?;
+    let switch = |side: &str| {
+        let (id_key, dev_key) = (format!("{side}_id"), format!("{side}_device"));
+        match (buck_switch_arg(args, &id_key, &dev_key)?, shared) {
+            (Some(_), Some(_)) => Err(format!(
+                "give either {id_key} / {dev_key} or device_id / device for both switches, not both"
+            )),
+            (Some((key, v)), None) | (None, Some((key, v))) => buck_switch(key, v),
+            (None, None) => Err(format!(
+                "missing switch: {id_key} or {dev_key} (or device_id / device for both switches)"
+            )),
+        }
+    };
+    let ((hs, hs_r_jc), (ls, ls_r_jc)) = (switch("high_side")?, switch("low_side")?);
+    let path = |key: &str, lib_r_jc: Option<f64>| -> Result<HeatsinkDevice, String> {
+        let p = args
+            .get(key)
+            .filter(|p| p.is_object())
+            .ok_or_else(|| format!("missing object: {key}"))?;
+        let r_jc = num(p, "r_th_jc", lib_r_jc).map_err(|e| format!("{key}: {e}"))?;
+        Ok(HeatsinkDevice {
+            // Steady state uses only R_th,jc = Σ R_i; the time constant is not used (any τ > 0).
+            junction_case: Foster {
+                elements: vec![FosterElement { r: r_jc, tau: 1.0 }],
+            },
+            r_case_sink: num(p, "r_th_case_sink", None).map_err(|e| format!("{key}: {e}"))?,
+        })
+    };
+    let sink = SharedHeatsink {
+        devices: vec![
+            path("high_side_thermal", hs_r_jc)?,
+            path("low_side_thermal", ls_r_jc)?,
+        ],
+        r_sink_ambient: num(args, "r_th_sink_ambient", None)?,
+    };
+    let t_a = num(args, "t_ambient", Some(25.0))?;
+    let r = op
+        .losses_coupled_shared_heatsink(&hs, &ls, &sink, t_a, &FixedPointOptions::default())
+        .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
+    let t = &r.temperatures;
+    let side = |l: &Losses, k: usize| {
+        json!({
+            "conduction_w": l.conduction,
+            "switching_w": l.switching,
+            "t_j_c": t.t_j[k],
+            "t_case_c": t.t_case[k],
+        })
+    };
+    let total = r.losses.total();
+    Ok(json!({
+        "duty": op.duty(),
+        "t_ambient_c": t_a,
+        "t_sink_c": t.t_sink,
+        "high_side": side(&r.losses.high_side, 0),
+        "low_side": side(&r.losses.low_side, 1),
+        "total_w": total,
+        "p_out_w": op.p_out().map_err(|e| core_error(e, &[]))?,
+        "efficiency": buck_efficiency(&op, total)?,
+        "iterations": r.iterations,
     }))
 }
 
@@ -1575,6 +1760,141 @@ mod tests {
         .unwrap();
         assert!(r["total_w"].as_f64().unwrap() > 0.0);
         assert!(r["high_side"]["t_j_c"].as_f64().unwrap() > 25.0);
+        // Core p_out() and efficiency() give the same value as the former in-tool formula
+        // P_out / (P_out + ΣP) for forward power flow.
+        let (p_out, p_loss) = (12.0 * 20.0, r["total_w"].as_f64().unwrap());
+        let eta = r["efficiency_switches_only"].as_f64().unwrap();
+        assert!((eta - p_out / (p_out + p_loss)).abs() <= 1e-15);
+    }
+
+    #[test]
+    fn buck_losses_efficiency_is_null_without_power_flow() {
+        let r = call(
+            "buck_losses",
+            &json!({ "v_in": 48, "v_out": 12, "i_out": 0, "f_sw": 200e3,
+                     "high_side": "example-si-100v", "low_side": "example-si-100v", "r_th_case_ambient": 2.0 }),
+        )
+        .unwrap();
+        assert!(r["efficiency_switches_only"].is_null());
+    }
+
+    fn buck_thermal_args() -> Value {
+        json!({ "v_in": 48, "v_out": 12, "i_out": 20, "i_ripple": 4, "f_sw": 200e3,
+                "device_id": "example-si-100v", "t_ambient": 40, "r_th_sink_ambient": 0.5,
+                "high_side_thermal": { "r_th_jc": 0.4, "r_th_case_sink": 0.2 },
+                "low_side_thermal": { "r_th_case_sink": 0.3 } })
+    }
+
+    #[test]
+    fn buck_thermal_passes_core_values_through() {
+        let op = BuckOperatingPoint {
+            v_in: 48.0,
+            v_out: 12.0,
+            i_out: 20.0,
+            i_ripple: 4.0,
+            f_sw: 200e3,
+        };
+        let lib = jouleon_library::find("example-si-100v").unwrap();
+        let inline = MosfetParams {
+            r_ds_on_25: 0.005,
+            r_ds_on_tc: 0.004,
+            e_on_ref: 5e-5,
+            e_off_ref: 3e-5,
+            i_ref: 40.0,
+            v_ref: 60.0,
+        };
+        // High side from the library (device_id), low side inline: per-switch override.
+        let mut a = buck_thermal_args();
+        let o = a.as_object_mut().unwrap();
+        o.remove("device_id");
+        o.insert("high_side_id".into(), json!("example-si-100v"));
+        o.insert(
+            "low_side_device".into(),
+            json!({ "r_ds_on_25": 0.005, "r_ds_on_tc": 0.004, "e_on_ref": 5e-5,
+                    "e_off_ref": 3e-5, "i_ref": 40.0, "v_ref": 60.0 }),
+        );
+        a["low_side_thermal"]["r_th_jc"] = json!(0.5);
+        let dev = |r, rcs| HeatsinkDevice {
+            junction_case: Foster {
+                elements: vec![FosterElement { r, tau: 1.0 }],
+            },
+            r_case_sink: rcs,
+        };
+        let sink = SharedHeatsink {
+            devices: vec![dev(0.4, 0.2), dev(0.5, 0.3)],
+            r_sink_ambient: 0.5,
+        };
+        let c = op
+            .losses_coupled_shared_heatsink(
+                &lib.electrical,
+                &inline,
+                &sink,
+                40.0,
+                &FixedPointOptions::default(),
+            )
+            .unwrap();
+        let r = call("buck_thermal", &a).unwrap();
+        assert_eq!(
+            r["high_side"]["conduction_w"],
+            json!(c.losses.high_side.conduction)
+        );
+        assert_eq!(
+            r["high_side"]["switching_w"],
+            json!(c.losses.high_side.switching)
+        );
+        assert_eq!(
+            r["low_side"]["conduction_w"],
+            json!(c.losses.low_side.conduction)
+        );
+        assert_eq!(r["high_side"]["t_j_c"], json!(c.temperatures.t_j[0]));
+        assert_eq!(r["low_side"]["t_j_c"], json!(c.temperatures.t_j[1]));
+        assert_eq!(r["low_side"]["t_case_c"], json!(c.temperatures.t_case[1]));
+        assert_eq!(r["t_sink_c"], json!(c.temperatures.t_sink));
+        assert_eq!(r["iterations"], json!(c.iterations));
+        assert_eq!(r["p_out_w"], json!(op.p_out().unwrap()));
+        let eta = efficiency(op.p_out().unwrap(), c.losses.total()).unwrap();
+        assert_eq!(r["efficiency"], json!(eta));
+    }
+
+    #[test]
+    fn buck_thermal_library_r_th_jc_is_the_default() {
+        let lib = jouleon_library::find("example-si-100v").unwrap();
+        let mut a = buck_thermal_args();
+        let r = call("buck_thermal", &a).unwrap();
+        a["low_side_thermal"]["r_th_jc"] = json!(lib.z_th_jc.r_th());
+        assert_eq!(r, call("buck_thermal", &a).unwrap());
+    }
+
+    #[test]
+    fn buck_thermal_rejects_bad_input() {
+        let mut a = buck_thermal_args();
+        a["device"] = json!({});
+        assert!(call("buck_thermal", &a).unwrap_err().contains("not both"));
+        let mut a = buck_thermal_args();
+        a["high_side_id"] = json!("example-si-100v");
+        assert!(call("buck_thermal", &a).unwrap_err().contains("not both"));
+        let mut a = buck_thermal_args();
+        a.as_object_mut().unwrap().remove("device_id");
+        assert!(call("buck_thermal", &a)
+            .unwrap_err()
+            .contains("missing switch"));
+        let mut a = buck_thermal_args();
+        a["device_id"] = json!("no-such-part");
+        assert!(call("buck_thermal", &a).unwrap_err().contains("unknown"));
+        // Inline switch without R_th,jc in its thermal path.
+        let mut a = buck_thermal_args();
+        a.as_object_mut().unwrap().remove("device_id");
+        a["device"] = json!({ "r_ds_on_25": 0.004, "e_on_ref": 6e-5, "e_off_ref": 4e-5,
+                              "i_ref": 50.0, "v_ref": 50.0 });
+        assert!(call("buck_thermal", &a)
+            .unwrap_err()
+            .contains("low_side_thermal"));
+        let mut a = buck_thermal_args();
+        a["r_th_sink_ambient"] = json!(-1.0);
+        assert!(call("buck_thermal", &a).is_err());
+        let mut a = buck_thermal_args();
+        a.as_object_mut().unwrap().remove("high_side_thermal");
+        assert!(call("buck_thermal", &a).is_err());
     }
 
     #[test]
