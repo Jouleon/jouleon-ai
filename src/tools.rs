@@ -468,7 +468,69 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["template"]
             }),
         },
+        ToolSpec {
+            name: "get_component",
+            description: "Full record of one component of the Jouleon library by id: MOSFET-like \
+                          switches (kind mosfet) and IGBT switch positions with antiparallel diode \
+                          (kind igbt). Returns {kind, component, units}: component is the library \
+                          record unchanged (electrical parameters, temperature coefficients, \
+                          Z_th,jc Foster elements, source/provenance), units maps every numeric \
+                          key of the record to its SI unit (V, A, Ω, J, K/W, s, °C, 1/K, V/K; 1 = \
+                          dimensionless).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Library id, e.g. example-si-100v or example-igbt-1200v (see list_components)" }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolSpec {
+            name: "validate_project",
+            description: "Check a Jouleon project (the JSON object of a .jouleon file, current \
+                          format version 3; versions 1 and 2 are migrated) without evaluating it. \
+                          Structural checks only: schema, part ids unique and resolved, every \
+                          number finite. Library ids and the thermal setup are checked by \
+                          evaluate_project. Returns {ok: true, format_version, name} or a tool \
+                          error with the reason. Project numbers are SI: V, A, Hz, °C, K/W, s.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "project": project_schema()
+                },
+                "required": ["project"]
+            }),
+        },
+        ToolSpec {
+            name: "evaluate_project",
+            description: "Evaluate the study of a Jouleon project (the JSON object of a .jouleon \
+                          file, format version 3; versions 1 and 2 are migrated) at its \
+                          electro-thermal steady state, exactly as the app does: parts from the \
+                          built-in library, buck / half bridge / B6 with per-device or shared \
+                          heat-sink thermal setup. Returns per device (study order) conduction_w, \
+                          switching_w, reverse_recovery_w in W and t_j_c in °C, plus total_loss_w \
+                          in W, efficiency (dimensionless, semiconductors only; null where \
+                          undefined) and t_sink_c in °C (null for per-device thermal paths). \
+                          Units: V, A, Hz, °C, K/W, W.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "project": project_schema()
+                },
+                "required": ["project"]
+            }),
+        },
     ]
+}
+
+/// Schema of a project argument: the JSON object of a `.jouleon` file (format in `jouleon-io`).
+fn project_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Project file content as JSON object with integer format_version (1 to 3), \
+                        name, units (si), parts, thermal and study; all numbers in SI units \
+                        (V, A, Hz, °C, K/W, s)"
+    })
 }
 
 /// Schema of a Foster network: list of `{ r_th, tau }`.
@@ -618,8 +680,132 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "field2d_capacitance" => field2d_capacitance(args),
         "field2d_current_flow" => field2d_current_flow(args),
         "field2d_extract_rl" => field2d_extract_rl(args),
+        "get_component" => get_component(args),
+        "validate_project" => validate_project(args),
+        "evaluate_project" => evaluate_project(args),
         other => Err(format!("unknown tool: {other}")),
     }
+}
+
+/// SI unit of every numeric key that occurs in a serialised library record
+/// ([`jouleon_library::Switch`] or [`jouleon_library::IgbtRecord`]), taken from the field doc
+/// comments in `jouleon-library` and `jouleon-core`. `1` = dimensionless.
+const COMPONENT_UNITS: &[(&str, &str)] = &[
+    // Switch / MosfetParams
+    ("v_ds_max", "V"),
+    ("r_ds_on_25", "Ω"),
+    ("r_ds_on_tc", "1/K"),
+    ("e_on_ref", "J"),
+    ("e_off_ref", "J"),
+    ("i_ref", "A"),
+    ("v_ref", "V"),
+    // Foster elements of z_th_jc
+    ("r", "K/W"),
+    ("tau", "s"),
+    // IgbtRecord
+    ("v_ces_max", "V"),
+    ("i_c_nom", "A"),
+    ("r_g_on", "Ω"),
+    ("r_g_off", "Ω"),
+    ("e_rec_ref", "J"),
+    // LinearOnState
+    ("t_j_ref", "°C"),
+    ("v_0_ref", "V"),
+    ("v_0_tc", "V/K"),
+    ("r_ref", "Ω"),
+    ("r_tc", "1/K"),
+    // EnergyScaling
+    ("k_i", "1"),
+    ("k_v", "1"),
+    ("tc_e", "1/K"),
+    // SwitchingEnergyTable
+    ("currents", "A"),
+    ("voltages", "V"),
+    ("temperatures", "°C"),
+    ("energies", "J"),
+];
+
+/// Collects the keys of `v` (recursively) whose values are numbers or arrays of numbers.
+fn numeric_keys(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::Object(map) => {
+            for (k, x) in map {
+                let numeric = x.is_number()
+                    || x.as_array()
+                        .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_number));
+                if numeric {
+                    out.insert(k.clone());
+                } else {
+                    numeric_keys(x, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|x| numeric_keys(x, out)),
+        _ => {}
+    }
+}
+
+fn get_component(args: &Value) -> Result<Value, String> {
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing string: id")?;
+    let (kind, record) = if let Some(s) = jouleon_library::find(id) {
+        ("mosfet", serde_json::to_value(s))
+    } else if let Some(r) = jouleon_library::find_igbt(id) {
+        ("igbt", serde_json::to_value(r))
+    } else {
+        return Err(format!("unknown component: {id}"));
+    };
+    let record = record.map_err(|e| format!("cannot serialise component {id}: {e}"))?;
+    let mut keys = std::collections::BTreeSet::new();
+    numeric_keys(&record, &mut keys);
+    let mut units = serde_json::Map::new();
+    for k in keys {
+        let unit = COMPONENT_UNITS
+            .iter()
+            .find(|(name, _)| *name == k)
+            .map(|(_, u)| *u)
+            .ok_or_else(|| format!("component {id}: no unit known for field {k}"))?;
+        units.insert(k, json!(unit));
+    }
+    Ok(json!({ "kind": kind, "component": record, "units": units }))
+}
+
+/// Reads the `project` argument through `jouleon_io::Project::from_json` (schema, migration of
+/// older format versions and structural validation).
+fn project_arg(args: &Value) -> Result<jouleon_io::Project, String> {
+    let project = args.get("project").ok_or("missing object: project")?;
+    if !project.is_object() {
+        return Err("project must be an object (the JSON content of a .jouleon file)".into());
+    }
+    jouleon_io::Project::from_json(&project.to_string()).map_err(|e| e.to_string())
+}
+
+fn validate_project(args: &Value) -> Result<Value, String> {
+    let p = project_arg(args)?;
+    Ok(json!({
+        "ok": true,
+        "format_version": jouleon_io::FORMAT_VERSION,
+        "name": p.name,
+    }))
+}
+
+fn evaluate_project(args: &Value) -> Result<Value, String> {
+    let p = project_arg(args)?;
+    let r = jouleon_io::evaluate(&p).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "devices": r.devices.iter().map(|d| json!({
+            "part": d.part,
+            "conduction_w": d.conduction,
+            "switching_w": d.switching,
+            "reverse_recovery_w": d.reverse_recovery,
+            "t_j_c": d.t_j,
+        })).collect::<Vec<_>>(),
+        "total_loss_w": r.total_loss,
+        "efficiency": r.efficiency,
+        "t_sink_c": r.t_sink,
+    }))
 }
 
 fn num(args: &Value, key: &str, default: Option<f64>) -> Result<f64, String> {
