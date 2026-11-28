@@ -252,12 +252,16 @@ pub fn specs() -> Vec<ToolSpec> {
                           concentric_shells (rod 0, shell 1, grounded outer boundary; geometry \
                           r_inner, r_shell_inner, r_shell_outer, r_ground; materials.eps_r_gap1, \
                           eps_r_gap2), parallel_plate (top plate 0 over grounded bottom plate, \
-                          insulating sides without fringing; geometry width and layers bottom up). \
-                          Units: m, F/m.",
+                          insulating sides without fringing; geometry width and layers bottom up), \
+                          microstrip (zero-thickness strip of width w on a substrate of height h \
+                          and materials.eps_r over an infinite ground plane, air above, open \
+                          domain with an asymptotic boundary; also returns c_air_f_per_m (substrate \
+                          replaced by air), eps_eff = C/C_air and the quasi-TEM z0_ohm = \
+                          1/(c0·sqrt(C·C_air))). Units: m, F/m, ohm.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["coax", "concentric_shells", "parallel_plate"], "description": "Geometry template" },
+                    "template": { "type": "string", "enum": ["coax", "concentric_shells", "parallel_plate", "microstrip"], "description": "Geometry template" },
                     "geometry": {
                         "type": "object",
                         "description": "Template dimensions in m (fields per template, see the tool description)",
@@ -267,7 +271,9 @@ pub fn specs() -> Vec<ToolSpec> {
                             "r_shell_inner": { "type": "number", "description": "concentric_shells: inner radius of the shell in m" },
                             "r_shell_outer": { "type": "number", "description": "concentric_shells: outer radius of the shell in m" },
                             "r_ground": { "type": "number", "description": "concentric_shells: radius of the grounded outer boundary in m" },
-                            "width": { "type": "number", "description": "parallel_plate: plate width in m" },
+                            "width": { "type": "number", "description": "parallel_plate: plate width in m; microstrip: strip width in m" },
+                            "height": { "type": "number", "description": "microstrip: substrate thickness (strip above ground) in m" },
+                            "strip_thickness": { "type": "number", "description": "microstrip: strip thickness in m; only 0 (zero-thickness strip) is supported", "default": 0.0 },
                             "layers": {
                                 "type": "array",
                                 "description": "parallel_plate: dielectric layers from the bottom plate up",
@@ -288,7 +294,7 @@ pub fn specs() -> Vec<ToolSpec> {
                         "type": "object",
                         "description": "Dielectric constants of coax and concentric_shells",
                         "properties": {
-                            "eps_r": { "type": "number", "description": "coax: relative permittivity of the filling (dimensionless)" },
+                            "eps_r": { "type": "number", "description": "coax: relative permittivity of the filling; microstrip: of the substrate (dimensionless)" },
                             "eps_r_gap1": { "type": "number", "description": "concentric_shells: relative permittivity rod-shell (dimensionless)" },
                             "eps_r_gap2": { "type": "number", "description": "concentric_shells: relative permittivity shell-ground (dimensionless)" }
                         }
@@ -298,6 +304,43 @@ pub fn specs() -> Vec<ToolSpec> {
                     "refinement": { "type": "integer", "minimum": 0, "maximum": 3, "description": "Number of uniform (red) refinements of the fineness mesh (count), 0 to 3, each halves every element exactly; new vertices on circles are moved onto the true circle; at most 2 000 000 triangles", "default": 0 }
                 },
                 "required": ["template", "geometry"]
+            }),
+        },
+        ToolSpec {
+            name: "field2d_current_flow",
+            description: "2D stationary current flow solver (FEM, planar sheet, in-plane DC \
+                          current, thickness = model depth): resistance between two electrodes \
+                          and the ohmic loss at a given DC current, P = I^2·R. Template bar: \
+                          straight bar of in-plane length (current direction) and width, sheet \
+                          thickness, end faces are equipotential electrodes, long sides \
+                          insulating. Units: m, S/m, A, ohm, W.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "template": { "type": "string", "enum": ["bar"], "description": "Geometry template" },
+                    "geometry": {
+                        "type": "object",
+                        "description": "Template dimensions in m",
+                        "properties": {
+                            "length": { "type": "number", "description": "bar: in-plane length in current direction in m" },
+                            "width": { "type": "number", "description": "bar: in-plane width in m" },
+                            "thickness": { "type": "number", "description": "bar: sheet thickness (model depth) in m" }
+                        },
+                        "required": ["length", "width", "thickness"]
+                    },
+                    "materials": {
+                        "type": "object",
+                        "description": "Conductor material",
+                        "properties": {
+                            "sigma": { "type": "number", "description": "Electrical conductivity in S/m" }
+                        },
+                        "required": ["sigma"]
+                    },
+                    "current": { "type": "number", "description": "DC current through the electrodes in A, for power_w" },
+                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 },
+                    "refinement": { "type": "integer", "minimum": 0, "maximum": 3, "description": "Number of uniform (red) refinements of the fineness mesh (count), 0 to 3, each halves every element exactly; at most 2 000 000 triangles", "default": 0 }
+                },
+                "required": ["template", "geometry", "materials", "current"]
             }),
         },
         ToolSpec {
@@ -501,6 +544,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "shared_heatsink_temperatures" => shared_heatsink_temperatures(args),
         "field2d_convergence" => field2d_convergence(args),
         "field2d_capacitance" => field2d_capacitance(args),
+        "field2d_current_flow" => field2d_current_flow(args),
         "field2d_extract_rl" => field2d_extract_rl(args),
         other => Err(format!("unknown tool: {other}")),
     }
@@ -736,7 +780,11 @@ fn b6_thermal(args: &Value) -> Result<Value, String> {
 /// Field tools accepted by the mesh-convergence form of `field2d_convergence`: every tool here
 /// takes `refinement` (uniform refinements of its mesh with circles re-sampled on the true
 /// curve, `jouleon_fem2d::templates::refine_uniform_on_circles`).
-const FIELD_CONVERGENCE_TOOLS: [&str; 2] = ["field2d_capacitance", "field2d_extract_rl"];
+const FIELD_CONVERGENCE_TOOLS: [&str; 3] = [
+    "field2d_capacitance",
+    "field2d_extract_rl",
+    "field2d_current_flow",
+];
 
 fn field2d_convergence(args: &Value) -> Result<Value, String> {
     if args.get("tool").is_some() {
@@ -910,9 +958,30 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
             }
             templates::parallel_plate(gnum("width")?, &layers, fineness).map_err(fem)?
         }
+        "microstrip" => {
+            let r = templates::microstrip(
+                gnum("width")?,
+                gnum("height")?,
+                num(g, "strip_thickness", Some(0.0))?,
+                mnum("eps_r")?,
+                fineness,
+            )
+            .map_err(fem)?
+            .solve_refined(refinement)
+            .map_err(fem)?;
+            return Ok(json!({
+                "c_matrix_f_per_m": [[r.c_f_per_m]],
+                "c_air_f_per_m": r.c_air_f_per_m,
+                "eps_eff": r.eps_eff,
+                "z0_ohm": r.z0_ohm,
+                "vertices": r.vertices,
+                "triangles": r.triangles,
+            }));
+        }
         other => {
             return Err(format!(
-                "unknown template: {other} (supported: coax, concentric_shells, parallel_plate)"
+                "unknown template: {other} (supported: coax, concentric_shells, parallel_plate, \
+                 microstrip)"
             ))
         }
     };
@@ -920,6 +989,42 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
     Ok(json!({
         "c_matrix_f_per_m": r.c,
         "energy_j_per_m": r.energy_j_per_m,
+        "vertices": r.vertices,
+        "triangles": r.triangles,
+    }))
+}
+
+fn field2d_current_flow(args: &Value) -> Result<Value, String> {
+    let template = args
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or("missing string: template")?;
+    let g = args.get("geometry").ok_or("missing object: geometry")?;
+    let m = args.get("materials").ok_or("missing object: materials")?;
+    let gnum =
+        |key: &str| num(g, key, None).map_err(|_| format!("geometry: missing number: {key}"));
+    let current = num(args, "current", None)?;
+    if !current.is_finite() {
+        return Err(format!("current must be finite in A, got {current}"));
+    }
+    let fineness = num(args, "fineness", Some(1.0))?;
+    let refinement = refinement(args)?;
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let model = match template {
+        "bar" => jouleon_fem2d::templates::bar(
+            gnum("length")?,
+            gnum("width")?,
+            gnum("thickness")?,
+            num(m, "sigma", None).map_err(|_| "materials: missing number: sigma".to_string())?,
+            fineness,
+        )
+        .map_err(fem)?,
+        other => return Err(format!("unknown template: {other} (supported: bar)")),
+    };
+    let r = model.solve_refined(refinement).map_err(fem)?;
+    Ok(json!({
+        "r_ohm": r.r_ohm,
+        "power_w": jouleon_fem2d::current_flow::dc_power(r.r_ohm, current),
         "vertices": r.vertices,
         "triangles": r.triangles,
     }))
@@ -1907,12 +2012,71 @@ mod tests {
     }
 
     #[test]
+    fn field2d_capacitance_microstrip_passes_fem2d_values_through() {
+        let args = json!({ "template": "microstrip",
+                           "geometry": { "width": 0.0019, "height": 0.001, "strip_thickness": 0.0 },
+                           "materials": { "eps_r": 4.4 }, "fineness": 0.25 });
+        let r = call("field2d_capacitance", &args).unwrap();
+        let m = jouleon_fem2d::templates::microstrip(0.0019, 0.001, 0.0, 4.4, 0.25)
+            .unwrap()
+            .solve()
+            .unwrap();
+        assert_eq!(r["c_matrix_f_per_m"], json!([[m.c_f_per_m]]));
+        assert_eq!(r["c_air_f_per_m"], json!(m.c_air_f_per_m));
+        assert_eq!(r["eps_eff"], json!(m.eps_eff));
+        assert_eq!(r["z0_ohm"], json!(m.z0_ohm));
+        let mut a = args.clone();
+        a["geometry"]["strip_thickness"] = json!(35e-6);
+        assert!(call("field2d_capacitance", &a).is_err());
+        let mut a = args;
+        a["geometry"] = json!({ "width": 0.0019 });
+        assert!(call("field2d_capacitance", &a)
+            .unwrap_err()
+            .contains("geometry: missing number: height"));
+    }
+
+    #[test]
+    fn field2d_current_flow_passes_fem2d_values_through() {
+        let args = json!({ "template": "bar",
+                           "geometry": { "length": 0.1, "width": 0.01, "thickness": 0.002 },
+                           "materials": { "sigma": 5.8e7 }, "current": 100.0 });
+        let r = call("field2d_current_flow", &args).unwrap();
+        let m = jouleon_fem2d::templates::bar(0.1, 0.01, 0.002, 5.8e7, 1.0)
+            .unwrap()
+            .solve()
+            .unwrap();
+        assert_eq!(r["r_ohm"], json!(m.r_ohm));
+        assert_eq!(
+            r["power_w"],
+            json!(jouleon_fem2d::current_flow::dc_power(m.r_ohm, 100.0))
+        );
+        for (key, val) in [
+            ("template", json!("bend")),
+            ("current", json!("x")),
+            ("refinement", json!(9)),
+            ("fineness", json!(0.0)),
+        ] {
+            let mut a = args.clone();
+            a[key] = val;
+            assert!(call("field2d_current_flow", &a).is_err(), "{key}");
+        }
+        let mut a = args.clone();
+        a["materials"] = json!({});
+        assert!(call("field2d_current_flow", &a)
+            .unwrap_err()
+            .contains("sigma"));
+        let mut a = args;
+        a["geometry"]["width"] = json!(-1.0);
+        assert!(call("field2d_current_flow", &a).is_err());
+    }
+
+    #[test]
     fn field2d_capacitance_rejects_bad_input() {
         let ok = json!({ "template": "parallel_plate",
                          "geometry": { "width": 0.01, "layers": [{ "thickness": 0.001, "eps_r": 4.4 }] } });
         assert!(call("field2d_capacitance", &ok).is_ok());
         let mut a = ok.clone();
-        a["template"] = json!("microstrip");
+        a["template"] = json!("stripline");
         assert!(call("field2d_capacitance", &a)
             .unwrap_err()
             .contains("unknown template"));
