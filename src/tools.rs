@@ -319,11 +319,34 @@ pub fn specs() -> Vec<ToolSpec> {
                           on top; geometry height, width; materials.iron = ideal; L is the \
                           internal inductance), two_wire (two parallel wires +I and -I in open \
                           space; geometry radius, distance centre to centre; loop R and L of \
-                          both wires). Units: m, S/m, Hz, H/m, H, Ω/m.",
+                          both wires). Axisymmetric (formulation = axisymmetric, r-z plane, \
+                          f = 0 only): template coaxial_coils (air coils on one axis in open \
+                          space; coils list of r_min, r_max, z_min, z_max, turns, stranded \
+                          windings with uniform current density; no geometry object; result \
+                          l_matrix_h, the inductance matrix in H). Units: m, S/m, Hz, H/m, H, \
+                          Ω/m.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire"], "description": "Geometry template" },
+                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "coaxial_coils"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric)" },
+                    "formulation": { "type": "string", "enum": ["planar", "axisymmetric"], "description": "planar: cross-section, per unit length (all templates except coaxial_coils); axisymmetric: r-z half plane of a body of revolution (coaxial_coils)", "default": "planar" },
+                    "coils": {
+                        "type": "array",
+                        "description": "coaxial_coils: the coils in matrix order; disjoint rectangular r-z cross-sections, current along +phi",
+                        "minItems": 1,
+                        "maxItems": 16,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "r_min": { "type": "number", "description": "Inner radius of the winding in m (> 0)" },
+                                "r_max": { "type": "number", "description": "Outer radius of the winding in m (> r_min)" },
+                                "z_min": { "type": "number", "description": "Lower axial end of the winding in m" },
+                                "z_max": { "type": "number", "description": "Upper axial end of the winding in m (> z_min)" },
+                                "turns": { "type": "number", "description": "Number of turns (count), > 0" }
+                            },
+                            "required": ["r_min", "r_max", "z_min", "z_max", "turns"]
+                        }
+                    },
                     "geometry": {
                         "type": "object",
                         "description": "Template dimensions in m (fields per template, see the tool description)",
@@ -364,7 +387,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size (new mesh); range (0, 16]", "default": 1.0 },
                     "refinement": { "type": "integer", "description": "Number of uniform refinements of the fineness mesh (count), 0 to 3; each splits every triangle into four (h halves exactly, nested meshes, boundary nodes on the true circles); for convergence studies; at most 2 000 000 triangles", "default": 0, "minimum": 0, "maximum": 3 }
                 },
-                "required": ["template", "geometry"]
+                "required": ["template"]
             }),
         },
     ]
@@ -902,8 +925,84 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// `field2d_extract_rl` with `formulation: "axisymmetric"` (template `coaxial_coils`).
+fn field2d_extract_rl_axisymmetric(args: &Value) -> Result<Value, String> {
+    use jouleon_fem2d::templates::{coaxial_coils, CoaxialCoil};
+    match args.get("template").and_then(Value::as_str) {
+        Some("coaxial_coils") => {}
+        other => {
+            return Err(format!(
+                "formulation axisymmetric supports template coaxial_coils, got {other:?}"
+            ))
+        }
+    }
+    let coils = array(args, "coils")?;
+    if coils.is_empty() || coils.len() > 16 {
+        return Err(format!("coils: 1 to 16 entries, got {}", coils.len()));
+    }
+    let coils = coils
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let n =
+                |k: &str| num(c, k, None).map_err(|_| format!("coils[{i}]: missing number: {k}"));
+            Ok(CoaxialCoil {
+                r_min: n("r_min")?,
+                r_max: n("r_max")?,
+                z_min: n("z_min")?,
+                z_max: n("z_max")?,
+                turns: n("turns")?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let frequencies = match args.get("frequencies") {
+        None => vec![0.0],
+        Some(_) => array(args, "frequencies")?
+            .iter()
+            .map(|v| {
+                v.as_f64()
+                    .ok_or("frequencies: every entry must be a number in Hz")
+            })
+            .collect::<Result<Vec<f64>, _>>()?,
+    };
+    if frequencies.is_empty() || frequencies.len() > 64 {
+        return Err(format!(
+            "frequencies: 1 to 64 entries, got {}",
+            frequencies.len()
+        ));
+    }
+    if let Some(f) = frequencies.iter().find(|&&f| f != 0.0) {
+        return Err(format!(
+            "frequency {f} Hz: formulation axisymmetric supports only f = 0 (static)"
+        ));
+    }
+    let fineness = num(args, "fineness", Some(1.0))?;
+    let refinement = refinement(args)?;
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let r = coaxial_coils(&coils, fineness)
+        .map_err(fem)?
+        .solve_refined(refinement)
+        .map_err(fem)?;
+    let entry = json!({ "f_hz": 0.0, "l_matrix_h": r.l_h });
+    Ok(json!({
+        "results": vec![entry; frequencies.len()],
+        "length_z_m": Value::Null,
+        "vertices": r.vertices,
+        "triangles": r.triangles,
+        "refinement": refinement,
+    }))
+}
+
 fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
     use jouleon_fem2d::templates;
+    match args
+        .get("formulation")
+        .map_or(Some("planar"), Value::as_str)
+    {
+        Some("planar") => {}
+        Some("axisymmetric") => return field2d_extract_rl_axisymmetric(args),
+        _ => return Err("formulation must be \"planar\" or \"axisymmetric\"".into()),
+    }
     let template = args
         .get("template")
         .and_then(Value::as_str)
@@ -1836,6 +1935,49 @@ mod tests {
         assert!(call("field2d_capacitance", &a)
             .unwrap_err()
             .contains("materials: missing number: eps_r"));
+    }
+
+    #[test]
+    fn field2d_extract_rl_axisymmetric_passes_fem2d_values_through() {
+        let coil = |r: f64, z: f64, n: f64| {
+            json!({ "r_min": r, "r_max": r + 0.002,
+            "z_min": z, "z_max": z + 0.002, "turns": n })
+        };
+        let args = json!({ "template": "coaxial_coils", "formulation": "axisymmetric",
+            "coils": [coil(0.01, -0.001, 10.0), coil(0.014, 0.004, 5.0)], "fineness": 0.5 });
+        let r = call("field2d_extract_rl", &args).unwrap();
+        let c = |r: f64, z: f64, n: f64| jouleon_fem2d::templates::CoaxialCoil {
+            r_min: r,
+            r_max: r + 0.002,
+            z_min: z,
+            z_max: z + 0.002,
+            turns: n,
+        };
+        let m = jouleon_fem2d::templates::coaxial_coils(
+            &[c(0.01, -0.001, 10.0), c(0.014, 0.004, 5.0)],
+            0.5,
+        )
+        .unwrap()
+        .solve()
+        .unwrap();
+        assert_eq!(r["results"][0]["l_matrix_h"], json!(m.l_h));
+        let mut bad = args.clone();
+        bad["frequencies"] = json!([1e3]);
+        assert!(call("field2d_extract_rl", &bad)
+            .unwrap_err()
+            .contains("f = 0"));
+        let mut bad = args.clone();
+        bad["template"] = json!("coax");
+        assert!(call("field2d_extract_rl", &bad).is_err());
+        let mut bad = args.clone();
+        bad["coils"][1]["r_min"] = json!(0.011);
+        bad["coils"][1]["z_min"] = json!(0.0);
+        assert!(call("field2d_extract_rl", &bad)
+            .unwrap_err()
+            .contains("overlap"));
+        let mut bad = args;
+        bad["formulation"] = json!("cylindrical");
+        assert!(call("field2d_extract_rl", &bad).is_err());
     }
 
     #[test]
