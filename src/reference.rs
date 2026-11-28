@@ -4,6 +4,12 @@
 //! and the MCP server use, and compares numbers in the result with independently derived expected
 //! values. Format: `docs/agents/verification/reference-cases.md`.
 //!
+//! Cases with `"slow": true` (FEM convergence studies and similar, over ~2 s in a debug build)
+//! run once per CI run: [`run_dir`] skips them in debug builds (`cargo test`) and runs them in
+//! release builds (`jouleon check` built with `--release` in CI and in `scripts/check.sh`); see
+//! [`RunOptions`]. A skipped slow case is still format-checked and counted in the report
+//! ([`Report::skipped_slow`]), never dropped silently.
+//!
 //! This module only reads files and compares numbers; it never computes physics. It is shared by
 //! `crates/jouleon-ai/tests/reference_cases.rs` and the `jouleon check <dir>` command.
 
@@ -20,6 +26,43 @@ pub enum Outcome {
     Failed(Vec<String>),
     /// `"status": "pending"`: the format is valid but the case is not run (tool not implemented yet).
     Skipped,
+    /// `"slow": true` and the run excludes slow cases ([`RunOptions::include_slow`] = `false`):
+    /// the format is valid but the case is not run here. It runs in the release `jouleon check`.
+    SkippedSlow,
+}
+
+/// Which cases a run executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOptions {
+    /// Run cases with `"slow": true`. `false` reports them as [`Outcome::SkippedSlow`].
+    pub include_slow: bool,
+}
+
+/// Environment variable that overrides the build-profile default of [`RunOptions::include_slow`]:
+/// `1` runs slow cases, `0` skips them; unset or any other value keeps the default.
+pub const SLOW_CASES_ENV: &str = "JOULEON_SLOW_CASES";
+
+impl RunOptions {
+    /// Every active case, slow ones included (what CI's release `jouleon check` runs).
+    pub const ALL: Self = Self { include_slow: true };
+    /// Every active case except slow ones (they are format-checked and reported as skipped).
+    pub const SKIP_SLOW: Self = Self {
+        include_slow: false,
+    };
+}
+
+impl Default for RunOptions {
+    /// Slow cases run in release builds and are skipped in debug builds (`cargo test`, a debug
+    /// `jouleon check`), so they run once per CI run: in the release `jouleon check`.
+    /// [`SLOW_CASES_ENV`] overrides this (`1` run, `0` skip).
+    fn default() -> Self {
+        let include_slow = match std::env::var(SLOW_CASES_ENV).as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => !cfg!(debug_assertions),
+        };
+        Self { include_slow }
+    }
 }
 
 /// Report for one `case.json` file.
@@ -53,9 +96,14 @@ impl Report {
         self.count(|o| matches!(o, Outcome::Failed(_)))
     }
 
-    /// Number of skipped (`pending`) cases.
+    /// Number of skipped cases: `pending` plus slow cases excluded from this run.
     pub fn skipped(&self) -> usize {
-        self.count(|o| matches!(o, Outcome::Skipped))
+        self.count(|o| matches!(o, Outcome::Skipped | Outcome::SkippedSlow))
+    }
+
+    /// Number of active slow cases excluded from this run (subset of [`Report::skipped`]).
+    pub fn skipped_slow(&self) -> usize {
+        self.count(|o| matches!(o, Outcome::SkippedSlow))
     }
 
     /// True if at least one case was found and none failed.
@@ -75,12 +123,14 @@ impl Report {
             let tag = match c.outcome {
                 Outcome::Passed => "PASS",
                 Outcome::Failed(_) => "FAIL",
-                Outcome::Skipped => "SKIP",
+                Outcome::Skipped | Outcome::SkippedSlow => "SKIP",
             };
-            let note = if matches!(c.outcome, Outcome::Skipped) {
-                " (pending)"
-            } else {
-                ""
+            let note = match c.outcome {
+                Outcome::Skipped => " (pending)",
+                Outcome::SkippedSlow => {
+                    " (slow, skipped in debug builds; runs in release `jouleon check`)"
+                }
+                _ => "",
             };
             out.push_str(&format!("{tag}  {name}{note}\n"));
             if let Outcome::Failed(msgs) = &c.outcome {
@@ -93,8 +143,12 @@ impl Report {
         if self.cases.is_empty() {
             out.push_str("no reference cases found\n");
         }
+        let slow = match self.skipped_slow() {
+            0 => String::new(),
+            n => format!(", {n} of them slow"),
+        };
         out.push_str(&format!(
-            "\n{} passed, {} failed, {} skipped ({} cases)\n",
+            "\n{} passed, {} failed, {} skipped{slow} ({} cases)\n",
             self.passed(),
             self.failed(),
             self.skipped(),
@@ -104,22 +158,25 @@ impl Report {
     }
 
     /// Machine-readable report:
-    /// `{ "ok", "passed", "failed", "skipped", "cases": [{ "id", "path", "status", "slow", "failures" }] }`
-    /// with `status` one of `"passed"`, `"failed"`, `"skipped"`.
+    /// `{ "ok", "passed", "failed", "skipped", "skipped_slow", "cases": [{ "id", "path", "status",
+    /// "skip_reason", "slow", "failures" }] }` with `status` one of `"passed"`, `"failed"`,
+    /// `"skipped"` and `skip_reason` `"pending"`, `"slow"` or `null`.
     pub fn to_json(&self) -> Value {
         let cases: Vec<Value> = self
             .cases
             .iter()
             .map(|c| {
-                let (status, failures) = match &c.outcome {
-                    Outcome::Passed => ("passed", Vec::new()),
-                    Outcome::Failed(m) => ("failed", m.clone()),
-                    Outcome::Skipped => ("skipped", Vec::new()),
+                let (status, reason, failures) = match &c.outcome {
+                    Outcome::Passed => ("passed", None, Vec::new()),
+                    Outcome::Failed(m) => ("failed", None, m.clone()),
+                    Outcome::Skipped => ("skipped", Some("pending"), Vec::new()),
+                    Outcome::SkippedSlow => ("skipped", Some("slow"), Vec::new()),
                 };
                 json!({
                     "id": c.id,
                     "path": c.path.display().to_string(),
                     "status": status,
+                    "skip_reason": reason,
                     "slow": c.slow,
                     "failures": failures,
                 })
@@ -130,6 +187,7 @@ impl Report {
             "passed": self.passed(),
             "failed": self.failed(),
             "skipped": self.skipped(),
+            "skipped_slow": self.skipped_slow(),
             "cases": cases,
         })
     }
@@ -168,7 +226,15 @@ fn collect_into(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// A case with `"expect_error": true` passes if and only if the tool returns an error (e.g.
 /// thermal runaway: the tool must not return a number). Its `expected` list may be empty; any
 /// entries there are format-checked but not compared, since an error has no result.
+///
+/// Runs the case even if it is slow ([`RunOptions::ALL`]); see [`check_case_with`].
 pub fn check_case(case: &Value) -> Outcome {
+    check_case_with(case, &RunOptions::ALL)
+}
+
+/// As [`check_case`], but an active case with `"slow": true` is format-checked only and reported
+/// as [`Outcome::SkippedSlow`] when `opts.include_slow` is `false`.
+pub fn check_case_with(case: &Value, opts: &RunOptions) -> Outcome {
     let mut fail = Vec::new();
     for key in ["id", "description", "source", "tool", "input", "expected"] {
         if case.get(key).is_none() {
@@ -199,11 +265,22 @@ pub fn check_case(case: &Value) -> Outcome {
             false
         }
     };
+    let slow = match case.get("slow") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => {
+            fail.push(format!("`slow` must be true or false, got {other}"));
+            false
+        }
+    };
     if !fail.is_empty() {
         return Outcome::Failed(fail);
     }
     if status == "pending" {
         return Outcome::Skipped;
+    }
+    if slow && !opts.include_slow {
+        return Outcome::SkippedSlow;
     }
 
     let tool = case["tool"].as_str().unwrap_or_default();
@@ -249,7 +326,13 @@ pub fn check_case(case: &Value) -> Outcome {
 }
 
 /// Reads and checks one `case.json` file. Read and JSON errors become a failed outcome.
+/// Runs the case even if it is slow ([`RunOptions::ALL`]); see [`check_case_file_with`].
 pub fn check_case_file(path: &Path) -> CaseReport {
+    check_case_file_with(path, &RunOptions::ALL)
+}
+
+/// As [`check_case_file`], with [`RunOptions`].
+pub fn check_case_file_with(path: &Path, opts: &RunOptions) -> CaseReport {
     let parsed = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read file: {e}"))
         .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| format!("invalid JSON: {e}")));
@@ -258,7 +341,7 @@ pub fn check_case_file(path: &Path) -> CaseReport {
             path: path.to_path_buf(),
             id: case["id"].as_str().map(str::to_owned),
             slow: case["slow"].as_bool().unwrap_or(false),
-            outcome: check_case(&case),
+            outcome: check_case_with(&case, opts),
         },
         Err(msg) => CaseReport {
             path: path.to_path_buf(),
@@ -269,12 +352,19 @@ pub fn check_case_file(path: &Path) -> CaseReport {
     }
 }
 
-/// Collects and checks every case below `dir`. Errors only if the directory tree cannot be read.
+/// Collects and checks every case below `dir` with [`RunOptions::default`]: slow cases run in
+/// release builds and are skipped (and counted) in debug builds unless [`SLOW_CASES_ENV`] says
+/// otherwise. Errors only if the directory tree cannot be read.
 pub fn run_dir(dir: &Path) -> std::io::Result<Report> {
+    run_dir_with(dir, &RunOptions::default())
+}
+
+/// As [`run_dir`], with explicit [`RunOptions`].
+pub fn run_dir_with(dir: &Path, opts: &RunOptions) -> std::io::Result<Report> {
     Ok(Report {
         cases: collect_cases(dir)?
             .iter()
-            .map(|p| check_case_file(p))
+            .map(|p| check_case_file_with(p, opts))
             .collect(),
     })
 }
@@ -402,6 +492,44 @@ mod tests {
         assert_eq!(check_case(&normal), Outcome::Passed);
     }
 
+    const SKIP_SLOW: RunOptions = RunOptions::SKIP_SLOW;
+
+    #[test]
+    fn slow_case_is_skipped_only_when_asked() {
+        let mut c = buck_case(0.25, "active");
+        c["slow"] = json!(true);
+        assert_eq!(
+            check_case(&c),
+            Outcome::Passed,
+            "a single case runs even if slow"
+        );
+        assert_eq!(check_case_with(&c, &RunOptions::ALL), Outcome::Passed);
+        assert_eq!(check_case_with(&c, &SKIP_SLOW), Outcome::SkippedSlow);
+        // A fast case runs either way; a pending slow case stays pending.
+        c["slow"] = json!(false);
+        assert_eq!(check_case_with(&c, &SKIP_SLOW), Outcome::Passed);
+        let mut p = buck_case(0.25, "pending");
+        p["slow"] = json!(true);
+        assert_eq!(check_case_with(&p, &SKIP_SLOW), Outcome::Skipped);
+    }
+
+    #[test]
+    fn skipped_slow_case_is_still_format_checked() {
+        let mut c = buck_case(0.25, "active");
+        c["slow"] = json!(true);
+        c["expected"] = json!([{ "path": "/duty", "value": 0.25 }]);
+        assert!(matches!(
+            check_case_with(&c, &SKIP_SLOW),
+            Outcome::Failed(_)
+        ));
+        let mut c = buck_case(0.25, "active");
+        c["slow"] = json!("yes");
+        let Outcome::Failed(msgs) = check_case_with(&c, &SKIP_SLOW) else {
+            panic!("expected failure");
+        };
+        assert!(msgs[0].contains("`slow` must be true or false"));
+    }
+
     #[test]
     fn report_counts_and_json() {
         let r = Report {
@@ -418,15 +546,31 @@ mod tests {
                     slow: false,
                     outcome: Outcome::Skipped,
                 },
+                CaseReport {
+                    path: "c/case.json".into(),
+                    id: Some("c".into()),
+                    slow: true,
+                    outcome: Outcome::SkippedSlow,
+                },
             ],
         };
         assert!(r.ok());
         let j = r.to_json();
         assert_eq!(j["passed"], 1);
-        assert_eq!(j["skipped"], 1);
+        assert_eq!(j["skipped"], 2);
+        assert_eq!(j["skipped_slow"], 1);
         assert_eq!(j["failed"], 0);
+        assert_eq!(j["cases"][0]["skip_reason"], Value::Null);
         assert_eq!(j["cases"][1]["status"], "skipped");
-        assert!(r.to_text().contains("SKIP  b (pending)"));
+        assert_eq!(j["cases"][1]["skip_reason"], "pending");
+        assert_eq!(j["cases"][2]["skip_reason"], "slow");
+        let text = r.to_text();
+        assert!(text.contains("SKIP  b (pending)"));
+        assert!(text.contains("SKIP  c (slow"));
+        assert!(
+            text.contains("2 skipped, 1 of them slow (3 cases)"),
+            "{text}"
+        );
         assert!(!Report::default().ok(), "an empty directory is not ok");
     }
 }
