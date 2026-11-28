@@ -205,12 +205,25 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "field2d_convergence",
-            description: "Self-check of the 2D field solver: solves a problem with a known exact \
-                          solution on a sequence of uniformly refined meshes and returns the \
-                          observed convergence orders of the last two levels (P1 theory: L2 \
-                          error order 2, H1-seminorm order 1) plus the errors per level. \
-                          Problem laplace_manufactured: Laplace equation on the unit square \
-                          (1 m x 1 m), u = sin(pi x)·sinh(pi y)/sinh(pi). Units: m.",
+            description: "Self-check of the 2D field solver, two input forms. (1) problem + h: \
+                          solves a problem with a known exact solution on a sequence of \
+                          uniformly refined meshes and returns the observed convergence orders \
+                          of the last two levels (P1 theory: L2 error order 2, H1-seminorm \
+                          order 1) plus the errors per level. Problem laplace_manufactured: \
+                          Laplace equation on the unit square (1 m x 1 m), u = sin(pi x)·\
+                          sinh(pi y)/sinh(pi). (2) tool + input + quantity + levels: mesh \
+                          convergence study of any field result. Runs the field tool `tool` \
+                          with `input` on its mesh (input.fineness, default 1) and on \
+                          levels - 1 uniform refinements of it (refinements 0, 1, 2, ...: h, \
+                          h/2, h/4, ...; new vertices on circles moved onto the true circle), \
+                          reads the number at the JSON pointer `quantity` of each result and \
+                          returns observed_order p = log2((q1 - q2)/(q2 - q3)) of the last \
+                          three levels (P1 theory for energy-type quantities C, L, R: 2), the \
+                          Richardson value extrapolated = q3 + (q3 - q2)/(2^p - 1) with the \
+                          observed p, and per level refinements, h_relative (element size / \
+                          element size of the first level), value, vertices, triangles. The \
+                          quantity keeps the unit of the field tool's result. Units: m (form \
+                          1); unit of the quantity (form 2).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -218,13 +231,16 @@ pub fn specs() -> Vec<ToolSpec> {
                     "element": { "type": "string", "enum": ["p1"], "description": "Element type", "default": "p1" },
                     "h": {
                         "type": "array",
-                        "description": "Mesh sizes in m, coarse to fine, each half of the previous one (uniform refinement), 0 < h <= 0.5 m",
+                        "description": "Form 1: mesh sizes in m, coarse to fine, each half of the previous one (uniform refinement), 0 < h <= 0.5 m",
                         "minItems": 2,
                         "maxItems": 8,
                         "items": { "type": "number", "description": "Mesh size in m" }
-                    }
-                },
-                "required": ["problem", "h"]
+                    },
+                    "tool": { "type": "string", "enum": FIELD_CONVERGENCE_TOOLS, "description": "Form 2: field tool to refine (its input takes refinements)" },
+                    "input": { "type": "object", "description": "Form 2: input of the field tool, as for a direct call (units as in that tool); its fineness sets the first mesh, refinements must be absent" },
+                    "quantity": { "type": "string", "description": "Form 2: JSON pointer (RFC 6901) to a number in the field tool's result, e.g. /c_matrix_f_per_m/0/0 (unit of that result field)" },
+                    "levels": { "type": "integer", "minimum": 3, "maximum": 5, "description": "Form 2: number of meshes (count), 3 to 5; the finest mesh has 4^(levels-1) times the triangles of the first, at most 2 000 000" }
+                }
             }),
         },
         ToolSpec {
@@ -278,7 +294,8 @@ pub fn specs() -> Vec<ToolSpec> {
                         }
                     },
                     "side_boundary": { "type": "string", "enum": ["neumann"], "description": "parallel_plate side boundary: neumann = insulating, no fringing", "default": "neumann" },
-                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 }
+                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 },
+                    "refinements": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Uniform (red) refinements of the fineness mesh (count), each halves every element exactly; new vertices on circles are moved onto the true circle; at most 2 000 000 triangles", "default": 0 }
                 },
                 "required": ["template", "geometry"]
             }),
@@ -330,7 +347,8 @@ pub fn specs() -> Vec<ToolSpec> {
                         "items": { "type": "number", "description": "Frequency in Hz" },
                         "default": [0.0]
                     },
-                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 }
+                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 },
+                    "refinements": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Uniform (red) refinements of the fineness mesh (count), each halves every element exactly; new vertices on circles are moved onto the true circle; at most 2 000 000 triangles", "default": 0 }
                 },
                 "required": ["template", "geometry"]
             }),
@@ -678,7 +696,15 @@ fn b6_thermal(args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Field tools accepted by the mesh-convergence form of `field2d_convergence`: every tool here
+/// takes `refinements` (uniform refinements of its mesh with circles re-sampled on the true
+/// curve, `jouleon_fem2d::templates::refine_uniform_on_circles`).
+const FIELD_CONVERGENCE_TOOLS: [&str; 2] = ["field2d_capacitance", "field2d_extract_rl"];
+
 fn field2d_convergence(args: &Value) -> Result<Value, String> {
+    if args.get("tool").is_some() {
+        return field2d_mesh_convergence(args);
+    }
     let problem = args
         .get("problem")
         .and_then(Value::as_str)
@@ -714,6 +740,81 @@ fn field2d_convergence(args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Mesh-convergence form of `field2d_convergence`: runs the field tool with `refinements`
+/// k = 0 … levels − 1 (uniform refinements of the tool's mesh, h/2^k, circles re-sampled on
+/// the true curve) and evaluates the order and the Richardson value with
+/// [`jouleon_fem2d::richardson_halving`].
+fn field2d_mesh_convergence(args: &Value) -> Result<Value, String> {
+    for key in ["problem", "h", "element"] {
+        if args.get(key).is_some() {
+            return Err(format!(
+                "{key} belongs to the problem form; the mesh-convergence form takes only tool, \
+                 input, quantity and levels"
+            ));
+        }
+    }
+    let tool = args
+        .get("tool")
+        .and_then(Value::as_str)
+        .ok_or("tool must be a string")?;
+    if !FIELD_CONVERGENCE_TOOLS.contains(&tool) {
+        return Err(format!(
+            "tool {tool} cannot be refined (supported: {})",
+            FIELD_CONVERGENCE_TOOLS.join(", ")
+        ));
+    }
+    let input = args
+        .get("input")
+        .filter(|v| v.is_object())
+        .ok_or("missing object: input")?;
+    let quantity = args
+        .get("quantity")
+        .and_then(Value::as_str)
+        .ok_or("missing string: quantity")?;
+    if !quantity.starts_with('/') {
+        return Err(format!(
+            "quantity must be a JSON pointer starting with '/', got {quantity:?}"
+        ));
+    }
+    let levels = args
+        .get("levels")
+        .and_then(Value::as_u64)
+        .ok_or("missing integer: levels")?;
+    if !(3..=5).contains(&levels) {
+        return Err(format!("levels must be 3 to 5, got {levels}"));
+    }
+    if input.get("refinements").is_some() {
+        return Err("input: refinements is set by the convergence study, leave it out".into());
+    }
+    let mut values = Vec::with_capacity(levels as usize);
+    let mut out = Vec::with_capacity(levels as usize);
+    for k in 0..levels {
+        let mut inner = input.clone();
+        inner["refinements"] = json!(k);
+        let r = call(tool, &inner).map_err(|e| format!("level {k} (refinements {k}): {e}"))?;
+        let q = r
+            .pointer(quantity)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("quantity {quantity} is not a number in the {tool} result"))?;
+        values.push(q);
+        out.push(json!({
+            "refinements": k,
+            "h_relative": 0.5f64.powi(k as i32),
+            "value": q,
+            "vertices": r.get("vertices"),
+            "triangles": r.get("triangles"),
+        }));
+    }
+    let e = jouleon_fem2d::richardson_halving(&values).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "tool": tool,
+        "quantity": quantity,
+        "observed_order": e.observed_order,
+        "extrapolated": e.extrapolated,
+        "levels": out,
+    }))
+}
+
 fn field2d_capacitance(args: &Value) -> Result<Value, String> {
     use jouleon_fem2d::templates;
     let template = args
@@ -728,6 +829,7 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
     let mnum =
         |key: &str| num(m, key, None).map_err(|_| format!("materials: missing number: {key}"));
     let fineness = num(args, "fineness", Some(1.0))?;
+    let refinements = refinements(args)?;
     let fem = |e: jouleon_core::Error| e.to_string();
     let model = match template {
         "coax" => templates::coax_capacitance(
@@ -777,7 +879,7 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
             ))
         }
     };
-    let r = model.solve().map_err(fem)?;
+    let r = model.solve_refined(refinements).map_err(fem)?;
     Ok(json!({
         "c_matrix_f_per_m": r.c,
         "energy_j_per_m": r.energy_j_per_m,
@@ -823,6 +925,7 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
         ));
     }
     let fineness = num(args, "fineness", Some(1.0))?;
+    let refinements = refinements(args)?;
     let fem = |e: jouleon_core::Error| e.to_string();
     let model = match template {
         "coax" => templates::coax_inductance(
@@ -850,7 +953,7 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
             ))
         }
     };
-    let r = model.solve().map_err(fem)?;
+    let r = model.solve_refined(refinements).map_err(fem)?;
     let l = r.matrix.l[0][0];
     let mut entry = json!({ "f_hz": 0.0, "l_h_per_m": l });
     if let Some(rdc) = &r.r_dc_ohm_per_m {
@@ -893,6 +996,18 @@ fn core_error(e: jouleon_core::Error, devices: &[&str]) -> String {
              the thermal resistances."
         ),
         _ => e.to_string(),
+    }
+}
+
+/// Optional `refinements` argument of the field tools (count, 0 to 4, default 0).
+fn refinements(args: &Value) -> Result<u32, String> {
+    match args.get("refinements") {
+        None => Ok(0),
+        Some(v) => v
+            .as_u64()
+            .filter(|&k| k <= 4)
+            .map(|k| k as u32)
+            .ok_or_else(|| format!("refinements must be an integer 0 to 4, got {v}")),
     }
 }
 
@@ -1477,6 +1592,113 @@ mod tests {
         let mut a = ok;
         a["h"] = json!(["fine", 0.1]);
         assert!(call("field2d_convergence", &a).is_err());
+    }
+
+    fn coax_c_study() -> Value {
+        json!({
+            "tool": "field2d_capacitance",
+            "input": { "template": "coax", "geometry": { "r_inner": 0.001, "r_outer": 0.0033 },
+                       "materials": { "eps_r": 2.1 }, "fineness": 0.25 },
+            "quantity": "/c_matrix_f_per_m/0/0",
+            "levels": 3
+        })
+    }
+
+    #[test]
+    fn field2d_mesh_convergence_passes_fem2d_values_through() {
+        let r = call("field2d_convergence", &coax_c_study()).unwrap();
+        let model = jouleon_fem2d::templates::coax_capacitance(1e-3, 3.3e-3, 2.1, 0.25).unwrap();
+        let mut q = Vec::new();
+        for k in 0..3u32 {
+            let d = model.solve_refined(k).unwrap();
+            let lvl = &r["levels"][k as usize];
+            assert_eq!(lvl["refinements"], json!(k));
+            assert_eq!(lvl["h_relative"], json!(0.5f64.powi(k as i32)));
+            assert_eq!(lvl["value"], json!(d.c[0][0]));
+            assert_eq!(lvl["vertices"], json!(d.vertices));
+            assert_eq!(lvl["triangles"], json!(d.triangles));
+            q.push(d.c[0][0]);
+        }
+        let e = jouleon_fem2d::richardson_halving(&q).unwrap();
+        assert_eq!(r["observed_order"], json!(e.observed_order));
+        assert_eq!(r["extrapolated"], json!(e.extrapolated));
+        assert_eq!(r["levels"].as_array().unwrap().len(), 3);
+        assert_eq!(r["tool"], json!("field2d_capacitance"));
+        assert_eq!(r["quantity"], json!("/c_matrix_f_per_m/0/0"));
+    }
+
+    #[test]
+    fn field2d_mesh_convergence_rejects_bad_input() {
+        let err = |a: &Value| call("field2d_convergence", a).unwrap_err();
+        let mut a = coax_c_study();
+        a["tool"] = json!("field2d_convergence");
+        assert!(err(&a).contains("cannot be refined"));
+        a["tool"] = json!("buck_losses");
+        assert!(err(&a).contains("cannot be refined"));
+        a["tool"] = json!(7);
+        assert!(err(&a).contains("tool must be a string"));
+        for key in ["problem", "h", "element"] {
+            let mut a = coax_c_study();
+            a[key] = json!("x");
+            assert!(err(&a).contains("problem form"), "{key}");
+        }
+        let mut a = coax_c_study();
+        a.as_object_mut().unwrap().remove("input");
+        assert!(err(&a).contains("missing object: input"));
+        let mut a = coax_c_study();
+        a["input"]["refinements"] = json!(1);
+        assert!(err(&a).contains("leave it out"));
+        let mut a = coax_c_study();
+        a.as_object_mut().unwrap().remove("quantity");
+        assert!(err(&a).contains("missing string: quantity"));
+        let mut a = coax_c_study();
+        a["quantity"] = json!("c_matrix_f_per_m/0/0");
+        assert!(err(&a).contains("JSON pointer"));
+        let mut a = coax_c_study();
+        a["quantity"] = json!("/c_matrix_f_per_m/0/7");
+        assert!(err(&a).contains("not a number"));
+        let mut a = coax_c_study();
+        a["quantity"] = json!("/c_matrix_f_per_m");
+        assert!(err(&a).contains("not a number"));
+        for bad in [json!(2), json!(6), json!(3.5), json!("3"), json!(-3)] {
+            let mut a = coax_c_study();
+            a["levels"] = bad;
+            assert!(err(&a).contains("levels"));
+        }
+        // Errors of the inner tool name the level.
+        let mut a = coax_c_study();
+        a["input"]["geometry"]["r_outer"] = json!(0.0005);
+        assert!(err(&a).starts_with("level 0"));
+    }
+
+    #[test]
+    fn field2d_tools_reject_bad_refinements() {
+        let c = json!({ "template": "coax", "geometry": { "r_inner": 0.001, "r_outer": 0.0033 },
+                        "materials": { "eps_r": 2.1 }, "fineness": 0.25 });
+        let rl = json!({ "template": "coax",
+                         "geometry": { "r_inner": 0.001, "r_outer_inner": 0.0033, "r_outer_outer": 0.004 },
+                         "materials": { "sigma": 5.8e7 }, "fineness": 0.25 });
+        for (tool, args) in [("field2d_capacitance", c), ("field2d_extract_rl", rl)] {
+            for bad in [json!(5), json!(-1), json!(1.5), json!("1")] {
+                let mut a = args.clone();
+                a["refinements"] = bad;
+                assert!(
+                    call(tool, &a).unwrap_err().contains("refinements"),
+                    "{tool}"
+                );
+            }
+            let mut a = args.clone();
+            a["refinements"] = json!(1);
+            let fine = call(tool, &a).unwrap();
+            let coarse = call(tool, &args).unwrap();
+            assert_eq!(
+                fine["triangles"].as_u64().unwrap(),
+                4 * coarse["triangles"].as_u64().unwrap(),
+                "{tool}"
+            );
+            a["refinements"] = json!(0);
+            assert_eq!(call(tool, &a).unwrap(), coarse, "{tool}");
+        }
     }
 
     #[test]
