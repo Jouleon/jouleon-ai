@@ -283,6 +283,58 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["template", "geometry"]
             }),
         },
+        ToolSpec {
+            name: "field2d_extract_rl",
+            description: "2D magnetic field solver (FEM, planar cross-section, magnetostatics \
+                          with current-driven conductors): inductance and DC resistance of a \
+                          conductor loop. Templates: coax (solid inner conductor +I, outer \
+                          return conductor -I; geometry r_inner, r_outer_inner, r_outer_outer; \
+                          materials.sigma, mu_r; result per unit length l_h_per_m, r_ohm_per_m), \
+                          toroid_top_view (ring core seen from above, length_z = core height, N \
+                          turns as uniform current layers inside and outside the core; geometry \
+                          r_core_inner, r_core_outer, height, winding_thickness, turns; \
+                          materials.mu_r_core; result l_h_per_m and l_h for the full height). \
+                          Only f = 0 (static) so far. Units: m, S/m, Hz, H/m, H, Ω/m.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "template": { "type": "string", "enum": ["coax", "toroid_top_view"], "description": "Geometry template" },
+                    "geometry": {
+                        "type": "object",
+                        "description": "Template dimensions in m (fields per template, see the tool description)",
+                        "properties": {
+                            "r_inner": { "type": "number", "description": "coax: radius of the solid inner conductor in m" },
+                            "r_outer_inner": { "type": "number", "description": "coax: inner radius of the return conductor in m" },
+                            "r_outer_outer": { "type": "number", "description": "coax: outer radius of the return conductor in m" },
+                            "r_core_inner": { "type": "number", "description": "toroid_top_view: inner core radius in m" },
+                            "r_core_outer": { "type": "number", "description": "toroid_top_view: outer core radius in m" },
+                            "height": { "type": "number", "description": "toroid_top_view: core height (model depth) in m" },
+                            "winding_thickness": { "type": "number", "description": "toroid_top_view: thickness of each winding layer in m" },
+                            "turns": { "type": "number", "description": "toroid_top_view: number of turns (count)" }
+                        }
+                    },
+                    "materials": {
+                        "type": "object",
+                        "description": "Material constants",
+                        "properties": {
+                            "sigma": { "type": "number", "description": "coax: conductivity of both conductors in S/m" },
+                            "mu_r": { "type": "number", "description": "coax: relative permeability of the conductors (dimensionless)", "default": 1.0 },
+                            "mu_r_core": { "type": "number", "description": "toroid_top_view: relative permeability of the linear core (dimensionless)" }
+                        }
+                    },
+                    "frequencies": {
+                        "type": "array",
+                        "description": "Frequencies in Hz; only 0 (static) is supported so far",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "number", "description": "Frequency in Hz" },
+                        "default": [0.0]
+                    },
+                    "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 }
+                },
+                "required": ["template", "geometry"]
+            }),
+        },
     ]
 }
 
@@ -394,6 +446,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "shared_heatsink_temperatures" => shared_heatsink_temperatures(args),
         "field2d_convergence" => field2d_convergence(args),
         "field2d_capacitance" => field2d_capacitance(args),
+        "field2d_extract_rl" => field2d_extract_rl(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -730,6 +783,90 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
         "energy_j_per_m": r.energy_j_per_m,
         "vertices": r.vertices,
         "triangles": r.triangles,
+    }))
+}
+
+fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
+    use jouleon_fem2d::templates;
+    let template = args
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or("missing string: template")?;
+    let empty = json!({});
+    let g = args.get("geometry").ok_or("missing object: geometry")?;
+    let m = args.get("materials").unwrap_or(&empty);
+    let gnum =
+        |key: &str| num(g, key, None).map_err(|_| format!("geometry: missing number: {key}"));
+    let mnum = |key: &str, d: Option<f64>| {
+        num(m, key, d).map_err(|_| format!("materials: missing number: {key}"))
+    };
+    let frequencies = match args.get("frequencies") {
+        None => vec![0.0],
+        Some(_) => array(args, "frequencies")?
+            .iter()
+            .map(|v| {
+                v.as_f64()
+                    .ok_or("frequencies: every entry must be a number in Hz")
+            })
+            .collect::<Result<Vec<f64>, _>>()?,
+    };
+    if frequencies.is_empty() || frequencies.len() > 64 {
+        return Err(format!(
+            "frequencies: 1 to 64 entries, got {}",
+            frequencies.len()
+        ));
+    }
+    if let Some(f) = frequencies.iter().find(|&&f| f != 0.0) {
+        return Err(format!(
+            "frequency {f} Hz: only f = 0 (static) is supported so far; the time-harmonic \
+             solver (R_ac, skin effect) is task P5-FEM-04"
+        ));
+    }
+    let fineness = num(args, "fineness", Some(1.0))?;
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let model = match template {
+        "coax" => templates::coax_inductance(
+            gnum("r_inner")?,
+            gnum("r_outer_inner")?,
+            gnum("r_outer_outer")?,
+            mnum("sigma", None)?,
+            mnum("mu_r", Some(1.0))?,
+            fineness,
+        )
+        .map_err(fem)?,
+        "toroid_top_view" => templates::toroid_top_view(
+            gnum("r_core_inner")?,
+            gnum("r_core_outer")?,
+            gnum("height")?,
+            gnum("winding_thickness")?,
+            gnum("turns")?,
+            mnum("mu_r_core", None)?,
+            fineness,
+        )
+        .map_err(fem)?,
+        other => {
+            return Err(format!(
+                "unknown template: {other} (supported: coax, toroid_top_view)"
+            ))
+        }
+    };
+    let r = model.solve().map_err(fem)?;
+    let l = r.matrix.l[0][0];
+    let mut entry = json!({ "f_hz": 0.0, "l_h_per_m": l });
+    if let Some(rdc) = &r.r_dc_ohm_per_m {
+        entry["r_ohm_per_m"] = json!(rdc[0]);
+    }
+    if let Some(len) = r.length_z {
+        entry["l_h"] = json!(l * len);
+        if let Some(rdc) = &r.r_dc_ohm_per_m {
+            entry["r_ohm"] = json!(rdc[0] * len);
+        }
+    }
+    Ok(json!({
+        "results": vec![entry; frequencies.len()],
+        "length_z_m": r.length_z,
+        "vertices": r.matrix.vertices,
+        "triangles": r.matrix.triangles,
     }))
 }
 
@@ -1387,6 +1524,57 @@ mod tests {
         assert!(call("field2d_capacitance", &a)
             .unwrap_err()
             .contains("materials: missing number: eps_r"));
+    }
+
+    #[test]
+    fn field2d_extract_rl_passes_fem2d_values_through() {
+        let r = call(
+            "field2d_extract_rl",
+            &json!({ "template": "toroid_top_view",
+                     "geometry": { "r_core_inner": 0.01, "r_core_outer": 0.016, "height": 0.008,
+                                   "winding_thickness": 0.0005, "turns": 20 },
+                     "materials": { "mu_r_core": 2000.0 }, "fineness": 0.5 }),
+        )
+        .unwrap();
+        let m = jouleon_fem2d::templates::toroid_top_view(
+            0.01, 0.016, 0.008, 0.0005, 20.0, 2000.0, 0.5,
+        )
+        .unwrap()
+        .solve()
+        .unwrap();
+        assert_eq!(r["results"][0]["l_h_per_m"], json!(m.matrix.l[0][0]));
+        assert_eq!(r["results"][0]["l_h"], json!(m.matrix.l[0][0] * 0.008));
+        assert!(r["results"][0].get("r_ohm_per_m").is_none());
+    }
+
+    #[test]
+    fn field2d_extract_rl_rejects_bad_input() {
+        let ok = json!({ "template": "coax",
+                         "geometry": { "r_inner": 0.001, "r_outer_inner": 0.002, "r_outer_outer": 0.0025 },
+                         "materials": { "sigma": 5.8e7 }, "fineness": 0.5 });
+        let r = call("field2d_extract_rl", &ok).unwrap();
+        assert!(r["results"][0]["r_ohm_per_m"].as_f64().unwrap() > 0.0);
+        let mut a = ok.clone();
+        a["frequencies"] = json!([0.0, 1e3]);
+        assert!(call("field2d_extract_rl", &a)
+            .unwrap_err()
+            .contains("P5-FEM-04"));
+        let mut a = ok.clone();
+        a["frequencies"] = json!([]);
+        assert!(call("field2d_extract_rl", &a).is_err());
+        let mut a = ok.clone();
+        a["template"] = json!("busbar");
+        assert!(call("field2d_extract_rl", &a)
+            .unwrap_err()
+            .contains("unknown template"));
+        let mut a = ok.clone();
+        a["materials"] = json!({});
+        assert!(call("field2d_extract_rl", &a)
+            .unwrap_err()
+            .contains("sigma"));
+        let mut a = ok;
+        a["geometry"]["r_outer_outer"] = json!(0.0015);
+        assert!(call("field2d_extract_rl", &a).is_err());
     }
 
     #[test]
