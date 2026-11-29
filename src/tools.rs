@@ -530,8 +530,12 @@ pub fn specs() -> Vec<ToolSpec> {
                           heat-sink thermal setup. Returns per device (study order) conduction_w, \
                           switching_w, reverse_recovery_w in W and t_j_c in °C, plus total_loss_w \
                           in W, efficiency (dimensionless, semiconductors only; null where \
-                          undefined) and t_sink_c in °C (null for per-device thermal paths). \
-                          Units: V, A, Hz, °C, K/W, W.",
+                          undefined) and t_sink_c in °C (null for per-device thermal paths), \
+                          and for a buck with an inductor (format version 5) inductor \
+                          {p_core_w, p_winding_w, p_winding_extrapolated_w, \
+                          winding_extrapolated (F_R table clamped: show as a warning), \
+                          t_winding_c, t_ref_c, iterations} (null without an inductor; \
+                          total_loss_w includes it). Units: V, A, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1059,6 +1063,15 @@ fn evaluate_project(args: &Value) -> Result<Value, String> {
         "t_sink_c": r.t_sink,
         "mode": r.mode,
         "periodic": r.periodic,
+        "inductor": r.inductor.map(|l| json!({
+            "p_core_w": l.p_core,
+            "p_winding_w": l.p_winding,
+            "p_winding_extrapolated_w": l.p_winding_extrapolated,
+            "winding_extrapolated": l.winding_extrapolated,
+            "t_winding_c": l.t_winding,
+            "t_ref_c": l.t_ref,
+            "iterations": l.iterations,
+        })),
     }))
 }
 
