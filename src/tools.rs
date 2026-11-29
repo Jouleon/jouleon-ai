@@ -27,7 +27,11 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "list_components",
-            description: "List the semiconductor switches in the Jouleon component library.",
+            description: "List the semiconductor switches in the Jouleon component library: \
+                          MOSFET-like switches first (kind mosfet: v_ds_max in V, r_ds_on_25 in Ω, \
+                          r_th_jc in K/W), then IGBT switch positions with antiparallel diode \
+                          (kind igbt: v_ces_max in V, i_c_nom in A, r_th_jc of the IGBT and \
+                          r_th_jc_diode in K/W). Full records: get_component.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolSpec {
@@ -113,7 +117,8 @@ pub fn specs() -> Vec<ToolSpec> {
                           inline values (device: linear on-state characteristics, switching \
                           energies scaled linearly with current and voltage) or a library IGBT \
                           (device_id: its own temperature coefficients and energy scaling). \
-                          Units: V, A, Hz, °C, Ω, J.",
+                          The diode's recovery loss is reverse_recovery_w (switching_w repeats \
+                          it, deprecated, removed after one release). Units: V, A, Hz, °C, Ω, J, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -137,7 +142,11 @@ pub fn specs() -> Vec<ToolSpec> {
                           device's losses are evaluated at its own junction temperature and the \
                           fixed point is solved; thermal runaway is an error. Device: a library \
                           IGBT (device_id, with its temperature coefficients) or inline values \
-                          (device, temperature-independent). Units: V, A, Hz, °C, K/W, W.",
+                          (device, temperature-independent). Per device conduction_w, \
+                          switching_w (turn-on + turn-off) and reverse_recovery_w in W as in \
+                          evaluate_project; for the diodes switching_w still repeats \
+                          reverse_recovery_w (deprecated, removed after one release). \
+                          Units: V, A, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -656,17 +665,7 @@ const MAX_TIMES: usize = 10_000;
 /// Executes a tool. Returns a JSON result or an error message for the caller.
 pub fn call(name: &str, args: &Value) -> Result<Value, String> {
     match name {
-        "list_components" => Ok(json!(jouleon_library::builtin()
-            .iter()
-            .map(|s| json!({
-                "id": s.id,
-                "description": s.description,
-                "technology": s.technology,
-                "v_ds_max": s.v_ds_max,
-                "r_ds_on_25": s.electrical.r_ds_on_25,
-                "r_th_jc": s.z_th_jc.r_th(),
-            }))
-            .collect::<Vec<_>>())),
+        "list_components" => Ok(list_components()),
         "buck_losses" => buck_losses(args),
         "half_bridge_losses" => half_bridge_losses(args),
         "b6_losses" => b6_losses(args),
@@ -685,6 +684,34 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "evaluate_project" => evaluate_project(args),
         other => Err(format!("unknown tool: {other}")),
     }
+}
+
+/// `list_components`: the library MOSFETs, then the library IGBTs (fields as in the spec).
+fn list_components() -> Value {
+    let mosfets = jouleon_library::builtin().into_iter().map(|s| {
+        json!({
+            "id": s.id,
+            "kind": "mosfet",
+            "description": s.description,
+            "technology": s.technology,
+            "v_ds_max": s.v_ds_max,
+            "r_ds_on_25": s.electrical.r_ds_on_25,
+            "r_th_jc": s.z_th_jc.r_th(),
+        })
+    });
+    let igbts = jouleon_library::builtin_igbts().into_iter().map(|r| {
+        json!({
+            "id": r.id,
+            "kind": "igbt",
+            "description": r.description,
+            "technology": r.technology,
+            "v_ces_max": r.v_ces_max,
+            "i_c_nom": r.i_c_nom,
+            "r_th_jc": r.igbt.z_th_jc.r_th(),
+            "r_th_jc_diode": r.diode.z_th_jc.r_th(),
+        })
+    });
+    Value::Array(mosfets.chain(igbts).collect())
 }
 
 /// SI unit of every numeric key that occurs in a serialised library record
@@ -1065,9 +1092,20 @@ fn b6_losses(args: &Value) -> Result<Value, String> {
         .map_err(|e| core_error(e, &[]))?;
     Ok(json!({
         "igbt": { "conduction_w": r.igbt.conduction, "switching_w": r.igbt.switching },
-        "diode": { "conduction_w": r.diode.conduction, "switching_w": r.diode.switching },
+        "diode": diode_losses_json(&r.diode),
         "total_w": r.total(),
     }))
+}
+
+/// Loss fields of a diode: the core reports its reverse-recovery loss as
+/// [`Losses::switching`]. Output name `reverse_recovery_w` (as `evaluate_project`); the old
+/// name `switching_w` carries the same value for one release (deprecated, P4-AI-01).
+fn diode_losses_json(l: &Losses) -> Value {
+    json!({
+        "conduction_w": l.conduction,
+        "reverse_recovery_w": l.switching,
+        "switching_w": l.switching,
+    })
 }
 
 /// Device names of the B6 heat sink in the core's order (see
@@ -1122,13 +1160,16 @@ fn b6_thermal(args: &Value) -> Result<Value, String> {
         .iter()
         .enumerate()
         .map(|(k, name)| {
-            json!({
-                "id": name,
-                "conduction_w": r.devices[k].conduction,
-                "switching_w": r.devices[k].switching,
-                "t_j_c": t.t_j[k],
-                "t_case_c": t.t_case[k],
-            })
+            let l = &r.devices[k];
+            let mut d = if k < 6 {
+                json!({ "conduction_w": l.conduction, "switching_w": l.switching, "reverse_recovery_w": 0.0 })
+            } else {
+                diode_losses_json(l)
+            };
+            d["id"] = json!(name);
+            d["t_j_c"] = json!(t.t_j[k]);
+            d["t_case_c"] = json!(t.t_case[k]);
+            d
         })
         .collect();
     let max_of = |range: std::ops::Range<usize>| {
@@ -1934,6 +1975,50 @@ mod tests {
                 Err(format!("unknown tool: {}", s.name))
             );
         }
+    }
+
+    #[test]
+    fn list_components_lists_mosfets_then_igbts() {
+        let r = call("list_components", &json!({})).unwrap();
+        let items = r.as_array().unwrap();
+        let mosfets = jouleon_library::builtin();
+        let igbts = jouleon_library::builtin_igbts();
+        assert_eq!(items.len(), mosfets.len() + igbts.len());
+        for (item, s) in items.iter().zip(&mosfets) {
+            assert_eq!(item["id"], json!(s.id));
+            assert_eq!(item["kind"], "mosfet");
+            assert_eq!(item["r_ds_on_25"], json!(s.electrical.r_ds_on_25));
+            assert_eq!(item["r_th_jc"], json!(s.z_th_jc.r_th()));
+        }
+        for (item, rec) in items[mosfets.len()..].iter().zip(&igbts) {
+            assert_eq!(item["id"], json!(rec.id));
+            assert_eq!(item["kind"], "igbt");
+            assert_eq!(item["v_ces_max"], json!(rec.v_ces_max));
+            assert_eq!(item["i_c_nom"], json!(rec.i_c_nom));
+            assert_eq!(item["r_th_jc"], json!(rec.igbt.z_th_jc.r_th()));
+            assert_eq!(item["r_th_jc_diode"], json!(rec.diode.z_th_jc.r_th()));
+        }
+        assert!(items.iter().any(|i| i["id"] == "example-igbt-1200v"));
+    }
+
+    /// Diode recovery loss: `reverse_recovery_w` (as `evaluate_project`), `switching_w` kept as
+    /// a deprecated duplicate for one release; IGBTs report `reverse_recovery_w` = 0.
+    #[test]
+    fn b6_diode_recovery_is_reverse_recovery_w_with_deprecated_alias() {
+        let r = call("b6_thermal", &b6_thermal_args()).unwrap();
+        for k in 0..12 {
+            let d = &r["devices"][k];
+            if k < 6 {
+                assert_eq!(d["reverse_recovery_w"], json!(0.0), "{d}");
+                assert!(d["switching_w"].as_f64().unwrap() > 0.0, "{d}");
+            } else {
+                assert!(d["reverse_recovery_w"].as_f64().unwrap() > 0.0, "{d}");
+                assert_eq!(d["switching_w"], d["reverse_recovery_w"], "{d}");
+            }
+        }
+        let r = call("b6_losses", &b6_args()).unwrap();
+        assert!(r["diode"]["reverse_recovery_w"].as_f64().unwrap() > 0.0);
+        assert_eq!(r["diode"]["switching_w"], r["diode"]["reverse_recovery_w"]);
     }
 
     #[test]
