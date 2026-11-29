@@ -858,3 +858,411 @@ fn b6_result(r: &PeriodicResult) -> Result<Value, String> {
     out["losses"] = json!({ "devices": devices, "total_w": total });
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::call;
+    use jouleon_core::losses::MosfetParams;
+
+    /// A change of valid arguments that makes them invalid.
+    type Mutation = Box<dyn Fn(&mut Value)>;
+
+    fn rc_args() -> Value {
+        json!({
+            "circuit": { "elements": [
+                { "kind": "voltage_source", "name": "V1", "nodes": ["in", "0"], "v": 10.0 },
+                { "kind": "resistor", "name": "R1", "nodes": ["in", "out"], "r": 1000.0 },
+                { "kind": "capacitor", "name": "C1", "nodes": ["out", "0"], "c": 1e-6 }
+            ]},
+            "t_stop": 2e-3, "dt_max": 2e-5,
+            "probes": [
+                { "name": "v_c", "kind": "voltage", "nodes": ["out", "0"] },
+                { "name": "i_r", "kind": "current", "element": "R1" }
+            ],
+            "sample_times": [0.0, 3.3e-4, 1e-3, 2e-3]
+        })
+    }
+
+    #[test]
+    fn transient_simulate_passes_core_values_through() {
+        let r = call("transient_simulate", &rc_args()).unwrap();
+        let mut c = Circuit::new();
+        let (n_in, out) = (c.add_node("in"), c.add_node("out"));
+        c.voltage_source("V1", n_in, NodeId::GROUND, Waveform::Dc { value: 10.0 });
+        c.resistor("R1", n_in, out, 1000.0);
+        c.capacitor("C1", out, NodeId::GROUND, 1e-6, 0.0);
+        let res = c
+            .switching_transient(&SwitchingOptions::new(2e-3, 2e-5), None)
+            .unwrap();
+        let v = res.voltage(out);
+        for (k, t) in [0.0, 3.3e-4, 1e-3, 2e-3].into_iter().enumerate() {
+            assert_eq!(r["samples"]["v_c"][k], json!(res.value_at(&v, t)));
+            assert_eq!(
+                r["samples"]["i_r"][k],
+                json!(res.value_at(&res.element_currents[1], t))
+            );
+        }
+        assert_eq!(r["final_state"]["C1"], json!(res.final_state[0]));
+        assert_eq!(r["steps_accepted"], json!(res.steps_accepted));
+        assert_eq!(r["points"], json!(res.times.len()));
+        assert!(r.get("waveforms").is_none());
+        assert_eq!(r["warnings"], json!([]));
+    }
+
+    /// Open-loop buck with an ideal switch and diode: events, decimated waveforms, truncation.
+    #[test]
+    fn transient_simulate_switched_circuit_events_and_waveforms() {
+        let args = json!({
+            "circuit": { "elements": [
+                { "kind": "voltage_source", "name": "V", "nodes": ["in", "0"], "v": 48.0 },
+                { "kind": "switch", "name": "S", "nodes": ["in", "sw"], "gate": { "f_sw": 100e3, "duty": 0.25 } },
+                { "kind": "diode", "name": "D", "nodes": ["0", "sw"] },
+                { "kind": "inductor", "name": "L", "nodes": ["sw", "out"], "l": 22e-6 },
+                { "kind": "capacitor", "name": "C", "nodes": ["out", "0"], "c": 47e-6, "v0": 12.0 },
+                { "kind": "resistor", "name": "R", "nodes": ["out", "0"], "r": 1.2 }
+            ]},
+            "t_stop": 1e-4, "dt_max": 1e-7,
+            "probes": [{ "name": "i_l", "kind": "current", "element": "L" }],
+            "max_points": 100, "max_events": 3
+        });
+        let r = call("transient_simulate", &args).unwrap();
+        let total = r["events_total"].as_u64().unwrap();
+        assert!(total >= 20, "{total}");
+        assert_eq!(r["events"].as_array().unwrap().len(), 3);
+        assert_eq!(r["events"][0]["element"], "S");
+        assert!(r["warnings"][0].as_str().unwrap().contains("max_events"));
+        let w = &r["waveforms"]["i_l"];
+        let n = w["t_s"].as_array().unwrap().len();
+        assert!((4..=100).contains(&n), "{n}");
+        assert_eq!(n, w["values"].as_array().unwrap().len());
+        assert_eq!(w["t_s"][n - 1], json!(1e-4));
+    }
+
+    #[test]
+    fn transient_simulate_rejects_bad_input() {
+        let with = |f: &dyn Fn(&mut Value)| {
+            let mut a = rc_args();
+            f(&mut a);
+            call("transient_simulate", &a).unwrap_err()
+        };
+        let cases: Vec<(Mutation, &str)> = vec![
+            (
+                Box::new(|a| a["circuit"]["elements"][1]["kind"] = json!("memristor")),
+                "unknown kind",
+            ),
+            (
+                Box::new(|a| a["circuit"]["elements"][1]["r"] = json!(-1.0)),
+                "R1.r must be finite",
+            ),
+            (
+                Box::new(|a| {
+                    a["circuit"]["elements"][1]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("r");
+                }),
+                "missing number: r",
+            ),
+            (
+                Box::new(|a| a["circuit"]["elements"][1]["nodes"] = json!(["in"])),
+                "nodes must be",
+            ),
+            (
+                Box::new(|a| a["circuit"]["elements"] = json!([])),
+                "needs 1 to",
+            ),
+            (
+                Box::new(|a| {
+                    a.as_object_mut().unwrap().remove("dt_max");
+                }),
+                "missing number: dt_max",
+            ),
+            (Box::new(|a| a["dt_max"] = json!(0.0)), "switching options"),
+            (
+                Box::new(|a| a["probes"][0]["nodes"] = json!(["nowhere", "0"])),
+                "unknown node",
+            ),
+            (
+                Box::new(|a| a["probes"][1]["element"] = json!("R9")),
+                "unknown element",
+            ),
+            (
+                Box::new(|a| a["probes"][1]["name"] = json!("v_c")),
+                "used twice",
+            ),
+            (
+                Box::new(|a| a["sample_times"] = json!([1.0])),
+                "sample_times[0]",
+            ),
+            (Box::new(|a| a["max_points"] = json!(2)), "max_points"),
+            (
+                Box::new(|a| a["initial_state"] = json!("dc")),
+                "initial_state",
+            ),
+            (
+                Box::new(|a| {
+                    a["measures"] = json!([{ "name": "m", "kind": "ringdown", "probe": "x" }])
+                }),
+                "unknown probe",
+            ),
+            (
+                Box::new(|a| {
+                    a["measures"] = json!([{ "name": "m", "kind": "ringdown", "probe": "v_c" }])
+                }),
+                "zero crossings",
+            ),
+            (
+                Box::new(
+                    |a| a["circuit"]["elements"][0] = json!({ "kind": "voltage_source", "name": "V1", "nodes": ["in", "0"], "waveform": { "kind": "pulse", "v_low": 0, "v_high": 1, "width": 2e-3, "period": 1e-3 } }),
+                ),
+                "width",
+            ),
+        ];
+        for (f, want) in cases {
+            let e = with(&*f);
+            assert!(e.contains(want), "{want:?} not in {e:?}");
+        }
+    }
+
+    fn buck_args() -> Value {
+        json!({
+            "template": "buck", "v_in": 48.0, "duty": 0.25, "f_sw": 100e3, "l": 22e-6,
+            "r_l": 0.005, "c_out": 470e-6, "esr": 0.02, "load": { "r": 1.2 },
+            "high_side": { "r_on": 0.01 }, "low_side": { "r_on": 0.008 }, "dt_max": 1e-7
+        })
+    }
+
+    fn buck_template(hs: TemplateDevice, ls: TemplateDevice) -> PeriodicTemplate {
+        PeriodicTemplate::Buck(BuckTemplate {
+            v_in: 48.0,
+            duty: 0.25,
+            f_sw: 100e3,
+            t_dead: 0.0,
+            l: 22e-6,
+            r_l: 0.005,
+            c_out: 470e-6,
+            esr: 0.02,
+            load: BuckLoad::Resistor { r: 1.2 },
+            high_side: hs,
+            low_side: ls,
+        })
+    }
+
+    #[test]
+    fn periodic_buck_passes_core_values_through() {
+        let r = call("periodic_steady_state", &buck_args()).unwrap();
+        let t = buck_template(
+            TemplateDevice::Resistive { r_on: 0.01 },
+            TemplateDevice::Resistive { r_on: 0.008 },
+        );
+        let o = PeriodicOptions::new(PeriodicMode::Shooting, 1e-7);
+        let c = simulate_periodic(&t, &JunctionTemperature::Fixed(25.0), &o).unwrap();
+        let il = c.current_stats("L").unwrap();
+        assert_eq!(r["signals"]["i_l"]["avg"], json!(il.avg));
+        assert_eq!(r["signals"]["i_l"]["pp"], json!(il.pp()));
+        assert_eq!(
+            r["signals"]["v_out"]["rms"],
+            json!(c.voltage_stats("out").unwrap().rms)
+        );
+        let ls = c.current_stats("LS").unwrap();
+        assert_eq!(r["signals"]["i_ls"]["avg"], json!(-ls.avg));
+        assert_eq!(r["signals"]["i_ls"]["max"], json!(-ls.min));
+        assert_eq!(r["power"]["p_in_w"], json!(-c.power("V_in").unwrap()));
+        assert_eq!(r["power"]["p_out_w"], json!(c.power("R_load").unwrap()));
+        assert_eq!(r["losses"]["inductor_w"], json!(c.power("R_L").unwrap()));
+        assert_eq!(r["losses"]["esr_w"], json!(c.power("ESR").unwrap()));
+        let hs = c.losses.devices[0].losses;
+        assert_eq!(
+            r["losses"]["high_side"]["conduction_w"],
+            json!(hs.conduction)
+        );
+        assert!(r["losses"]["high_side"]["t_j_c"].is_null());
+        assert_eq!(r["period_s"], json!(1e-5));
+        assert_eq!(
+            r["iterations"]["newton"],
+            json!(c.solution.newton_iterations)
+        );
+        assert_eq!(
+            r["circuit_balance"]["residual_w"],
+            json!(c.losses.power.residual)
+        );
+        assert!(r["power"]["energy_residual_w"].as_f64().unwrap().abs() < 1e-3);
+    }
+
+    #[test]
+    fn periodic_library_parts_couple_t_j_like_the_core() {
+        let mut a = buck_args();
+        a["high_side"] = json!("example-si-100v");
+        a["low_side"] = json!("example-si-100v");
+        a["t_ambient"] = json!(40.0);
+        a["r_th_case_ambient"] = json!(2.0);
+        let r = call("periodic_steady_state", &a).unwrap();
+        let s = jouleon_library::find("example-si-100v").unwrap();
+        let dev = |p: &MosfetParams| TemplateDevice::Mosfet {
+            params: p.clone(),
+            body_diode: None,
+        };
+        let t = buck_template(dev(&s.electrical), dev(&s.electrical));
+        let jt = JunctionTemperature::Coupled(TemplateThermal {
+            t_ambient: 40.0,
+            r_th_ja: vec![s.z_th_jc.r_th() + 2.0; 2],
+            options: FixedPointOptions::default(),
+        });
+        let o = PeriodicOptions::new(PeriodicMode::Shooting, 1e-7);
+        let c = simulate_periodic(&t, &jt, &o).unwrap();
+        assert_eq!(r["losses"]["high_side"]["t_j_c"], json!(c.t_j[0]));
+        assert_eq!(r["losses"]["low_side"]["t_j_c"], json!(c.t_j[1]));
+        assert_eq!(
+            r["losses"]["high_side"]["switching_w"],
+            json!(c.losses.devices[0].losses.switching)
+        );
+        assert_eq!(r["iterations"]["thermal"], json!(c.thermal_iterations));
+        // Fixed T_j instead of the coupling.
+        a.as_object_mut().unwrap().remove("r_th_case_ambient");
+        a["t_j"] = json!(80.0);
+        let r = call("periodic_steady_state", &a).unwrap();
+        assert_eq!(r["losses"]["low_side"]["t_j_c"], json!(80.0));
+    }
+
+    #[test]
+    fn periodic_half_bridge_and_b6_pass_core_values_through() {
+        let a = json!({
+            "template": "half_bridge", "v_dc": 400.0, "duty": 0.525, "f_sw": 50e3,
+            "load": { "to": "midpoint", "r": 0.5, "l": 498.75e-6 },
+            "high_side": { "r_on": 0.0 }, "low_side": { "r_on": 0.0 }, "dt_max": 2e-7
+        });
+        let r = call("periodic_steady_state", &a).unwrap();
+        let t = PeriodicTemplate::HalfBridge(HalfBridgeTemplate {
+            v_dc: 400.0,
+            duty: 0.525,
+            f_sw: 50e3,
+            t_dead: 0.0,
+            r: 0.5,
+            l: 498.75e-6,
+            v_emf: 0.0,
+            high_side: TemplateDevice::Resistive { r_on: 0.0 },
+            low_side: TemplateDevice::Resistive { r_on: 0.0 },
+        });
+        let o = PeriodicOptions::new(PeriodicMode::Shooting, 2e-7);
+        let c = simulate_periodic(&t, &JunctionTemperature::Fixed(25.0), &o).unwrap();
+        assert_eq!(
+            r["signals"]["i_hs"]["rms"],
+            json!(c.current_stats("HS").unwrap().rms)
+        );
+        assert_eq!(
+            r["signals"]["i_ls"]["avg"],
+            json!(-c.current_stats("LS").unwrap().avg)
+        );
+        assert_eq!(r["power"]["p_out_w"], json!(c.power("R").unwrap()));
+        assert!(r["signals"].get("v_out").is_none());
+
+        let a = json!({
+            "template": "b6", "v_dc": 600.0, "m": 0.8, "f_out": 50.0, "f_sw": 1000.0,
+            "load": { "r": 2.0, "l": 5e-3 }, "device_id": "example-igbt-1200v",
+            "t_ambient": 40.0, "r_th_case_ambient": 0.5, "dt_max": 1e-5
+        });
+        let r = call("periodic_steady_state", &a).unwrap();
+        let rec = jouleon_library::find_igbt("example-igbt-1200v").unwrap();
+        let t = PeriodicTemplate::B6(B6Template {
+            v_dc: 600.0,
+            m: 0.8,
+            f_out: 50.0,
+            f_sw: 1000.0,
+            t_dead: 0.0,
+            r: 2.0,
+            l: 5e-3,
+            angle: 0.0,
+            igbt: rec.igbt_params().unwrap(),
+            diode: rec.diode_params().unwrap(),
+        });
+        let mut r_th_ja = vec![rec.igbt.z_th_jc.r_th() + 0.5; 6];
+        r_th_ja.extend([rec.diode.z_th_jc.r_th() + 0.5; 6]);
+        let jt = JunctionTemperature::Coupled(TemplateThermal {
+            t_ambient: 40.0,
+            r_th_ja,
+            options: FixedPointOptions::default(),
+        });
+        let o = PeriodicOptions::new(PeriodicMode::Shooting, 1e-5);
+        let c = simulate_periodic(&t, &jt, &o).unwrap();
+        assert_eq!(r["losses"]["total_w"], json!(c.losses.total()));
+        for k in [0, 6] {
+            let d = &r["losses"]["devices"][k];
+            assert_eq!(d["id"], json!(B6_DEVICE_NAMES[k]));
+            assert_eq!(d["t_j_c"], json!(c.t_j[k]));
+            assert_eq!(
+                d["conduction_w"],
+                json!(c.losses.devices[k].losses.conduction)
+            );
+        }
+        assert_eq!(
+            r["losses"]["devices"][6]["reverse_recovery_w"],
+            json!(c.losses.devices[6].losses.switching)
+        );
+        assert_eq!(
+            r["signals"]["i_a"]["rms"],
+            json!(c.current_stats("L_a").unwrap().rms)
+        );
+    }
+
+    #[test]
+    fn periodic_steady_state_rejects_bad_input() {
+        let with = |f: &dyn Fn(&mut Value)| {
+            let mut a = buck_args();
+            f(&mut a);
+            call("periodic_steady_state", &a).unwrap_err()
+        };
+        let cases: Vec<(Mutation, &str)> = vec![
+            (
+                Box::new(|a| a["template"] = json!("flyback")),
+                "unknown template",
+            ),
+            (
+                Box::new(|a| a["high_side"] = json!("example-si-100v")),
+                "both be library parts",
+            ),
+            (
+                Box::new(|a| a["high_side"] = json!("no-such-part")),
+                "unknown library MOSFET",
+            ),
+            (Box::new(|a| a["low_side"] = json!(3)), "missing low_side"),
+            (
+                Box::new(|a| a["r_th_case_ambient"] = json!(2.0)),
+                "need library parts",
+            ),
+            (
+                Box::new(|a| a["load"] = json!({ "r": 1.0, "i": 2.0 })),
+                "either r",
+            ),
+            (Box::new(|a| a["mode"] = json!("magic")), "mode must be"),
+            (Box::new(|a| a["duty"] = json!(1.5)), "duty = 1.5"),
+            (Box::new(|a| a["dt_max"] = json!(-1.0)), "periodic options"),
+            (
+                Box::new(|a| {
+                    a.as_object_mut().unwrap().remove("c_out");
+                }),
+                "missing number: c_out",
+            ),
+            (
+                Box::new(|a| {
+                    a["high_side"] = json!("example-si-100v");
+                    a["low_side"] = json!("example-si-100v");
+                }),
+                "r_th_case_ambient",
+            ),
+            (Box::new(|a| a["max_newton"] = json!(-2)), "max_newton"),
+        ];
+        for (f, want) in cases {
+            let e = with(&*f);
+            assert!(e.contains(want), "{want:?} not in {e:?}");
+        }
+        let e = call(
+            "periodic_steady_state",
+            &json!({ "template": "b6", "v_dc": 600.0, "m": 0.8, "f_out": 50.0, "f_sw": 1000.0,
+                     "load": { "r": 2.0, "l": 5e-3 }, "device": { "u_ce0": 1.0 },
+                     "r_th_case_ambient": 0.5, "dt_max": 1e-5 }),
+        )
+        .unwrap_err();
+        assert!(e.contains("device"), "{e}");
+    }
+}

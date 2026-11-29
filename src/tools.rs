@@ -645,7 +645,7 @@ pub fn specs() -> Vec<ToolSpec> {
                                 "name": { "type": "string", "description": "Measure name (key in measures)" },
                                 "kind": { "type": "string", "enum": ["ringdown"], "description": "Measure kind" },
                                 "probe": { "type": "string", "description": "Probe name" },
-                                "final_value": { "type": "number", "description": "Value the probe settles to, in the probe's unit (V or A)", "default": 0 }
+                                "final_value": { "type": "number", "description": "Value the probe settles to in V (voltage probe) or A (current probe)", "default": 0 }
                             },
                             "required": ["name", "kind", "probe"]
                         }
