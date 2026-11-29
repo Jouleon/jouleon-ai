@@ -18,8 +18,8 @@ use jouleon_core::circuit::{
 use jouleon_core::coupling::FixedPointOptions;
 use serde_json::{json, Map, Value};
 
-use super::measure::{decimate_min_max, ringdown};
 use super::{b6_device, core_error, num, B6_DEVICE_NAMES, MAX_TIMES};
+use jouleon_core::circuit::waveform::{decimate_min_max, ringdown};
 
 /// Largest number of circuit elements of one `transient_simulate` call (count).
 pub(super) const MAX_ELEMENTS: usize = 10_000;

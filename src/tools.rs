@@ -16,7 +16,6 @@ use jouleon_core::topology::{
 use serde_json::{json, Value};
 
 mod circuit;
-mod measure;
 
 /// Description of a tool with a JSON schema for its input.
 #[derive(Debug, Clone, PartialEq)]
