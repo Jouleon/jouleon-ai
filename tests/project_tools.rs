@@ -115,7 +115,12 @@ fn validate_project_accepts_fixtures() {
         let direct = Project::from_json(text).unwrap();
         assert_eq!(
             out,
-            json!({ "ok": true, "format_version": jouleon_io::FORMAT_VERSION, "name": direct.name }),
+            json!({
+                "ok": true,
+                "format_version": jouleon_io::FORMAT_VERSION,
+                "name": direct.name,
+                "mode": "analytic",
+            }),
             "{name}"
         );
     }

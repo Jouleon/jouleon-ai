@@ -8,6 +8,9 @@
 //! - [`LlmBackend`]: abstraction over language model providers. Phase 5 adds a local backend
 //!   (llama.cpp) and an optional, opt-in cloud backend.
 
+// The nested JSON schemas of the circuit tools need more than the default 128.
+#![recursion_limit = "256"]
+
 pub mod reference;
 pub mod tools;
 
