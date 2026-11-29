@@ -14,7 +14,7 @@ use jouleon_fem2d::templates::{self, EddyCurrentModel};
 use jouleon_fem2d::FieldQuantity;
 use serde_json::{json, Value};
 
-use super::{array, magnetics, num, refinement};
+use super::{array, core_error, magnetics, num, refinement};
 
 /// Eddy-current templates of `field2d_rac_sweep` and `field2d_field_map`.
 pub(super) const EDDY_TEMPLATES: [&str; 6] = [
@@ -267,13 +267,17 @@ pub(super) fn field2d_rac_sweep(args: &Value) -> Result<Value, String> {
     });
     let mut warnings = Vec::new();
     if let Some(l) = length {
-        let winding = WindingResistance {
-            r_dc_20: r_dc * l,
-            alpha_t: 0.0,
-            ac_factor: AcResistanceFactor::Table(table),
-        };
+        // R_dc = R'_dc·l in the core; the FEM model is at its own (fixed) conductivity, so no
+        // temperature coefficient and T = 20 °C (the reference of `r_dc_20`).
+        let winding = WindingResistance::from_resistance_per_length(
+            r_dc,
+            l,
+            0.0,
+            AcResistanceFactor::Table(table),
+        )
+        .map_err(|e| format!("winding: {}", core_error(e, &[])))?;
         let w = json!({ "current": args["current"] });
-        let mut r = magnetics::winding_result(&winding, 20.0, &w, &mut warnings)?;
+        let (mut r, _) = magnetics::winding_result(&winding, 20.0, &w, &mut warnings)?;
         r["length_m"] = json!(l);
         out["winding"] = r;
     }

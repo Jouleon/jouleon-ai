@@ -1,23 +1,21 @@
 //! `magnetics_losses`: JSON ↔ `jouleon_core::losses` magnetics (P5-AI-06).
 //!
 //! Only mapping: the arguments become a core [`SteinmetzParams`], [`WindingResistance`] and
-//! [`CurrentSpectrum`]; every loss, factor and resistance comes from a core call
-//! ([`SteinmetzParams::p_v_sine`], [`SteinmetzParams::p_v_piecewise_linear`],
-//! [`WindingResistance::loss`], [`WindingResistance::f_r`], [`WindingResistance::r_dc`],
-//! [`BuckOperatingPoint::inductor_current_spectrum`]). The split of the winding loss into DC
-//! part, AC part and single harmonics is obtained by calling [`WindingResistance::loss`] on the
-//! matching part of the spectrum, not by arithmetic here. The few remaining products are
-//! bookkeeping of core results: P_core = P_v·V_e (definition of the effective volume),
-//! R_ac = R_dc·F_R (definition of F_R) and the sum of the reported core and winding loss.
+//! [`CurrentSpectrum`]; every loss, factor, resistance and sum comes from a core call
+//! ([`SteinmetzParams::core_loss_sine`], [`SteinmetzParams::core_loss_triangle`],
+//! [`SteinmetzParams::core_loss_closed_period`], [`WindingResistance::loss_breakdown`],
+//! [`WindingResistance::r_ac`], [`WindingResistance::r_dc`], [`resistivity`],
+//! [`triangle_current_spectrum`], [`triangle_remainder_bound`], [`InductorLosses::total`]).
+//! No arithmetic on physical quantities happens here.
 //!
 //! The winding block is shared with `field2d_rac_sweep`, which passes its FEM F_R table in
 //! through [`winding_result`].
 
 use jouleon_core::losses::{
-    AcFactorTable, AcResistanceFactor, CurrentSpectrum, DowellWinding, SteinmetzParams,
+    resistivity, triangle_current_spectrum, triangle_remainder_bound, AcFactorTable,
+    AcResistanceFactor, CurrentSpectrum, DowellWinding, InductorLosses, SteinmetzParams,
     WindingResistance, COPPER_RHO_20, COPPER_TC,
 };
-use jouleon_core::topology::BuckOperatingPoint;
 use serde_json::{json, Value};
 
 use super::{core_error, num};
@@ -150,37 +148,32 @@ pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
     }
     let mut out = json!({});
     let mut warnings: Vec<String> = Vec::new();
-    let mut total = 0.0;
+    // Only the parts that were given; the core sums them (`InductorLosses::total`).
+    let mut parts = InductorLosses::default();
     if let Some(c) = core {
-        let r = core_result(c).map_err(|e| format!("core: {e}"))?;
-        total += r["p_core_w"].as_f64().unwrap_or(0.0);
+        let (r, p_core) = core_result(c).map_err(|e| format!("core: {e}"))?;
+        parts.p_core = p_core;
         out["core"] = r;
     }
     if let Some(w) = winding {
         let (model, t) = winding_model(w).map_err(|e| format!("winding: {e}"))?;
         let rho = conductor(w).map_err(|e| format!("winding: {e}"))?.0;
-        let mut r = winding_result(&model, t, w, &mut warnings)?;
-        // ρ(T) by the same linear law the core applies to R_dc (core WindingResistance::r_dc
-        // with ρ20 in place of R_dc,20).
+        let (mut r, p_winding) = winding_result(&model, t, w, &mut warnings)?;
         r["rho_ohm_m"] = match rho {
-            Some(rho_20) => json!(WindingResistance {
-                r_dc_20: rho_20,
-                alpha_t: model.alpha_t,
-                ac_factor: AcResistanceFactor::None,
-            }
-            .r_dc(t)
-            .map_err(|e| format!("winding: {}", core_error(e, &[])))?),
+            Some(rho_20) => json!(resistivity(rho_20, model.alpha_t, t)
+                .map_err(|e| format!("winding: {}", core_error(e, &[])))?),
             None => Value::Null,
         };
-        total += r["p_winding_w"].as_f64().unwrap_or(0.0);
+        parts.p_winding = p_winding.unwrap_or_default();
         out["winding"] = r;
     }
-    out["total_w"] = json!(total);
+    out["total_w"] = json!(parts.total());
     out["warnings"] = json!(warnings);
     Ok(out)
 }
 
-fn core_result(c: &Value) -> Result<Value, String> {
+/// Core result block and the core loss in W.
+fn core_result(c: &Value) -> Result<(Value, f64), String> {
     let s = c.get("steinmetz").ok_or("missing object: steinmetz")?;
     let sp = SteinmetzParams {
         k: num(s, "k", None).map_err(|e| format!("steinmetz: {e}"))?,
@@ -188,27 +181,16 @@ fn core_result(c: &Value) -> Result<Value, String> {
         beta: num(s, "beta", None).map_err(|e| format!("steinmetz: {e}"))?,
     };
     let v_e = num(c, "v_e", None)?;
-    if !(v_e.is_finite() && v_e >= 0.0) {
-        return Err(format!("v_e must be finite and >= 0 m³, got {v_e}"));
-    }
     let flux = c.get("flux").ok_or("missing object: flux")?;
     let fnum = |k: &str| num(flux, k, None).map_err(|e| format!("flux: {e}"));
     let ce = |e| core_error(e, &[]);
-    let p_v = match flux.get("kind").and_then(Value::as_str) {
-        Some("sine") => sp.p_v_sine(fnum("f")?, fnum("b_peak")?).map_err(ce)?,
-        Some("triangle") => {
-            let (f, db, d) = (fnum("f")?, fnum("delta_b")?, fnum("duty")?);
-            if !(f.is_finite() && f > 0.0) {
-                return Err(format!("flux: f must be finite and > 0 Hz, got {f}"));
-            }
-            if !(d > 0.0 && d < 1.0) {
-                return Err(format!("flux: duty must be in (0, 1), got {d}"));
-            }
-            // One period from the corner points (0, −ΔB/2) and (D·T, +ΔB/2), closed by the core.
-            let period = 1.0 / f;
-            sp.p_v_piecewise_linear(period, &[0.0, d * period], &[-0.5 * db, 0.5 * db])
-                .map_err(ce)?
-        }
+    let loss = match flux.get("kind").and_then(Value::as_str) {
+        Some("sine") => sp
+            .core_loss_sine(fnum("f")?, fnum("b_peak")?, v_e)
+            .map_err(ce)?,
+        Some("triangle") => sp
+            .core_loss_triangle(fnum("f")?, fnum("delta_b")?, fnum("duty")?, v_e)
+            .map_err(ce)?,
         Some("piecewise_linear") => {
             let t = numbers(flux, "t").map_err(|e| format!("flux: {e}"))?;
             let b = numbers(flux, "b").map_err(|e| format!("flux: {e}"))?;
@@ -219,16 +201,15 @@ fn core_result(c: &Value) -> Result<Value, String> {
                     b.len()
                 ));
             }
-            let n = t.len() - 1;
-            if b[n] != b[0] {
+            let last = b.len() - 1;
+            if b[last] != b[0] {
                 return Err(format!(
                     "flux: the period must be closed, b[last] = {} T must equal b[0] = {} T",
-                    b[n], b[0]
+                    b[last], b[0]
                 ));
             }
-            // The core closes the loop itself: drop the closing point, period = t[last] − t[0].
-            sp.p_v_piecewise_linear(t[n] - t[0], &t[..n], &b[..n])
-                .map_err(ce)?
+            // The core drops the closing point; the period is the span of the corner times.
+            sp.core_loss_closed_period(&t, &b, v_e).map_err(ce)?
         }
         other => {
             return Err(format!(
@@ -236,11 +217,14 @@ fn core_result(c: &Value) -> Result<Value, String> {
             ))
         }
     };
-    Ok(json!({
-        "k_i": sp.k_i().map_err(ce)?,
-        "p_v_w_per_m3": p_v,
-        "p_core_w": p_v * v_e,
-    }))
+    Ok((
+        json!({
+            "k_i": sp.k_i().map_err(ce)?,
+            "p_v_w_per_m3": loss.p_v,
+            "p_core_w": loss.p,
+        }),
+        loss.p,
+    ))
 }
 
 /// Array of numbers `key` of `v`.
@@ -366,28 +350,22 @@ pub(super) fn spectrum(c: &Value) -> Result<(CurrentSpectrum, Option<f64>, usize
                         format!("current: harmonics must be an integer 1 to {MAX_HARMONICS} (count), got {v}")
                     })? as usize,
             };
-            let duty = cnum("duty", None)?;
-            if !(duty > 0.0 && duty < 1.0) {
-                return Err(format!("current: duty must be in (0, 1), got {duty}"));
-            }
-            let i_dc = cnum("i_dc", Some(0.0))?;
-            // The buck inductor current is the triangle: D = V_out/V_in with V_in = 1 V.
-            let op = BuckOperatingPoint {
-                v_in: 1.0,
-                v_out: duty,
-                i_out: i_dc.abs(),
-                i_ripple: cnum("delta_i", None)?,
-                f_sw: cnum("f", None)?,
-            };
+            let (duty, delta_i) = (cnum("duty", None)?, cnum("delta_i", None)?);
             let ce = |e| format!("current: {}", core_error(e, &[]));
-            let mut s = op.inductor_current_spectrum(n).map_err(ce)?;
-            s.i_dc = i_dc;
+            let mut s = triangle_current_spectrum(
+                cnum("f", None)?,
+                cnum("i_dc", Some(0.0))?,
+                delta_i,
+                duty,
+                n,
+            )
+            .map_err(ce)?;
             match c.get("tail").map(Value::as_bool) {
                 None | Some(Some(true)) => {}
                 Some(Some(false)) => s.tail_rms_sq = 0.0,
                 Some(None) => return Err("current: tail must be true or false".into()),
             }
-            let bound = op.inductor_ripple_remainder_bound(n).map_err(ce)?;
+            let bound = triangle_remainder_bound(delta_i, duty, n).map_err(ce)?;
             return Ok((s, Some(bound), n));
         }
         other => {
@@ -403,60 +381,27 @@ pub(super) fn spectrum(c: &Value) -> Result<(CurrentSpectrum, Option<f64>, usize
 }
 
 /// Winding result block of `model` at winding temperature `t` (°C) for the `current` and
-/// `report_frequencies` of `w`: R_dc, the loss split and the reported F_R / R_ac.
+/// `report_frequencies` of `w`: R_dc, the loss split and the reported F_R / R_ac, plus the
+/// winding loss in W when a current was given.
 pub(super) fn winding_result(
     model: &WindingResistance,
     t: f64,
     w: &Value,
     warnings: &mut Vec<String>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<f64>), String> {
     let ce = |e| format!("winding: {}", core_error(e, &[]));
     let r_dc = model.r_dc(t).map_err(ce)?;
     let mut out = json!({ "r_dc_ohm": r_dc, "t_winding_c": t });
+    let mut p_winding = None;
     if let Some(c) = w.get("current") {
         let (s, bound, _) = spectrum(c).map_err(|e| format!("winding: {e}"))?;
-        let total = model.loss(&s, t).map_err(ce)?;
-        // DC and AC parts: the core loss of the DC part and of the harmonics alone.
-        let dc = model
-            .loss(
-                &CurrentSpectrum {
-                    i_rms: Vec::new(),
-                    tail_rms_sq: 0.0,
-                    ..s.clone()
-                },
-                t,
-            )
-            .map_err(ce)?;
-        let ac = model
-            .loss(
-                &CurrentSpectrum {
-                    i_dc: 0.0,
-                    ..s.clone()
-                },
-                t,
-            )
-            .map_err(ce)?;
-        let harmonics = s
-            .i_rms
+        let b = model.loss_breakdown(&s, t).map_err(ce)?;
+        let harmonics: Vec<Value> = b
+            .harmonics
             .iter()
-            .enumerate()
-            .map(|(k, &i)| {
-                let f = (k + 1) as f64 * s.f_0;
-                let (f_r, _) = model.f_r(f, t).map_err(ce)?;
-                let p = model
-                    .loss(
-                        &CurrentSpectrum {
-                            f_0: f,
-                            i_dc: 0.0,
-                            i_rms: vec![i],
-                            tail_rms_sq: 0.0,
-                        },
-                        t,
-                    )
-                    .map_err(ce)?;
-                Ok(json!({ "n": k + 1, "f_hz": f, "i_rms_a": i, "f_r": f_r, "p_w": p.p }))
-            })
-            .collect::<Result<Vec<Value>, String>>()?;
+            .map(|h| json!({ "n": h.k, "f_hz": h.f, "i_rms_a": h.i_rms, "f_r": h.f_r, "p_w": h.p }))
+            .collect();
+        let total = b.total;
         if total.extrapolated {
             warnings.push(format!(
                 "F_R table clamped outside its frequency range for {:.6e} W of the winding loss \
@@ -467,14 +412,15 @@ pub(super) fn winding_result(
         out["i_dc_a"] = json!(s.i_dc);
         out["i_rms_a"] = json!(s.i_rms_total());
         out["tail_rms_sq_a2"] = json!(s.tail_rms_sq);
-        out["p_dc_w"] = json!(dc.p);
-        out["p_ac_w"] = json!(ac.p);
+        out["p_dc_w"] = json!(b.p_dc);
+        out["p_ac_w"] = json!(b.p_ac);
         out["p_winding_w"] = json!(total.p);
         out["p_extrapolated_w"] = json!(total.p_extrapolated);
         out["harmonics"] = json!(harmonics);
         if let Some(b) = bound {
             out["remainder_bound_a2"] = json!(b);
         }
+        p_winding = Some(total.p);
     }
     if let Some(rf) = w.get("report_frequencies") {
         let fs = numbers(&json!({ "report_frequencies": rf }), "report_frequencies")
@@ -484,8 +430,9 @@ pub(super) fn winding_result(
             .iter()
             .map(|&f| {
                 let (f_r, c) = model.f_r(f, t).map_err(ce)?;
+                let (r_ac, _) = model.r_ac(f, t).map_err(ce)?;
                 clamped |= c;
-                Ok(json!({ "f_hz": f, "f_r": f_r, "r_ac_ohm": r_dc * f_r }))
+                Ok(json!({ "f_hz": f, "f_r": f_r, "r_ac_ohm": r_ac }))
             })
             .collect::<Result<Vec<Value>, String>>()?;
         if clamped {
@@ -495,7 +442,7 @@ pub(super) fn winding_result(
         }
         out["r_ac"] = json!(r_ac);
     }
-    Ok(out)
+    Ok((out, p_winding))
 }
 
 #[cfg(test)]
@@ -526,9 +473,10 @@ mod tests {
         .unwrap();
         let p_v = sp().p_v_sine(1e5, 0.1).unwrap();
         assert_eq!(r["core"]["p_v_w_per_m3"], json!(p_v));
-        assert_eq!(r["core"]["p_core_w"], json!(p_v * 5e-6));
+        let c = sp().core_loss_sine(1e5, 0.1, 5e-6).unwrap();
+        assert_eq!(r["core"]["p_core_w"], json!(c.p));
         assert_eq!(r["core"]["k_i"], json!(sp().k_i().unwrap()));
-        assert_eq!(r["total_w"], json!(p_v * 5e-6));
+        assert_eq!(r["total_w"], json!(c.p));
         assert!(r.get("winding").is_none());
     }
 
@@ -581,14 +529,7 @@ mod tests {
             &winding_args(json!({ "kind": "triangle", "i_dc": 5.0, "delta_i": 2.0, "duty": 0.4, "f": 2e5, "harmonics": 8 })),
         )
         .unwrap();
-        let op = BuckOperatingPoint {
-            v_in: 1.0,
-            v_out: 0.4,
-            i_out: 5.0,
-            i_ripple: 2.0,
-            f_sw: 2e5,
-        };
-        let s = op.inductor_current_spectrum(8).unwrap();
+        let s = triangle_current_spectrum(2e5, 5.0, 2.0, 0.4, 8).unwrap();
         let w = model().loss(&s, 80.0).unwrap();
         let rw = &r["winding"];
         assert_eq!(rw["p_winding_w"], json!(w.p));
@@ -598,7 +539,7 @@ mod tests {
         assert_eq!(rw["tail_rms_sq_a2"], json!(s.tail_rms_sq));
         assert_eq!(
             rw["remainder_bound_a2"],
-            json!(op.inductor_ripple_remainder_bound(8).unwrap())
+            json!(triangle_remainder_bound(2.0, 0.4, 8).unwrap())
         );
         let h = rw["harmonics"].as_array().unwrap();
         assert_eq!(h.len(), 8);
@@ -606,12 +547,10 @@ mod tests {
         assert_eq!(h[2]["f_hz"], json!(6e5));
         assert_eq!(h[2]["i_rms_a"], json!(s.i_rms[2]));
         assert_eq!(h[2]["f_r"], json!(model().f_r(6e5, 80.0).unwrap().0));
-        let (p_dc, p_ac, p) = (
-            rw["p_dc_w"].as_f64().unwrap(),
-            rw["p_ac_w"].as_f64().unwrap(),
-            w.p,
-        );
-        assert!((p_dc + p_ac - p).abs() <= 1e-14 * p);
+        let b = model().loss_breakdown(&s, 80.0).unwrap();
+        assert_eq!(rw["p_dc_w"], json!(b.p_dc));
+        assert_eq!(rw["p_ac_w"], json!(b.p_ac));
+        assert_eq!(h[2]["p_w"], json!(b.harmonics[2].p));
         // Harmonics 6 to 8 (1.2 to 1.6 MHz) and the tail lie above the table.
         assert!(w.extrapolated);
         assert_eq!(r["warnings"].as_array().unwrap().len(), 1);
@@ -701,7 +640,7 @@ mod tests {
         assert_eq!(r["winding"]["r_ac"][1]["f_r"], json!(f_r));
         assert_eq!(
             r["winding"]["r_ac"][1]["r_ac_ohm"],
-            json!(m.r_dc(100.0).unwrap() * f_r)
+            json!(m.r_ac(1e6, 100.0).unwrap().0)
         );
         assert!(r["winding"].get("p_winding_w").is_none());
     }
