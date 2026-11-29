@@ -16,6 +16,8 @@ use jouleon_core::topology::{
 use serde_json::{json, Value};
 
 mod circuit;
+mod field2d;
+mod magnetics;
 
 /// Description of a tool with a JSON schema for its input.
 #[derive(Debug, Clone, PartialEq)]
@@ -409,7 +411,10 @@ pub fn specs() -> Vec<ToolSpec> {
                           on top; geometry height, width; materials.iron = ideal; L is the \
                           internal inductance), two_wire (two parallel wires +I and -I in open \
                           space; geometry radius, distance centre to centre; loop R and L of \
-                          both wires). Axisymmetric (formulation = axisymmetric, r-z plane, \
+                          both wires), foil_winding (m foils in an ideal core window, Dowell's 1D \
+                          arrangement; geometry layers, thickness, gap, width), busbar \
+                          (rectangular bar, coaxial return; geometry width, thickness, \
+                          r_return). Axisymmetric (formulation = axisymmetric, r-z plane, \
                           f = 0 only): template coaxial_coils (air coils on one axis in open \
                           space; coils list of r_min, r_max, z_min, z_max, turns, stranded \
                           windings with uniform current density; no geometry object; result \
@@ -418,7 +423,7 @@ pub fn specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "coaxial_coils"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric)" },
+                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "coaxial_coils"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric)" },
                     "formulation": { "type": "string", "enum": ["planar", "axisymmetric"], "description": "planar: cross-section, per unit length (all templates except coaxial_coils); axisymmetric: r-z half plane of a body of revolution (coaxial_coils)", "default": "planar" },
                     "coils": {
                         "type": "array",
@@ -445,11 +450,14 @@ pub fn specs() -> Vec<ToolSpec> {
                             "r_outer_inner": { "type": "number", "description": "coax: inner radius of the return conductor in m" },
                             "r_outer_outer": { "type": "number", "description": "coax: outer radius of the return conductor in m" },
                             "r_outer": { "type": "number", "description": "tube: outer radius of the tube in m" },
-                            "r_return": { "type": "number", "description": "round_wire, tube: radius of the coaxial thin return conductor (A = 0) in m" },
+                            "r_return": { "type": "number", "description": "round_wire, tube, busbar: radius of the coaxial thin return conductor (A = 0) in m" },
                             "radius": { "type": "number", "description": "round_wire, two_wire: wire radius in m" },
                             "distance": { "type": "number", "description": "two_wire: centre-to-centre distance in m (> 2·radius)" },
                             "height": { "type": "number", "description": "toroid_top_view: core height (model depth) in m; slot_conductor: conductor height (slot bottom to opening) in m" },
-                            "width": { "type": "number", "description": "slot_conductor: conductor (= slot) width in m" },
+                            "width": { "type": "number", "description": "slot_conductor: conductor (= slot) width in m; foil_winding: foil width = window height in m; busbar: bar width in m" },
+                            "layers": { "type": "integer", "description": "foil_winding: number of foil layers (count), 1 to 32", "minimum": 1, "maximum": 32 },
+                            "thickness": { "type": "number", "description": "foil_winding: foil thickness in m; busbar: bar thickness in m" },
+                            "gap": { "type": "number", "description": "foil_winding: insulation gap between foils in m, >= 0", "default": 0.0 },
                             "r_core_inner": { "type": "number", "description": "toroid_top_view: inner core radius in m" },
                             "r_core_outer": { "type": "number", "description": "toroid_top_view: outer core radius in m" },
                             "winding_thickness": { "type": "number", "description": "toroid_top_view: thickness of each winding layer in m" },
@@ -468,7 +476,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     },
                     "frequencies": {
                         "type": "array",
-                        "description": "Frequencies in Hz, >= 0; 0 = static solution; f > 0 for round_wire, tube, slot_conductor, two_wire. One result per entry",
+                        "description": "Frequencies in Hz, >= 0; 0 = static solution; f > 0 for round_wire, tube, slot_conductor, two_wire, foil_winding, busbar. One result per entry",
                         "minItems": 1,
                         "maxItems": 64,
                         "items": { "type": "number", "description": "Frequency in Hz" },
@@ -535,7 +543,8 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "transient_simulate",
             description: "Time-domain simulation (mode 2/3) of a netlist from the element initial \
-                          conditions (v0, i0; no DC operating point, SPICE UIC): adaptive \
+                          conditions (v0, i0, SPICE UIC) or from the DC operating point \
+                          (initial_state dc_operating_point): adaptive \
                           trapezoidal steps up to dt_max with exact switching events of switches, \
                           IGBTs and diodes (piecewise linear). Node \"0\" is ground. Returns the \
                           probes at sample_times (samples.<probe>[k], linear between steps), \
@@ -615,7 +624,7 @@ pub fn specs() -> Vec<ToolSpec> {
                         },
                         "required": ["elements"]
                     },
-                    "initial_state": { "type": "string", "enum": ["element_ic"], "description": "element_ic: start from the elements' v0 / i0 (SPICE UIC)", "default": "element_ic" },
+                    "initial_state": { "type": "string", "enum": ["element_ic", "dc_operating_point"], "description": "element_ic: start from the elements' v0 / i0 (SPICE UIC); dc_operating_point: start from the DC operating point at t = 0 (capacitors open, inductors shorted, sources, gates and diodes at t = 0; v0 / i0 ignored), no start transient with constant sources", "default": "element_ic" },
                     "t_stop": { "type": "number", "description": "End time in s, > 0 (start at 0 s)" },
                     "dt_max": { "type": "number", "description": "Largest time step in s, > 0" },
                     "rel_tol": { "type": "number", "description": "Relative local truncation error tolerance in 1, > 0", "default": 1e-4 },
@@ -672,7 +681,8 @@ pub fn specs() -> Vec<ToolSpec> {
                           p_out_w, energy_residual_w = p_in_w - p_out_w - losses.total_w}, \
                           losses (high_side / low_side {conduction_w, switching_w, t_j_c}, \
                           inductor_w, esr_w, total_w; b6: devices[] with reverse_recovery_w), \
-                          circuit_balance (sources, dissipation, stored energy change in W), \
+                          element_losses[] (per switch / diode element: element, device, \
+                          conduction_w, switching_w, reverse_recovery_w), circuit_balance (sources, dissipation, stored energy change in W), \
                           iterations and warnings. Switching energies are evaluated on the \
                           waveforms and not drawn from the circuit, so with library parts \
                           energy_residual_w is minus their switching loss. Units: V, A, Ω, H, \
@@ -722,6 +732,21 @@ pub fn specs() -> Vec<ToolSpec> {
                 },
                 "required": ["template", "f_sw", "load", "dt_max"]
             }),
+        },
+        ToolSpec {
+            name: "magnetics_losses",
+            description: magnetics::DESCRIPTION,
+            input_schema: magnetics::input_schema(),
+        },
+        ToolSpec {
+            name: "field2d_rac_sweep",
+            description: field2d::RAC_SWEEP_DESCRIPTION,
+            input_schema: field2d::rac_sweep_schema(),
+        },
+        ToolSpec {
+            name: "field2d_field_map",
+            description: field2d::FIELD_MAP_DESCRIPTION,
+            input_schema: field2d::field_map_schema(),
         },
     ]
 }
@@ -878,6 +903,9 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "evaluate_project" => evaluate_project(args),
         "transient_simulate" => circuit::transient_simulate(args),
         "periodic_steady_state" => circuit::periodic_steady_state(args),
+        "magnetics_losses" => magnetics::magnetics_losses(args),
+        "field2d_rac_sweep" => field2d::field2d_rac_sweep(args),
+        "field2d_field_map" => field2d::field2d_field_map(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -1753,56 +1781,7 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
     let fineness = num(args, "fineness", Some(1.0))?;
     let refinement = refinement(args)?;
     let fem = |e: jouleon_core::Error| e.to_string();
-    let eddy = match template {
-        "round_wire" => Some(
-            templates::round_wire(
-                gnum("radius")?,
-                gnum("r_return")?,
-                mnum("sigma", None)?,
-                mnum("mu_r", Some(1.0))?,
-                fineness,
-            )
-            .map_err(fem)?,
-        ),
-        "tube" => Some(
-            templates::tube(
-                gnum("r_inner")?,
-                gnum("r_outer")?,
-                gnum("r_return")?,
-                mnum("sigma", None)?,
-                mnum("mu_r", Some(1.0))?,
-                fineness,
-            )
-            .map_err(fem)?,
-        ),
-        "slot_conductor" => {
-            match m.get("iron").map_or(Some("ideal"), Value::as_str) {
-                Some("ideal") => {}
-                _ => return Err("materials.iron must be \"ideal\" (mu -> infinity)".into()),
-            }
-            Some(
-                templates::slot_conductor(
-                    gnum("height")?,
-                    gnum("width")?,
-                    mnum("sigma", None)?,
-                    mnum("mu_r", Some(1.0))?,
-                    fineness,
-                )
-                .map_err(fem)?,
-            )
-        }
-        "two_wire" => Some(
-            templates::two_wire(
-                gnum("radius")?,
-                gnum("distance")?,
-                mnum("sigma", None)?,
-                mnum("mu_r", Some(1.0))?,
-                fineness,
-            )
-            .map_err(fem)?,
-        ),
-        _ => None,
-    };
+    let eddy = field2d::eddy_model(template, args)?;
     if let Some(model) = eddy {
         let results = frequencies
             .iter()
@@ -1831,7 +1810,7 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
     if let Some(f) = frequencies.iter().find(|&&f| f != 0.0) {
         return Err(format!(
             "frequency {f} Hz: template {template} supports only f = 0 (static); use \
-             round_wire, tube, slot_conductor or two_wire for f > 0"
+             round_wire, tube, slot_conductor, two_wire, foil_winding or busbar for f > 0"
         ));
     }
     let model = match template {
@@ -1857,7 +1836,7 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
         other => {
             return Err(format!(
                 "unknown template: {other} (supported: coax, toroid_top_view, round_wire, \
-                 tube, slot_conductor, two_wire)"
+                 tube, slot_conductor, two_wire, foil_winding, busbar)"
             ))
         }
     };
@@ -3020,7 +2999,8 @@ mod tests {
         a["frequencies"] = json!([]);
         assert!(call("field2d_extract_rl", &a).is_err());
         let mut a = ok.clone();
-        a["template"] = json!("busbar");
+        // busbar became a template in P5-AI-06; any other name stays unknown.
+        a["template"] = json!("planar_transformer");
         assert!(call("field2d_extract_rl", &a)
             .unwrap_err()
             .contains("unknown template"));
