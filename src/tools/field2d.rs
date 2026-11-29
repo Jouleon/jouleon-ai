@@ -173,8 +173,9 @@ pub(super) const RAC_SWEEP_DESCRIPTION: &str = concat!(
          l_h_per_m, f_r, delta_skin_m}] and f_r_table {kind: table, f, factor}, the shape \
          magnetics_losses takes as winding.f_r. With length and current also the harmonic \
          copper loss through it (winding block as magnetics_losses: p_dc_w, p_ac_w, \
-         p_winding_w, harmonics; R_dc = R'_dc·length, F_R from the table, 20 °C, i.e. at the \
-         sigma given). ",
+         p_winding_w, harmonics; R_dc = R'_dc·length, F_R from the table, t_winding_c = 20 is a \
+         label only: the FEM uses the fixed sigma given and alpha_T = 0, so no temperature is \
+         implied). ",
     templates_text!(),
     " Units: m, S/m, Hz, Ω/m, H/m, Ω, A, W."
 );
