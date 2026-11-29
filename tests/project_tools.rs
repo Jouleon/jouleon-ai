@@ -104,6 +104,46 @@ fn evaluate_project_covers_buck_half_bridge_and_b6() {
     assert!(buck["t_sink_c"].is_null());
 }
 
+/// The inductor block of a version-5 buck is the `ProjectResult::inductor` of
+/// `jouleon_io::evaluate` key by key; projects without an inductor give `null`.
+#[test]
+fn evaluate_project_passes_the_inductor_result_through() {
+    for text in [
+        include_str!("../../jouleon-io/tests/data/v5_buck_inductor_heatsink.jouleon"),
+        include_str!("../../jouleon-io/tests/data/v5_buck_inductor_table.jouleon"),
+    ] {
+        let out = tools::call(
+            "evaluate_project",
+            &json!({ "project": project_json(text) }),
+        )
+        .unwrap();
+        let want = evaluate(&Project::from_json(text).unwrap())
+            .unwrap()
+            .inductor
+            .unwrap();
+        let l = &out["inductor"];
+        assert_eq!(l["p_core_w"].as_f64(), Some(want.p_core));
+        assert_eq!(l["p_winding_w"].as_f64(), Some(want.p_winding));
+        assert_eq!(
+            l["p_winding_extrapolated_w"].as_f64(),
+            Some(want.p_winding_extrapolated)
+        );
+        assert_eq!(
+            l["winding_extrapolated"].as_bool(),
+            Some(want.winding_extrapolated)
+        );
+        assert_eq!(l["t_winding_c"].as_f64(), Some(want.t_winding));
+        assert_eq!(l["t_ref_c"].as_f64(), Some(want.t_ref));
+        assert_eq!(l["iterations"].as_u64(), Some(want.iterations as u64));
+    }
+    let buck = tools::call(
+        "evaluate_project",
+        &json!({ "project": project_json(V3_BUCK) }),
+    )
+    .unwrap();
+    assert!(buck["inductor"].is_null());
+}
+
 #[test]
 fn validate_project_accepts_fixtures() {
     for (name, text) in FIXTURES {

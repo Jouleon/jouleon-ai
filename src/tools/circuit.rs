@@ -345,14 +345,16 @@ fn sample_times(args: &Value, t_stop: f64) -> Result<Vec<f64>, String> {
 /// conditions, probes sampled with [`SwitchingResult::value_at`].
 pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
     let net = netlist(args)?;
-    match args.get("initial_state").map(|v| v.as_str()) {
-        None | Some(Some("element_ic")) => {}
+    let dc_start = match args.get("initial_state").map(|v| v.as_str()) {
+        None | Some(Some("element_ic")) => false,
+        Some(Some("dc_operating_point")) => true,
         Some(other) => {
             return Err(format!(
-                "initial_state must be \"element_ic\" (start from v0 / i0), got {other:?}"
+                "initial_state must be \"element_ic\" (start from v0 / i0) or \
+                 \"dc_operating_point\", got {other:?}"
             ))
         }
-    }
+    };
     let t_stop = num(args, "t_stop", None)?;
     let dt_max = num(args, "dt_max", None)?;
     let mut opts = SwitchingOptions::new(t_stop, dt_max);
@@ -393,9 +395,20 @@ pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
             .collect::<Result<_, String>>()?,
     };
 
+    // DC start: the core's operating point at t_start (capacitors open, inductors shorted,
+    // gates and diodes settled), so constant sources and gates start in equilibrium.
+    let x0 = if dc_start {
+        Some(
+            net.circuit
+                .switching_dc_state(opts.t_start, opts.abs_tol)
+                .map_err(|e| format!("initial_state dc_operating_point: {}", core_error(e, &[])))?,
+        )
+    } else {
+        None
+    };
     let res = net
         .circuit
-        .switching_transient(&opts, None)
+        .switching_transient(&opts, x0.as_deref())
         .map_err(|e| core_error(e, &[]))?;
 
     let values: Vec<Vec<f64>> = probes
@@ -744,7 +757,21 @@ fn common(r: &PeriodicResult) -> Value {
             r.solution.waveforms.late_events
         ));
     }
+    let element_losses: Vec<Value> = r
+        .element_losses
+        .iter()
+        .map(|e| {
+            json!({
+                "element": e.element,
+                "device": e.device,
+                "conduction_w": e.conduction,
+                "switching_w": e.switching,
+                "reverse_recovery_w": e.reverse_recovery,
+            })
+        })
+        .collect();
     json!({
+        "element_losses": element_losses,
         "period_s": r.solution.period,
         "ss_residual": r.solution.residual,
         "circuit_balance": {
@@ -908,6 +935,38 @@ mod tests {
         assert_eq!(r["points"], json!(res.times.len()));
         assert!(r.get("waveforms").is_none());
         assert_eq!(r["warnings"], json!([]));
+    }
+
+    #[test]
+    fn transient_simulate_dc_operating_point_starts_from_the_core_dc_state() {
+        let mut a = rc_args();
+        a["initial_state"] = json!("dc_operating_point");
+        let r = call("transient_simulate", &a).unwrap();
+        let mut c = Circuit::new();
+        let (n_in, out) = (c.add_node("in"), c.add_node("out"));
+        c.voltage_source("V1", n_in, NodeId::GROUND, Waveform::Dc { value: 10.0 });
+        c.resistor("R1", n_in, out, 1000.0);
+        c.capacitor("C1", out, NodeId::GROUND, 1e-6, 0.0);
+        let opts = SwitchingOptions::new(2e-3, 2e-5);
+        let x0 = c.switching_dc_state(0.0, opts.abs_tol).unwrap();
+        let res = c.switching_transient(&opts, Some(&x0)).unwrap();
+        let v = res.voltage(out);
+        for (k, t) in [0.0, 3.3e-4, 1e-3, 2e-3].into_iter().enumerate() {
+            assert_eq!(r["samples"]["v_c"][k], json!(res.value_at(&v, t)));
+        }
+        // Started in equilibrium: the capacitor sits at the source voltage, no RC charge.
+        assert_eq!(r["final_state"]["C1"], json!(res.final_state[0]));
+        assert!((r["samples"]["v_c"][0].as_f64().unwrap() - 10.0).abs() < 1e-9);
+        // A node reached only through capacitors has no DC operating point: core error.
+        let a = json!({
+            "circuit": { "elements": [
+                { "kind": "current_source", "name": "I1", "nodes": ["0", "a"], "i": 1.0 },
+                { "kind": "capacitor", "name": "C1", "nodes": ["a", "0"], "c": 1e-6 }
+            ]},
+            "t_stop": 1e-3, "dt_max": 1e-5, "initial_state": "dc_operating_point"
+        });
+        let e = call("transient_simulate", &a).unwrap_err();
+        assert!(e.contains("dc_operating_point"), "{e}");
     }
 
     /// Open-loop buck with an ideal switch and diode: events, decimated waveforms, truncation.
@@ -1088,6 +1147,16 @@ mod tests {
             json!(c.losses.power.residual)
         );
         assert!(r["power"]["energy_residual_w"].as_f64().unwrap().abs() < 1e-3);
+        // Per-element loss split of the core (P4-CORE-05), unchanged.
+        let el = r["element_losses"].as_array().unwrap();
+        assert_eq!(el.len(), c.element_losses.len());
+        for (j, e) in el.iter().zip(&c.element_losses) {
+            assert_eq!(j["element"], json!(e.element));
+            assert_eq!(j["device"], json!(e.device));
+            assert_eq!(j["conduction_w"], json!(e.conduction));
+            assert_eq!(j["switching_w"], json!(e.switching));
+            assert_eq!(j["reverse_recovery_w"], json!(e.reverse_recovery));
+        }
     }
 
     #[test]
