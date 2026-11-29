@@ -227,6 +227,11 @@ fn collect_into(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// thermal runaway: the tool must not return a number). Its `expected` list may be empty; any
 /// entries there are format-checked but not compared, since an error has no result.
 ///
+/// `"expect_warnings": ["fit range", …]` (strings) requires every listed substring to occur in
+/// some entry of the result's `/warnings` (an array of strings); `[]` requires `/warnings` to
+/// be absent or empty. Without the key the warnings are not checked
+/// (`tests/reference/README.md`).
+///
 /// Runs the case even if it is slow ([`RunOptions::ALL`]); see [`check_case_with`].
 pub fn check_case(case: &Value) -> Outcome {
     check_case_with(case, &RunOptions::ALL)
@@ -265,6 +270,18 @@ pub fn check_case_with(case: &Value, opts: &RunOptions) -> Outcome {
             false
         }
     };
+    let expect_warnings: Option<Vec<&str>> = match case.get("expect_warnings") {
+        None => None,
+        Some(Value::Array(a)) if a.iter().all(Value::is_string) => {
+            Some(a.iter().filter_map(Value::as_str).collect())
+        }
+        Some(other) => {
+            fail.push(format!(
+                "`expect_warnings` must be an array of strings, got {other}"
+            ));
+            None
+        }
+    };
     let slow = match case.get("slow") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -300,6 +317,26 @@ pub fn check_case_with(case: &Value, opts: &RunOptions) -> Outcome {
             )]);
         }
     };
+    if let Some(want) = &expect_warnings {
+        let got: Vec<&str> = match result.get("warnings") {
+            None => Vec::new(),
+            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+            Some(other) => {
+                fail.push(format!(
+                    "/warnings must be an array of strings, got {other}"
+                ));
+                Vec::new()
+            }
+        };
+        if want.is_empty() && !got.is_empty() {
+            fail.push(format!("expected no warnings, got {got:?}"));
+        }
+        for w in want {
+            if !got.iter().any(|g| g.contains(w)) {
+                fail.push(format!("expected a warning containing {w:?}, got {got:?}"));
+            }
+        }
+    }
     for e in expected {
         let (Some(pointer), Some(want)) = (e["path"].as_str(), e["value"].as_f64()) else {
             continue; // unreachable: checked above
@@ -450,6 +487,24 @@ mod tests {
 
     /// Thermal runaway of the low side (topology/buck-runaway): loop gain
     /// R_th·P_c0·alpha = 1.1928 ≥ 1 (closed form in that case's README), so the tool must fail.
+    #[test]
+    fn expect_warnings_checks_substrings_and_emptiness() {
+        // buck_losses warns beyond the CCM boundary (ΔI/2 = 25 A > I_out = 20 A).
+        let mut c = buck_case(0.25, "active");
+        c["input"]["i_ripple"] = json!(50);
+        c["expect_warnings"] = json!(["CCM"]);
+        assert_eq!(check_case(&c), Outcome::Passed);
+        c["expect_warnings"] = json!(["fit range"]);
+        assert!(matches!(check_case(&c), Outcome::Failed(_)));
+        c["expect_warnings"] = json!([]);
+        assert!(matches!(check_case(&c), Outcome::Failed(_)));
+        let mut ok = buck_case(0.25, "active");
+        ok["expect_warnings"] = json!([]);
+        assert_eq!(check_case(&ok), Outcome::Passed);
+        ok["expect_warnings"] = json!("CCM");
+        assert!(matches!(check_case(&ok), Outcome::Failed(_)));
+    }
+
     fn runaway_case(status: &str) -> Value {
         let mut c = buck_case(0.25, status);
         c["expect_error"] = json!(true);
