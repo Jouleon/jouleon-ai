@@ -36,7 +36,10 @@ pub fn specs() -> Vec<ToolSpec> {
                           MOSFET-like switches first (kind mosfet: v_ds_max in V, r_ds_on_25 in Ω, \
                           r_th_jc in K/W), then IGBT switch positions with antiparallel diode \
                           (kind igbt: v_ces_max in V, i_c_nom in A, r_th_jc of the IGBT and \
-                          r_th_jc_diode in K/W). Full records: get_component.",
+                          r_th_jc_diode in K/W). Every entry has source: {kind: example} for \
+                          generic example parts or {kind: datasheet, title, manufacturer, \
+                          document_number, revision, page, url} to cite a real part. Full \
+                          records: get_component.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolSpec {
@@ -940,6 +943,7 @@ fn list_components() -> Value {
             "v_ds_max": s.v_ds_max,
             "r_ds_on_25": s.electrical.r_ds_on_25,
             "r_th_jc": s.z_th_jc.r_th(),
+            "source": component_source(&s.source),
         })
     });
     let igbts = jouleon_library::builtin_igbts().into_iter().map(|r| {
@@ -952,9 +956,27 @@ fn list_components() -> Value {
             "i_c_nom": r.i_c_nom,
             "r_th_jc": r.igbt.z_th_jc.r_th(),
             "r_th_jc_diode": r.diode.z_th_jc.r_th(),
+            "source": component_source(&r.source),
         })
     });
     Value::Array(mosfets.chain(igbts).collect())
+}
+
+/// Provenance of a library record for citing it: `{kind: "example"}` or `{kind: "datasheet",
+/// title, manufacturer, document_number, revision, page, url}` (#100).
+fn component_source(s: &jouleon_library::Source) -> Value {
+    match s.datasheet() {
+        None => json!({ "kind": "example" }),
+        Some(d) => json!({
+            "kind": "datasheet",
+            "title": d.title,
+            "manufacturer": d.manufacturer,
+            "document_number": d.document_number,
+            "revision": d.revision,
+            "page": d.page,
+            "url": d.url,
+        }),
+    }
 }
 
 /// SI unit of every numeric key that occurs in a serialised library record
@@ -2218,6 +2240,23 @@ mod tests {
                 call(s.name, &json!({})),
                 Err(format!("unknown tool: {}", s.name))
             );
+        }
+    }
+
+    #[test]
+    fn list_components_carry_the_source() {
+        let v = call("list_components", &json!({})).unwrap();
+        for (c, s) in v.as_array().unwrap().iter().zip(jouleon_library::builtin()) {
+            let kind = if s.source.is_example() {
+                "example"
+            } else {
+                "datasheet"
+            };
+            assert_eq!(c["source"]["kind"], json!(kind), "{c}");
+            if let Some(d) = s.source.datasheet() {
+                assert_eq!(c["source"]["revision"], json!(d.revision));
+                assert_eq!(c["source"]["page"], json!(d.page));
+            }
         }
     }
 
