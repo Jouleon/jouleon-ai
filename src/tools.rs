@@ -518,7 +518,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "validate_project",
             description: "Check a Jouleon project (the JSON object of a .jouleon file, current \
-                          format version 3; versions 1 and 2 are migrated) without evaluating it. \
+                          format version 6; versions 1 to 5 are migrated) without evaluating it. \
                           Structural checks only: schema, part ids unique and resolved, every \
                           number finite. Library ids and the thermal setup are checked by \
                           evaluate_project. Returns {ok: true, format_version, name} or a tool \
@@ -534,7 +534,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "evaluate_project",
             description: "Evaluate the study of a Jouleon project (the JSON object of a .jouleon \
-                          file, format version 3; versions 1 and 2 are migrated) at its \
+                          file, format version 6; versions 1 to 5 are migrated) at its \
                           electro-thermal steady state, exactly as the app does: parts from the \
                           built-in library, buck / half bridge / B6 with per-device or shared \
                           heat-sink thermal setup. Returns per device (study order) conduction_w, \
