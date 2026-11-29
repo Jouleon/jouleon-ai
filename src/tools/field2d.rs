@@ -11,7 +11,7 @@
 
 use jouleon_core::losses::{AcFactorTable, AcResistanceFactor, WindingResistance};
 use jouleon_fem2d::templates::{self, EddyCurrentModel};
-use jouleon_fem2d::FieldQuantity;
+use jouleon_fem2d::{Control, FieldMaps, FieldQuantity};
 use serde_json::{json, Value};
 
 use super::{array, core_error, magnetics, num, refinement};
@@ -292,71 +292,79 @@ pub(super) fn field2d_rac_sweep(args: &Value) -> Result<Value, String> {
 
 /// Description of `field2d_field_map`.
 pub(super) const FIELD_MAP_DESCRIPTION: &str = concat!(
-    "2D eddy-current FEM field map of a conductor template at one frequency for display: \
-         one value per triangle (|J| peak current density in A/m² or time-averaged loss \
-         density ½|J|²/sigma in W/m³) for the loop current current_peak (peak phasor). The \
-         solve runs on the requested mesh; the map is decimated onto coarser refinement levels \
-         until it has at most max_triangles triangles (area-weighted means, merge-free; for \
-         display, not for loss extraction). Returns quantity, unit, min, max, nodes [[x, y] in \
-         m], triangles [[i, j, k] node indices], values, regions (region id per triangle), \
-         refinement_levels, triangles_solved. ",
+    "2D FEM field map of a template for display. physics eddy_current (default): conductor \
+         template at one frequency, one value per triangle (|J| peak current density in A/m² \
+         or time-averaged loss density ½|J|²/sigma in W/m³) for the loop current current_peak \
+         (peak phasor); nodal potential Re(A_z) in Wb/m at ωt = 0 (contours = flux lines). \
+         physics electrostatic: template microstrip (geometry width, height, strip_thickness = \
+         0 in m; materials eps_r) with the strip at voltage (V) against the ground plane, \
+         half model x >= 0 (symmetric about x = 0), |E| in V/m (electric_field) or φ in V \
+         (potential, triangle mean); nodal potential φ in V (contours = equipotentials). The \
+         solve runs on the requested mesh; jouleon-fem2d decimates the map onto coarser \
+         refinement levels until it has at most max_triangles triangles (area-weighted means, \
+         merge-free; for display, not for loss extraction). Returns quantity, unit, min, max, \
+         nodes [[x, y] in m], triangles [[i, j, k] node indices], values, regions (region id \
+         per triangle), refinement_levels, triangles_solved; with contours = n also n contour \
+         lines of the nodal potential at evenly spaced levels {level, segments [[x0, y0, x1, \
+         y1] in m]} and nodal {quantity, unit, min, max, values per node} on the same nodes. ",
     templates_text!(),
-    " Units: m, S/m, Hz, A, A/m², W/m³."
+    " Units: m, S/m, Hz, A, V, A/m², W/m³, V/m, Wb/m."
 );
 
 /// Input schema of `field2d_field_map`.
 pub(super) fn field_map_schema() -> Value {
     let mut p = template_properties();
     p.insert(
+        "template".into(),
+        json!({ "type": "string", "enum": EDDY_TEMPLATES.iter().copied().chain(["microstrip"]).collect::<Vec<_>>(), "description": "Geometry template (see the tool description); microstrip needs physics electrostatic" }),
+    );
+    p.insert(
         "physics".into(),
-        json!({ "type": "string", "enum": ["eddy_current"], "description": "Field problem (eddy_current: time-harmonic A-formulation of the templates)", "default": "eddy_current" }),
+        json!({ "type": "string", "enum": ["eddy_current", "electrostatic"], "description": "Field problem: eddy_current (time-harmonic A-formulation of the conductor templates) or electrostatic (microstrip)", "default": "eddy_current" }),
     );
     p.insert(
         "frequency".into(),
-        json!({ "type": "number", "description": "Frequency in Hz, >= 0 (0 = DC current distribution)" }),
+        json!({ "type": "number", "description": "eddy_current: frequency in Hz, >= 0 (0 = DC current distribution)" }),
     );
     p.insert(
         "quantity".into(),
-        json!({ "type": "string", "enum": ["current_density", "loss_density"], "description": "current_density: |J| in A/m² (peak); loss_density: ½|J|²/sigma in W/m³ (time average)", "default": "current_density" }),
+        json!({ "type": "string", "enum": ["current_density", "loss_density", "electric_field", "potential"], "description": "eddy_current: current_density |J| in A/m² (peak, default) or loss_density ½|J|²/sigma in W/m³ (time average); electrostatic: electric_field |E| in V/m (default) or potential φ in V" }),
     );
     p.insert(
         "current_peak".into(),
-        json!({ "type": "number", "description": "Peak amplitude of the loop current in A, finite", "default": 1.0 }),
+        json!({ "type": "number", "description": "eddy_current: peak amplitude of the loop current in A, finite", "default": 1.0 }),
+    );
+    p.insert(
+        "voltage".into(),
+        json!({ "type": "number", "description": "electrostatic: strip potential against the ground plane in V, finite", "default": 1.0 }),
     );
     p.insert(
         "max_triangles".into(),
-        json!({ "type": "integer", "description": "Largest number of returned triangles (count); the map is decimated onto coarser refinement levels; error if even the base mesh is larger (lower fineness)", "default": DEFAULT_MAX_TRIANGLES, "minimum": 1, "maximum": MAX_TRIANGLES }),
+        json!({ "type": "integer", "description": "Largest number of returned triangles (count); the map is decimated onto coarser refinement levels (always within the cap; a cap below 64 is an error)", "default": DEFAULT_MAX_TRIANGLES, "minimum": 1, "maximum": MAX_TRIANGLES }),
     );
-    json!({ "type": "object", "properties": p, "required": ["template", "geometry", "materials", "frequency"] })
+    p.insert(
+        "contours".into(),
+        json!({ "type": "integer", "description": "Number of contour lines of the nodal potential (flux lines / equipotentials) at evenly spaced levels inside [min, max] (count); 0 = none and no nodal block", "default": 0, "minimum": 0, "maximum": MAX_CONTOURS }),
+    );
+    json!({ "type": "object", "properties": p, "required": ["template", "geometry", "materials"] })
 }
+
+/// Largest `contours` of `field2d_field_map` (count).
+const MAX_CONTOURS: u64 = 100;
 
 /// `field2d_field_map`.
 pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
-    match args
+    let physics = match args
         .get("physics")
         .map_or(Some("eddy_current"), Value::as_str)
     {
-        Some("eddy_current") => {}
-        other => return Err(format!("physics must be \"eddy_current\", got {other:?}")),
-    }
-    let template = template_arg(args)?;
-    let f = num(args, "frequency", None)?;
-    if !(f >= 0.0 && f.is_finite()) {
-        return Err(format!("frequency {f} Hz: must be finite and >= 0"));
-    }
-    let quantity = match args
-        .get("quantity")
-        .map_or(Some("current_density"), Value::as_str)
-    {
-        Some("current_density") => FieldQuantity::CurrentDensity,
-        Some("loss_density") => FieldQuantity::LossDensity,
+        Some(p @ ("eddy_current" | "electrostatic")) => p,
         other => {
             return Err(format!(
-                "quantity must be current_density or loss_density, got {other:?}"
+                "physics must be \"eddy_current\" or \"electrostatic\", got {other:?}"
             ))
         }
     };
-    let current = num(args, "current_peak", Some(1.0))?;
     let max_triangles = match args.get("max_triangles") {
         None => DEFAULT_MAX_TRIANGLES,
         Some(v) => v
@@ -366,37 +374,122 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
                 format!("max_triangles must be an integer 1 to {MAX_TRIANGLES} (count), got {v}")
             })? as usize,
     };
+    let contours = match args.get("contours") {
+        None => 0,
+        Some(v) => v.as_u64().filter(|&n| n <= MAX_CONTOURS).ok_or_else(|| {
+            format!("contours must be an integer 0 to {MAX_CONTOURS} (count), got {v}")
+        })? as usize,
+    };
     let refinement = refinement(args)?;
-    let model = eddy_model(template, args)?.ok_or("internal: not an eddy template")?;
     let fem = |e: jouleon_core::Error| e.to_string();
-    let full = model
-        .field_map(f, refinement, quantity, current, None)
+    let quantity_arg = args.get("quantity").map(|q| q.as_str().ok_or(q));
+    let (maps, mut out) = if physics == "eddy_current" {
+        let template = template_arg(args)?;
+        let f = num(args, "frequency", None)?;
+        if !(f >= 0.0 && f.is_finite()) {
+            return Err(format!("frequency {f} Hz: must be finite and >= 0"));
+        }
+        let quantity = match quantity_arg {
+            None | Some(Ok("current_density")) => FieldQuantity::CurrentDensity,
+            Some(Ok("loss_density")) => FieldQuantity::LossDensity,
+            other => {
+                return Err(format!(
+                    "quantity must be current_density or loss_density for eddy_current, got \
+                     {other:?}"
+                ))
+            }
+        };
+        let current = num(args, "current_peak", Some(1.0))?;
+        let model = eddy_model(template, args)?.ok_or("internal: not an eddy template")?;
+        let maps = model
+            .field_map_observed(f, refinement, quantity, current, None, &mut |_| {
+                Control::Continue
+            })
+            .map_err(fem)?;
+        (
+            maps,
+            json!({ "template": template, "physics": physics, "frequency_hz": f }),
+        )
+    } else {
+        let template = args
+            .get("template")
+            .and_then(Value::as_str)
+            .ok_or("missing string: template")?;
+        if template != "microstrip" {
+            return Err(format!(
+                "unknown template for electrostatic: {template} (supported: microstrip)"
+            ));
+        }
+        let quantity = match quantity_arg {
+            None | Some(Ok("electric_field")) => FieldQuantity::ElectricField,
+            Some(Ok("potential")) => FieldQuantity::Potential,
+            other => {
+                return Err(format!(
+                    "quantity must be electric_field or potential for electrostatic, got \
+                     {other:?}"
+                ))
+            }
+        };
+        let empty = json!({});
+        let g = args.get("geometry").ok_or("missing object: geometry")?;
+        let m = args.get("materials").unwrap_or(&empty);
+        let gnum =
+            |key: &str| num(g, key, None).map_err(|_| format!("geometry: missing number: {key}"));
+        let voltage = num(args, "voltage", Some(1.0))?;
+        let model = templates::microstrip(
+            gnum("width")?,
+            gnum("height")?,
+            num(g, "strip_thickness", Some(0.0))?,
+            num(m, "eps_r", None).map_err(|_| "materials: missing number: eps_r")?,
+            num(args, "fineness", Some(1.0))?,
+        )
         .map_err(fem)?;
-    let solved = full.triangles.len();
-    let map = full.decimate(max_triangles).map_err(fem)?;
-    if map.triangles.len() > max_triangles {
-        return Err(format!(
-            "the base mesh has {} triangles, more than max_triangles = {max_triangles}; lower \
-             fineness or raise max_triangles",
-            map.triangles.len()
-        ));
+        let maps = model
+            .field_map_observed(refinement, voltage, quantity, None, &mut |_| {
+                Control::Continue
+            })
+            .map_err(fem)?;
+        (
+            maps,
+            json!({ "template": template, "physics": physics, "voltage_v": voltage, "half_model": true }),
+        )
+    };
+    let solved = maps.map.triangles.len();
+    let FieldMaps { map, nodal } = maps.decimated(Some(max_triangles)).map_err(fem)?;
+    out["quantity"] = json!(quantity_name(map.quantity));
+    out["symbol"] = json!(map.quantity.symbol());
+    out["unit"] = json!(map.unit);
+    out["min"] = json!(map.min);
+    out["max"] = json!(map.max);
+    out["nodes"] = json!(map.nodes.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>());
+    out["triangles"] = json!(map.triangles);
+    out["values"] = json!(map.values);
+    out["regions"] = json!(map
+        .region_of_triangle
+        .iter()
+        .map(|r| r.0)
+        .collect::<Vec<_>>());
+    out["refinement"] = json!(refinement);
+    out["refinement_levels"] = json!(map.refinement_levels);
+    out["triangles_solved"] = json!(solved);
+    if contours > 0 {
+        let lines = nodal.iso_lines(&nodal.iso_levels(contours)).map_err(fem)?;
+        out["contours"] = json!(lines
+            .iter()
+            .map(|l| json!({
+                "level": l.level,
+                "segments": l.segments.iter().map(|[a, b]| [a.x, a.y, b.x, b.y]).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>());
+        out["nodal"] = json!({
+            "quantity": quantity_name(nodal.quantity),
+            "unit": nodal.unit,
+            "min": nodal.min,
+            "max": nodal.max,
+            "values": nodal.values,
+        });
     }
-    Ok(json!({
-        "template": template,
-        "frequency_hz": f,
-        "quantity": quantity_name(quantity),
-        "symbol": quantity.symbol(),
-        "unit": map.unit,
-        "min": map.min,
-        "max": map.max,
-        "nodes": map.nodes.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
-        "triangles": map.triangles,
-        "values": map.values,
-        "regions": map.region_of_triangle.iter().map(|r| r.0).collect::<Vec<_>>(),
-        "refinement": refinement,
-        "refinement_levels": map.refinement_levels,
-        "triangles_solved": solved,
-    }))
+    Ok(out)
 }
 
 fn quantity_name(q: FieldQuantity) -> &'static str {
@@ -519,7 +612,7 @@ mod tests {
             (with("quantity", json!("flux_density")), "quantity"),
             (with("max_triangles", json!(0)), "max_triangles"),
             (with("max_triangles", json!(1_000_000)), "max_triangles"),
-            (with("physics", json!("electrostatic")), "physics"),
+            (with("physics", json!("magnetostatic")), "physics"),
             (with("template", json!("bar")), "unknown template"),
         ];
         for (a, msg) in cases {
@@ -549,5 +642,57 @@ mod tests {
                 "{t}"
             );
         }
+    }
+
+    #[test]
+    fn field_map_electrostatic_microstrip_and_contours_pass_fem2d_through() {
+        let a = json!({ "template": "microstrip", "physics": "electrostatic",
+            "geometry": { "width": 1.9e-3, "height": 1e-3 }, "materials": { "eps_r": 4.4 },
+            "voltage": 5.0, "quantity": "potential", "fineness": 0.5, "max_triangles": 500,
+            "contours": 3 });
+        let r = call("field2d_field_map", &a).unwrap();
+        let full = templates::microstrip(1.9e-3, 1e-3, 0.0, 4.4, 0.5)
+            .unwrap()
+            .field_map_observed(0, 5.0, FieldQuantity::Potential, None, &mut |_| {
+                Control::Continue
+            })
+            .unwrap();
+        let n = full.map.triangles.len();
+        let maps = full.decimated(Some(500)).unwrap();
+        assert_eq!(r["values"], json!(maps.map.values));
+        assert_eq!(r["triangles_solved"], json!(n));
+        assert!(r["triangles"].as_array().unwrap().len() <= 500);
+        assert_eq!(r["unit"], json!("V"));
+        let levels = maps.nodal.iso_levels(3);
+        let lines = maps.nodal.iso_lines(&levels).unwrap();
+        assert_eq!(r["contours"].as_array().unwrap().len(), 3);
+        assert_eq!(r["contours"][1]["level"], json!(levels[1]));
+        assert_eq!(
+            r["contours"][1]["segments"].as_array().unwrap().len(),
+            lines[1].segments.len()
+        );
+        assert_eq!(r["nodal"]["values"], json!(maps.nodal.values));
+        // Eddy-current contours are flux lines of A_z.
+        let mut w = wire();
+        w["frequency"] = json!(1e5);
+        w["contours"] = json!(2);
+        let r = call("field2d_field_map", &w).unwrap();
+        assert_eq!(r["nodal"]["quantity"], json!("vector_potential"));
+        // Bad combinations.
+        let mut e = a.clone();
+        e["quantity"] = json!("loss_density");
+        assert!(call("field2d_field_map", &e)
+            .unwrap_err()
+            .contains("quantity"));
+        e = a.clone();
+        e["template"] = json!("coax");
+        assert!(call("field2d_field_map", &e)
+            .unwrap_err()
+            .contains("microstrip"));
+        e = a.clone();
+        e["contours"] = json!(1000);
+        assert!(call("field2d_field_map", &e)
+            .unwrap_err()
+            .contains("contours"));
     }
 }
