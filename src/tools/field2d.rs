@@ -299,7 +299,9 @@ pub(super) const FIELD_MAP_DESCRIPTION: &str = concat!(
          physics electrostatic: template microstrip (geometry width, height, strip_thickness = \
          0 in m; materials eps_r) with the strip at voltage (V) against the ground plane, \
          half model x >= 0 (symmetric about x = 0), |E| in V/m (electric_field) or φ in V \
-         (potential, triangle mean); nodal potential φ in V (contours = equipotentials). The \
+         (potential, triangle mean); nodal potential φ in V (contours = equipotentials); \
+         gauss {charge_c_per_m: strip charge Q' = ∮D·n ds in C/m, c_f_per_m: C' of the same \
+         solve in F/m, mismatch: Q'/(C'·V) - 1} (Gauss's law check; null at voltage 0). The \
          solve runs on the requested mesh; jouleon-fem2d decimates the map onto coarser \
          refinement levels until it has at most max_triangles triangles (area-weighted means, \
          merge-free; for display, not for loss extraction). Returns quantity, unit, min, max, \
@@ -308,7 +310,7 @@ pub(super) const FIELD_MAP_DESCRIPTION: &str = concat!(
          lines of the nodal potential at evenly spaced levels {level, segments [[x0, y0, x1, \
          y1] in m]} and nodal {quantity, unit, min, max, values per node} on the same nodes. ",
     templates_text!(),
-    " Units: m, S/m, Hz, A, V, A/m², W/m³, V/m, Wb/m."
+    " Units: m, S/m, Hz, A, V, A/m², W/m³, V/m, Wb/m, C/m, F/m."
 );
 
 /// Input schema of `field2d_field_map`.
@@ -444,14 +446,26 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
             num(args, "fineness", Some(1.0))?,
         )
         .map_err(fem)?;
-        let maps = model
-            .field_map_observed(refinement, voltage, quantity, None, &mut |_| {
-                Control::Continue
-            })
-            .map_err(fem)?;
+        let mut observer = |_| Control::Continue;
+        // The Gauss's-law check of jouleon-fem2d needs V != 0 (its mismatch is relative).
+        let (maps, gauss) = if voltage == 0.0 {
+            let m = model.field_map_observed(refinement, voltage, quantity, None, &mut observer);
+            (m.map_err(fem)?, Value::Null)
+        } else {
+            let (m, g) = model
+                .field_map_gauss_observed(refinement, voltage, quantity, None, &mut observer)
+                .map_err(fem)?;
+            let g = json!({
+                "charge_c_per_m": g.charge_c_per_m,
+                "c_f_per_m": g.c_f_per_m,
+                "mismatch": g.mismatch,
+            });
+            (m, g)
+        };
         (
             maps,
-            json!({ "template": template, "physics": physics, "voltage_v": voltage, "half_model": true }),
+            json!({ "template": template, "physics": physics, "voltage_v": voltage,
+                "half_model": true, "gauss": gauss }),
         )
     };
     let solved = maps.map.triangles.len();
@@ -672,6 +686,13 @@ mod tests {
             lines[1].segments.len()
         );
         assert_eq!(r["nodal"]["values"], json!(maps.nodal.values));
+        let g = templates::microstrip(1.9e-3, 1e-3, 0.0, 4.4, 0.5)
+            .unwrap()
+            .gauss_law(0, 5.0)
+            .unwrap();
+        assert_eq!(r["gauss"]["charge_c_per_m"], json!(g.charge_c_per_m));
+        assert_eq!(r["gauss"]["c_f_per_m"], json!(g.c_f_per_m));
+        assert_eq!(r["gauss"]["mismatch"], json!(g.mismatch));
         // Eddy-current contours are flux lines of A_z.
         let mut w = wire();
         w["frequency"] = json!(1e5);
