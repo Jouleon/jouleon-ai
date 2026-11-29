@@ -731,7 +731,7 @@ pub fn specs() -> Vec<ToolSpec> {
 fn project_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Project file content as JSON object with integer format_version (1 to 3), \
+        "description": "Project file content as JSON object with integer format_version (1 to 4; format 4 may carry a `simulation` section with mode analytic | switching | shooting), \
                         name, units (si), parts, thermal and study; all numbers in SI units \
                         (V, A, Hz, °C, K/W, s)"
     })
@@ -996,14 +996,14 @@ fn get_component(args: &Value) -> Result<Value, String> {
     Ok(json!({ "kind": kind, "component": record, "units": units }))
 }
 
-/// Reads the `project` argument through `jouleon_io::Project::from_json` (schema, migration of
-/// older format versions and structural validation).
-fn project_arg(args: &Value) -> Result<jouleon_io::Project, String> {
+/// Reads the `project` argument through `jouleon_io::ProjectFile::from_json` (schema, migration
+/// of older format versions, structural validation and the v4 `simulation` section).
+fn project_arg(args: &Value) -> Result<jouleon_io::ProjectFile, String> {
     let project = args.get("project").ok_or("missing object: project")?;
     if !project.is_object() {
         return Err("project must be an object (the JSON content of a .jouleon file)".into());
     }
-    jouleon_io::Project::from_json(&project.to_string()).map_err(|e| e.to_string())
+    jouleon_io::ProjectFile::from_json(&project.to_string()).map_err(|e| e.to_string())
 }
 
 fn validate_project(args: &Value) -> Result<Value, String> {
@@ -1011,13 +1011,14 @@ fn validate_project(args: &Value) -> Result<Value, String> {
     Ok(json!({
         "ok": true,
         "format_version": jouleon_io::FORMAT_VERSION,
-        "name": p.name,
+        "name": p.project.name,
+        "mode": p.simulation.mode,
     }))
 }
 
 fn evaluate_project(args: &Value) -> Result<Value, String> {
     let p = project_arg(args)?;
-    let r = jouleon_io::evaluate(&p).map_err(|e| e.to_string())?;
+    let r = jouleon_io::evaluate_file(&p).map_err(|e| e.to_string())?;
     Ok(json!({
         "devices": r.devices.iter().map(|d| json!({
             "part": d.part,
@@ -1029,6 +1030,8 @@ fn evaluate_project(args: &Value) -> Result<Value, String> {
         "total_loss_w": r.total_loss,
         "efficiency": r.efficiency,
         "t_sink_c": r.t_sink,
+        "mode": r.mode,
+        "periodic": r.periodic,
     }))
 }
 
