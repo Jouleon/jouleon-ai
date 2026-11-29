@@ -99,7 +99,10 @@ pub(super) fn ringdown(t: &[f64], x: &[f64], final_value: f64) -> Result<Ringdow
         .fold((0.0, 0.0), |(a, b), &(te, de)| (a + te, b + de.abs().ln()));
     let (mt, my) = (st / n, sy / n);
     let (sxy, sxx) = extrema.iter().fold((0.0, 0.0), |(a, b), &(te, de)| {
-        (a + (te - mt) * (de.abs().ln() - my), b + (te - mt) * (te - mt))
+        (
+            a + (te - mt) * (de.abs().ln() - my),
+            b + (te - mt) * (te - mt),
+        )
     });
     Ok(Ringdown {
         omega_d: std::f64::consts::PI / spacing,
@@ -133,7 +136,7 @@ pub(super) fn decimate_min_max(t: &[f64], y: &[f64], max_points: usize) -> Vec<u
     };
     let mut keep = vec![0];
     let (mut col, mut lo, mut hi) = (usize::MAX, 0, 0);
-    let mut flush = |lo: usize, hi: usize, keep: &mut Vec<usize>| {
+    let flush = |lo: usize, hi: usize, keep: &mut Vec<usize>| {
         let (a, b) = if lo <= hi { (lo, hi) } else { (hi, lo) };
         for i in [a, b] {
             if keep.last() != Some(&i) {
@@ -169,7 +172,14 @@ mod tests {
     use super::*;
 
     /// Samples of e^(−αt)·cos(ω t + φ) + offset on a uniform grid.
-    fn damped(alpha: f64, omega: f64, phi: f64, offset: f64, h: f64, n: usize) -> (Vec<f64>, Vec<f64>) {
+    fn damped(
+        alpha: f64,
+        omega: f64,
+        phi: f64,
+        offset: f64,
+        h: f64,
+        n: usize,
+    ) -> (Vec<f64>, Vec<f64>) {
         let t: Vec<f64> = (0..n).map(|k| k as f64 * h).collect();
         let x = t
             .iter()

@@ -1,0 +1,860 @@
+//! `transient_simulate` and `periodic_steady_state`: JSON ↔ `jouleon_core::circuit`.
+//!
+//! Only mapping: netlists and templates are built from the arguments, the core simulates
+//! ([`Circuit::switching_transient`], [`simulate_periodic`]) and its waveforms, statistics,
+//! powers and losses are returned. The few sums and sign flips here are bookkeeping of core
+//! results (a total of reported losses, the current direction of the case convention).
+
+use std::collections::BTreeMap;
+
+use jouleon_core::circuit::templates::{
+    simulate_periodic, B6Template, BuckLoad, BuckTemplate, HalfBridgeTemplate, JunctionTemperature,
+    PeriodicResult, PeriodicTemplate, SignalStats, TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
+};
+use jouleon_core::circuit::{
+    Circuit, ElementKind, NodeId, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
+    SwitchingResult, Waveform,
+};
+use jouleon_core::coupling::FixedPointOptions;
+use serde_json::{json, Map, Value};
+
+use super::measure::{decimate_min_max, ringdown};
+use super::{b6_device, core_error, num, B6_DEVICE_NAMES, MAX_TIMES};
+
+/// Largest number of circuit elements of one `transient_simulate` call (count).
+pub(super) const MAX_ELEMENTS: usize = 10_000;
+/// Largest `max_points` per returned waveform (count).
+pub(super) const MAX_POINTS: usize = 100_000;
+/// Default and largest number of returned switching events (count).
+pub(super) const DEFAULT_MAX_EVENTS: usize = 1_000;
+pub(super) const MAX_EVENTS: usize = 100_000;
+
+fn opt_num(v: &Value, key: &str, default: f64) -> Result<f64, String> {
+    match v.get(key) {
+        None => Ok(default),
+        Some(x) => x
+            .as_f64()
+            .ok_or_else(|| format!("{key} must be a number, got {x}")),
+    }
+}
+
+fn opt_count(v: &Value, key: &str, default: usize, max: usize) -> Result<usize, String> {
+    match v.get(key) {
+        None => Ok(default),
+        Some(x) => x
+            .as_u64()
+            .filter(|&n| n as usize <= max)
+            .map(|n| n as usize)
+            .ok_or_else(|| format!("{key} must be an integer 0 to {max} (count), got {x}")),
+    }
+}
+
+fn string<'a>(v: &'a Value, key: &str, at: &str) -> Result<&'a str, String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{at}: missing string: {key}"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// transient_simulate
+// ---------------------------------------------------------------------------------------------
+
+/// A netlist with the name → node map of its JSON form (`"0"` is ground).
+struct Netlist {
+    circuit: Circuit,
+    nodes: BTreeMap<String, NodeId>,
+}
+
+impl Netlist {
+    fn node(&mut self, name: &str) -> NodeId {
+        if name == "0" {
+            return NodeId::GROUND;
+        }
+        if let Some(&n) = self.nodes.get(name) {
+            return n;
+        }
+        let n = self.circuit.add_node(name);
+        self.nodes.insert(name.to_string(), n);
+        n
+    }
+
+    fn find_node(&self, name: &str, at: &str) -> Result<NodeId, String> {
+        if name == "0" {
+            return Ok(NodeId::GROUND);
+        }
+        self.nodes
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("{at}: unknown node {name:?}"))
+    }
+
+    fn element(&self, name: &str, at: &str) -> Result<usize, String> {
+        self.circuit
+            .elements
+            .iter()
+            .position(|e| e.name == name)
+            .ok_or_else(|| format!("{at}: unknown element {name:?}"))
+    }
+}
+
+/// Source waveform from `v[value_key]` (DC) or `v.waveform` (object with `kind`).
+fn waveform(v: &Value, value_key: &str, at: &str) -> Result<Waveform, String> {
+    let w = match (v.get(value_key), v.get("waveform")) {
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "{at}: give either {value_key} or waveform, not both"
+            ))
+        }
+        (Some(x), None) => {
+            let value = x
+                .as_f64()
+                .ok_or_else(|| format!("{at}: {value_key} must be a number"))?;
+            return Ok(Waveform::Dc { value });
+        }
+        (None, Some(w)) if w.is_object() => w,
+        _ => {
+            return Err(format!(
+                "{at}: missing number {value_key} or object waveform"
+            ))
+        }
+    };
+    let at = format!("{at}.waveform");
+    let f = |k: &str| num(w, k, None).map_err(|e| format!("{at}: {e}"));
+    Ok(match string(w, "kind", &at)? {
+        "dc" => Waveform::Dc { value: f("value")? },
+        "step" => Waveform::Step {
+            v0: f("v0")?,
+            v1: f("v1")?,
+            t0: f("t0")?,
+        },
+        "pulse" => Waveform::Pulse {
+            v_low: f("v_low")?,
+            v_high: f("v_high")?,
+            delay: opt_num(w, "delay", 0.0).map_err(|e| format!("{at}: {e}"))?,
+            width: f("width")?,
+            period: f("period")?,
+        },
+        "pwl" => {
+            let pts = w
+                .get("points")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("{at}: missing array: points"))?;
+            let points = pts
+                .iter()
+                .enumerate()
+                .map(|(k, p)| match p.as_array().map(Vec::as_slice) {
+                    Some([t, y]) => match (t.as_f64(), y.as_f64()) {
+                        (Some(t), Some(y)) => Ok((t, y)),
+                        _ => Err(format!("{at}.points[{k}]: must be [t, value] numbers")),
+                    },
+                    _ => Err(format!("{at}.points[{k}]: must be [t, value]")),
+                })
+                .collect::<Result<_, _>>()?;
+            Waveform::Pwl { points }
+        }
+        "sine" => Waveform::Sine {
+            offset: opt_num(w, "offset", 0.0).map_err(|e| format!("{at}: {e}"))?,
+            amplitude: f("amplitude")?,
+            f: f("f")?,
+            phase: opt_num(w, "phase", 0.0).map_err(|e| format!("{at}: {e}"))?,
+        },
+        other => {
+            return Err(format!(
+                "{at}: unknown kind {other:?} (dc, step, pulse, pwl, sine)"
+            ))
+        }
+    })
+}
+
+/// Gate signal from `v.gate`.
+fn gate(v: &Value, at: &str) -> Result<Pwm, String> {
+    let g = v
+        .get("gate")
+        .filter(|g| g.is_object())
+        .ok_or_else(|| format!("{at}: missing object: gate"))?;
+    let at = format!("{at}.gate");
+    let f = |k: &str, d: Option<f64>| num(g, k, d).map_err(|e| format!("{at}: {e}"));
+    let complementary = match g.get("complementary") {
+        None => false,
+        Some(b) => b
+            .as_bool()
+            .ok_or_else(|| format!("{at}: complementary must be a boolean"))?,
+    };
+    Ok(Pwm {
+        phase: f("phase", Some(0.0))?,
+        t_dead: f("t_dead", Some(0.0))?,
+        complementary,
+        ..Pwm::new(f("f_sw", None)?, f("duty", None)?)
+    })
+}
+
+/// Netlist from `args.circuit.elements`.
+fn netlist(args: &Value) -> Result<Netlist, String> {
+    let elements = args
+        .get("circuit")
+        .and_then(|c| c.get("elements"))
+        .and_then(Value::as_array)
+        .ok_or("missing array: circuit.elements")?;
+    if elements.is_empty() || elements.len() > MAX_ELEMENTS {
+        return Err(format!(
+            "circuit.elements: needs 1 to {MAX_ELEMENTS} elements, got {}",
+            elements.len()
+        ));
+    }
+    let mut n = Netlist {
+        circuit: Circuit::new(),
+        nodes: BTreeMap::new(),
+    };
+    for (k, e) in elements.iter().enumerate() {
+        let at = format!("circuit.elements[{k}]");
+        let name = string(e, "name", &at)?;
+        let at = format!("{at} ({name})");
+        let nodes = e
+            .get("nodes")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| format!("{at}: nodes must be [n_plus, n_minus]"))?;
+        let names: Vec<&str> = nodes
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .ok_or_else(|| format!("{at}: node names must be strings"))
+            })
+            .collect::<Result<_, _>>()?;
+        let (a, b) = (n.node(names[0]), n.node(names[1]));
+        let f = |key: &str, d: Option<f64>| num(e, key, d).map_err(|err| format!("{at}: {err}"));
+        let kind = match string(e, "kind", &at)? {
+            "resistor" => ElementKind::Resistor { r: f("r", None)? },
+            "capacitor" => ElementKind::Capacitor {
+                c: f("c", None)?,
+                v0: f("v0", Some(0.0))?,
+            },
+            "inductor" => ElementKind::Inductor {
+                l: f("l", None)?,
+                i0: f("i0", Some(0.0))?,
+            },
+            "voltage_source" => ElementKind::VoltageSource(waveform(e, "v", &at)?),
+            "current_source" => ElementKind::CurrentSource(waveform(e, "i", &at)?),
+            "switch" => ElementKind::Switch {
+                r_on: f("r_on", Some(0.0))?,
+                r_off: f("r_off", Some(TEMPLATE_R_OFF))?,
+                gate: gate(e, &at)?,
+            },
+            "diode" => ElementKind::Diode {
+                r_on: f("r_on", Some(0.0))?,
+                r_off: f("r_off", Some(TEMPLATE_R_OFF))?,
+                v_f0: f("v_f0", Some(0.0))?,
+            },
+            "igbt" => ElementKind::Igbt {
+                r_on: f("r_on", Some(0.0))?,
+                r_off: f("r_off", Some(TEMPLATE_R_OFF))?,
+                v_ce0: f("v_ce0", Some(0.0))?,
+                gate: gate(e, &at)?,
+            },
+            other => {
+                return Err(format!(
+                    "{at}: unknown kind {other:?} (resistor, capacitor, inductor, \
+                     voltage_source, current_source, switch, diode, igbt)"
+                ))
+            }
+        };
+        n.circuit.add(name, a, b, kind);
+    }
+    n.circuit.validate().map_err(|e| core_error(e, &[]))?;
+    Ok(n)
+}
+
+/// What a probe reads.
+enum ProbeKind {
+    /// v(a) − v(b) in V.
+    Voltage(NodeId, NodeId),
+    /// Current of element j (n+ → n−) in A.
+    Current(usize),
+}
+
+fn probes(args: &Value, net: &Netlist) -> Result<Vec<(String, ProbeKind)>, String> {
+    let Some(list) = args.get("probes") else {
+        return Ok(Vec::new());
+    };
+    let list = list.as_array().ok_or("probes must be an array")?;
+    let mut out: Vec<(String, ProbeKind)> = Vec::new();
+    for (k, p) in list.iter().enumerate() {
+        let at = format!("probes[{k}]");
+        let name = string(p, "name", &at)?.to_string();
+        if out.iter().any(|(n, _)| *n == name) {
+            return Err(format!("{at}: probe name {name:?} used twice"));
+        }
+        let kind = match string(p, "kind", &at)? {
+            "voltage" => {
+                let nodes = p
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .filter(|a| a.len() == 2)
+                    .ok_or_else(|| format!("{at}: nodes must be [a, b]"))?;
+                let node = |x: &Value| {
+                    x.as_str()
+                        .ok_or_else(|| format!("{at}: node names must be strings"))
+                        .and_then(|s| net.find_node(s, &at))
+                };
+                ProbeKind::Voltage(node(&nodes[0])?, node(&nodes[1])?)
+            }
+            "current" => ProbeKind::Current(net.element(string(p, "element", &at)?, &at)?),
+            other => return Err(format!("{at}: unknown kind {other:?} (voltage, current)")),
+        };
+        out.push((name, kind));
+    }
+    Ok(out)
+}
+
+fn probe_values(res: &SwitchingResult, net: &Netlist, p: &ProbeKind) -> Vec<f64> {
+    match *p {
+        ProbeKind::Voltage(a, b) => {
+            let (va, vb) = (res.voltage(a), res.voltage(b));
+            va.iter().zip(&vb).map(|(x, y)| x - y).collect()
+        }
+        ProbeKind::Current(j) => {
+            let _ = net;
+            res.element_currents[j].clone()
+        }
+    }
+}
+
+fn sample_times(args: &Value, t_stop: f64) -> Result<Vec<f64>, String> {
+    let Some(raw) = args.get("sample_times") else {
+        return Ok(Vec::new());
+    };
+    let raw = raw.as_array().ok_or("sample_times must be an array")?;
+    if raw.len() > MAX_TIMES {
+        return Err(format!(
+            "sample_times: at most {MAX_TIMES} entries, got {}",
+            raw.len()
+        ));
+    }
+    raw.iter()
+        .enumerate()
+        .map(|(k, t)| match t.as_f64() {
+            Some(t) if (0.0..=t_stop).contains(&t) => Ok(t),
+            _ => Err(format!(
+                "sample_times[{k}]: must be a number in [0, t_stop] s, got {t}"
+            )),
+        })
+        .collect()
+}
+
+/// `transient_simulate`: core [`Circuit::switching_transient`] from the element initial
+/// conditions, probes sampled with [`SwitchingResult::value_at`].
+pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
+    let net = netlist(args)?;
+    match args.get("initial_state").map(|v| v.as_str()) {
+        None | Some(Some("element_ic")) => {}
+        Some(other) => {
+            return Err(format!(
+                "initial_state must be \"element_ic\" (start from v0 / i0), got {other:?}"
+            ))
+        }
+    }
+    let t_stop = num(args, "t_stop", None)?;
+    let dt_max = num(args, "dt_max", None)?;
+    let mut opts = SwitchingOptions::new(t_stop, dt_max);
+    opts.rel_tol = opt_num(args, "rel_tol", opts.rel_tol)?;
+    opts.abs_tol = opt_num(args, "abs_tol", opts.abs_tol)?;
+    let probes = probes(args, &net)?;
+    let times = sample_times(args, t_stop)?;
+    let max_points = opt_count(args, "max_points", 0, MAX_POINTS)?;
+    if (1..4).contains(&max_points) {
+        return Err(format!(
+            "max_points must be 0 (no waveforms) or >= 4 (count), got {max_points}"
+        ));
+    }
+    let max_events = opt_count(args, "max_events", DEFAULT_MAX_EVENTS, MAX_EVENTS)?;
+    // Measures are parsed before the run so that a bad measure fails fast.
+    let measures: Vec<(String, usize, f64)> = match args.get("measures") {
+        None => Vec::new(),
+        Some(m) => m
+            .as_array()
+            .ok_or("measures must be an array")?
+            .iter()
+            .enumerate()
+            .map(|(k, m)| {
+                let at = format!("measures[{k}]");
+                let name = string(m, "name", &at)?.to_string();
+                match string(m, "kind", &at)? {
+                    "ringdown" => {}
+                    other => return Err(format!("{at}: unknown kind {other:?} (ringdown)")),
+                }
+                let probe = string(m, "probe", &at)?;
+                let p = probes
+                    .iter()
+                    .position(|(n, _)| n == probe)
+                    .ok_or_else(|| format!("{at}: unknown probe {probe:?}"))?;
+                let fv = opt_num(m, "final_value", 0.0).map_err(|e| format!("{at}: {e}"))?;
+                Ok((name, p, fv))
+            })
+            .collect::<Result<_, String>>()?,
+    };
+
+    let res = net
+        .circuit
+        .switching_transient(&opts, None)
+        .map_err(|e| core_error(e, &[]))?;
+
+    let values: Vec<Vec<f64>> = probes
+        .iter()
+        .map(|(_, p)| probe_values(&res, &net, p))
+        .collect();
+    let mut samples = Map::new();
+    let mut waveforms = Map::new();
+    for ((name, _), y) in probes.iter().zip(&values) {
+        let s: Vec<f64> = times.iter().map(|&t| res.value_at(y, t)).collect();
+        samples.insert(name.clone(), json!(s));
+        if max_points > 0 {
+            let keep = decimate_min_max(&res.times, y, max_points);
+            waveforms.insert(
+                name.clone(),
+                json!({
+                    "t_s": keep.iter().map(|&k| res.times[k]).collect::<Vec<_>>(),
+                    "values": keep.iter().map(|&k| y[k]).collect::<Vec<_>>(),
+                }),
+            );
+        }
+    }
+    let mut out_measures = Map::new();
+    for (name, p, fv) in &measures {
+        let r =
+            ringdown(&res.times, &values[*p], *fv).map_err(|e| format!("measure {name}: {e}"))?;
+        out_measures.insert(
+            name.clone(),
+            json!({
+                "omega_d_rad_s": r.omega_d,
+                "alpha_per_s": r.alpha,
+                "zero_crossings": r.crossings,
+                "extrema": r.extrema,
+            }),
+        );
+    }
+    let c = &net.circuit;
+    let events: Vec<Value> = res
+        .events
+        .iter()
+        .take(max_events)
+        .map(|e| {
+            json!({
+                "t_s": e.t,
+                "element": c.elements[e.element].name,
+                "on": e.on,
+                "current_a": e.current,
+                "voltage_v": e.voltage,
+            })
+        })
+        .collect();
+    let mut warnings = Vec::new();
+    if res.events.len() > max_events {
+        warnings.push(format!(
+            "{} switching events, only the first {max_events} returned (max_events)",
+            res.events.len()
+        ));
+    }
+    if res.late_events > 0 {
+        warnings.push(format!(
+            "{} diode events were applied up to one step late (sign change not located); \
+             reduce dt_max",
+            res.late_events
+        ));
+    }
+    let final_state: Map<String, Value> = res
+        .state_elements
+        .iter()
+        .zip(&res.final_state)
+        .map(|(&j, &x)| (c.elements[j].name.clone(), json!(x)))
+        .collect();
+    let mut out = json!({
+        "sample_times_s": times,
+        "samples": samples,
+        "measures": out_measures,
+        "events": events,
+        "events_total": res.events.len(),
+        "final_state": final_state,
+        "steps_accepted": res.steps_accepted,
+        "steps_rejected": res.steps_rejected,
+        "points": res.times.len(),
+        "warnings": warnings,
+    });
+    if max_points > 0 {
+        out["waveforms"] = Value::Object(waveforms);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// periodic_steady_state
+// ---------------------------------------------------------------------------------------------
+
+/// A buck / half-bridge switch position: the template device and the library R_th,jc in K/W
+/// (`None` for a resistive switch).
+fn switch_position(args: &Value, key: &str) -> Result<(TemplateDevice, Option<f64>), String> {
+    match args.get(key) {
+        Some(Value::String(id)) => {
+            let s = jouleon_library::find(id).ok_or_else(|| {
+                format!("{key}: unknown library MOSFET {id:?} (see list_components)")
+            })?;
+            Ok((
+                TemplateDevice::Mosfet {
+                    params: s.electrical,
+                    body_diode: None,
+                },
+                Some(s.z_th_jc.r_th()),
+            ))
+        }
+        Some(v @ Value::Object(_)) => Ok((
+            TemplateDevice::Resistive {
+                r_on: num(v, "r_on", None).map_err(|e| format!("{key}: {e}"))?,
+            },
+            None,
+        )),
+        _ => Err(format!(
+            "missing {key}: a library MOSFET id (string) or {{\"r_on\": Ω}} (object)"
+        )),
+    }
+}
+
+/// Junction-temperature setting from `t_ambient` / `r_th_case_ambient` / `t_j`, with the
+/// R_th,jc of each device (K/W) or `None` for devices without a thermal model.
+fn junction_temperature(
+    args: &Value,
+    r_th_jc: &[Option<f64>],
+) -> Result<Option<JunctionTemperature>, String> {
+    let library = r_th_jc.iter().all(Option::is_some);
+    if !library && r_th_jc.iter().any(Option::is_some) {
+        return Err(
+            "high_side and low_side must both be library parts or both resistive switches".into(),
+        );
+    }
+    let has = |k: &str| args.get(k).is_some();
+    if !library {
+        if has("r_th_case_ambient") || has("t_j") || has("t_ambient") {
+            return Err(
+                "t_ambient, r_th_case_ambient and t_j need library parts (resistive \
+                        switches have no thermal model)"
+                    .into(),
+            );
+        }
+        return Ok(None);
+    }
+    match (has("r_th_case_ambient"), has("t_j")) {
+        (true, true) => {
+            Err("give either r_th_case_ambient (electro-thermal) or t_j (fixed), not both".into())
+        }
+        (true, false) => {
+            let r_ca = num(args, "r_th_case_ambient", None)?;
+            Ok(Some(JunctionTemperature::Coupled(TemplateThermal {
+                t_ambient: num(args, "t_ambient", Some(25.0))?,
+                r_th_ja: r_th_jc.iter().map(|r| r.unwrap_or(0.0) + r_ca).collect(),
+                options: FixedPointOptions::default(),
+            })))
+        }
+        (false, true) => Ok(Some(JunctionTemperature::Fixed(num(args, "t_j", None)?))),
+        (false, false) => Err(
+            "library parts need r_th_case_ambient (electro-thermal steady \
+                               state, with t_ambient) or t_j (fixed junction temperature)"
+                .into(),
+        ),
+    }
+}
+
+fn periodic_options(args: &Value) -> Result<PeriodicOptions, String> {
+    let mode = match args.get("mode").map(Value::as_str) {
+        None | Some(Some("shooting")) => PeriodicMode::Shooting,
+        Some(Some("brute_force")) => PeriodicMode::BruteForce,
+        Some(other) => {
+            return Err(format!(
+                "mode must be \"shooting\" or \"brute_force\", got {other:?}"
+            ))
+        }
+    };
+    let mut o = PeriodicOptions::new(mode, num(args, "dt_max", None)?);
+    o.ss_tol = opt_num(args, "ss_tol", o.ss_tol)?;
+    o.rel_tol = opt_num(args, "rel_tol", o.rel_tol)?;
+    o.abs_tol = opt_num(args, "abs_tol", o.abs_tol)?;
+    o.loss_tol = opt_num(args, "loss_tol", o.loss_tol)?;
+    o.max_periods = opt_count(args, "max_periods", o.max_periods, 10_000_000)?;
+    o.max_newton = opt_count(args, "max_newton", o.max_newton, 1_000)?;
+    Ok(o)
+}
+
+fn stats_json(s: SignalStats) -> Value {
+    json!({ "avg": s.avg, "rms": s.rms, "min": s.min, "max": s.max, "pp": s.pp() })
+}
+
+/// Statistics of the reversed signal −u (case convention of `i_ls`).
+fn negated(s: SignalStats) -> SignalStats {
+    SignalStats {
+        avg: -s.avg,
+        rms: s.rms,
+        min: -s.max,
+        max: -s.min,
+    }
+}
+
+fn stats(r: &PeriodicResult, element: &str) -> Result<SignalStats, String> {
+    r.current_stats(element)
+        .ok_or_else(|| format!("internal: template has no element {element}"))
+}
+
+fn power(r: &PeriodicResult, element: &str) -> f64 {
+    r.power(element).unwrap_or(0.0)
+}
+
+fn pss_error(e: jouleon_core::Error, devices: &[&str]) -> String {
+    match e {
+        jouleon_core::Error::NoConvergence { .. } => format!(
+            "{e}: the periodic steady state (mode shooting or brute_force) or the \
+             electro-thermal T_j iteration did not converge. Try mode brute_force or a larger \
+             max_periods, a smaller dt_max, or check for thermal runaway (thermal resistance × \
+             dP/dT_j >= 1)."
+        ),
+        e => core_error(e, devices),
+    }
+}
+
+/// `periodic_steady_state`: core [`simulate_periodic`] of a buck, half-bridge or B6 template.
+pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
+    let template = args
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or("missing string: template (buck, half_bridge, b6)")?;
+    let opts = periodic_options(args)?;
+    let t_dead = num(args, "t_dead", Some(0.0))?;
+    let load = args
+        .get("load")
+        .filter(|l| l.is_object())
+        .ok_or("missing object: load")?;
+    let load_num = |k: &str, d: Option<f64>| num(load, k, d).map_err(|e| format!("load: {e}"));
+    match template {
+        "buck" | "half_bridge" => {
+            let (hs, hs_r) = switch_position(args, "high_side")?;
+            let (ls, ls_r) = switch_position(args, "low_side")?;
+            let tj = junction_temperature(args, &[hs_r, ls_r])?;
+            let t = if template == "buck" {
+                let load = match (load.get("r"), load.get("i")) {
+                    (Some(_), None) => BuckLoad::Resistor {
+                        r: load_num("r", None)?,
+                    },
+                    (None, Some(_)) => BuckLoad::CurrentSink {
+                        i: load_num("i", None)?,
+                    },
+                    _ => return Err("load: give either r (Ω) or i (A)".into()),
+                };
+                PeriodicTemplate::Buck(BuckTemplate {
+                    v_in: num(args, "v_in", None)?,
+                    duty: num(args, "duty", None)?,
+                    f_sw: num(args, "f_sw", None)?,
+                    t_dead,
+                    l: num(args, "l", None)?,
+                    r_l: num(args, "r_l", Some(0.0))?,
+                    c_out: num(args, "c_out", None)?,
+                    esr: num(args, "esr", Some(0.0))?,
+                    load,
+                    high_side: hs,
+                    low_side: ls,
+                })
+            } else {
+                match load.get("to").map(Value::as_str) {
+                    None | Some(Some("midpoint")) => {}
+                    Some(other) => {
+                        return Err(format!("load.to must be \"midpoint\", got {other:?}"))
+                    }
+                }
+                PeriodicTemplate::HalfBridge(HalfBridgeTemplate {
+                    v_dc: num(args, "v_dc", None)?,
+                    duty: num(args, "duty", None)?,
+                    f_sw: num(args, "f_sw", None)?,
+                    t_dead,
+                    r: load_num("r", None)?,
+                    l: load_num("l", None)?,
+                    v_emf: load_num("v_emf", Some(0.0))?,
+                    high_side: hs,
+                    low_side: ls,
+                })
+            };
+            let names = ["high_side", "low_side"];
+            let jt = tj.clone().unwrap_or(JunctionTemperature::Fixed(25.0));
+            let r = simulate_periodic(&t, &jt, &opts).map_err(|e| pss_error(e, &names))?;
+            leg_result(template, &r, tj.is_some())
+        }
+        "b6" => {
+            let fixed = args.get("t_j").is_some();
+            let t_j_ref = num(args, "t_j", Some(25.0))?;
+            let (igbt, diode) = b6_device(args, t_j_ref)?;
+            let tj = if args.get("r_th_case_ambient").is_some() {
+                if fixed {
+                    return Err(
+                        "give either r_th_case_ambient (electro-thermal) or t_j (fixed), not both"
+                            .into(),
+                    );
+                }
+                let id = args
+                    .get("device_id")
+                    .and_then(Value::as_str)
+                    .ok_or("r_th_case_ambient needs a library IGBT (device_id): inline devices have no R_th,jc")?;
+                let rec = jouleon_library::find_igbt(id)
+                    .ok_or_else(|| format!("unknown IGBT in the library: {id}"))?;
+                let r_ca = num(args, "r_th_case_ambient", None)?;
+                let (r_i, r_d) = (
+                    rec.igbt.z_th_jc.r_th() + r_ca,
+                    rec.diode.z_th_jc.r_th() + r_ca,
+                );
+                let mut r_th_ja = vec![r_i; 6];
+                r_th_ja.extend([r_d; 6]);
+                JunctionTemperature::Coupled(TemplateThermal {
+                    t_ambient: num(args, "t_ambient", Some(25.0))?,
+                    r_th_ja,
+                    options: FixedPointOptions::default(),
+                })
+            } else {
+                JunctionTemperature::Fixed(t_j_ref)
+            };
+            let t = PeriodicTemplate::B6(B6Template {
+                v_dc: num(args, "v_dc", None)?,
+                m: num(args, "m", None)?,
+                f_out: num(args, "f_out", None)?,
+                f_sw: num(args, "f_sw", None)?,
+                t_dead,
+                r: load_num("r", None)?,
+                l: load_num("l", None)?,
+                angle: num(args, "angle", Some(0.0))?,
+                igbt,
+                diode,
+            });
+            let r =
+                simulate_periodic(&t, &tj, &opts).map_err(|e| pss_error(e, &B6_DEVICE_NAMES))?;
+            b6_result(&r)
+        }
+        other => Err(format!(
+            "unknown template {other:?} (buck, half_bridge, b6)"
+        )),
+    }
+}
+
+fn common(r: &PeriodicResult) -> Value {
+    let b = &r.losses.power;
+    let mut warnings = Vec::new();
+    if r.solution.waveforms.late_events > 0 {
+        warnings.push(format!(
+            "{} diode events were applied up to one step late; reduce dt_max",
+            r.solution.waveforms.late_events
+        ));
+    }
+    json!({
+        "period_s": r.solution.period,
+        "ss_residual": r.solution.residual,
+        "circuit_balance": {
+            "p_sources_w": b.p_sources,
+            "p_dissipated_w": b.p_dissipated,
+            "p_stored_w": b.p_stored,
+            "residual_w": b.residual,
+        },
+        "iterations": {
+            "newton": r.solution.newton_iterations,
+            "period_integrations": r.solution.period_integrations,
+            "thermal": r.thermal_iterations,
+        },
+        "warnings": warnings,
+    })
+}
+
+/// Result of a buck or half bridge (case schema in `tests/reference/transient/README.md`).
+fn leg_result(template: &str, r: &PeriodicResult, thermal: bool) -> Result<Value, String> {
+    let mut signals = Map::new();
+    signals.insert("i_l".into(), stats_json(stats(r, "L")?));
+    if template == "buck" {
+        let v = r
+            .voltage_stats("out")
+            .ok_or("internal: buck template has no node out")?;
+        signals.insert("v_out".into(), stats_json(v));
+    }
+    signals.insert("i_hs".into(), stats_json(stats(r, "HS")?));
+    // The LS element current runs sw → rail; the case convention is rail → sw.
+    signals.insert("i_ls".into(), stats_json(negated(stats(r, "LS")?)));
+    let (p_in, p_out, inductor, esr) = if template == "buck" {
+        (
+            -power(r, "V_in"),
+            power(r, "R_load") + power(r, "I_load"),
+            power(r, "R_L"),
+            power(r, "ESR"),
+        )
+    } else {
+        (
+            -(power(r, "V_p") + power(r, "V_n")),
+            power(r, "R") + power(r, "V_emf"),
+            0.0,
+            0.0,
+        )
+    };
+    let side = |k: usize| {
+        let l = r.losses.devices[k].losses;
+        json!({
+            "conduction_w": l.conduction,
+            "switching_w": l.switching,
+            "t_j_c": if thermal { json!(r.t_j[k]) } else { Value::Null },
+        })
+    };
+    let total = r.losses.total() + inductor + esr;
+    let mut out = common(r);
+    out["template"] = json!(template);
+    out["signals"] = Value::Object(signals);
+    out["power"] = json!({
+        "p_in_w": p_in,
+        "p_out_w": p_out,
+        "energy_residual_w": p_in - p_out - total,
+    });
+    out["losses"] = json!({
+        "high_side": side(0),
+        "low_side": side(1),
+        "inductor_w": inductor,
+        "esr_w": esr,
+        "total_w": total,
+    });
+    Ok(out)
+}
+
+fn b6_result(r: &PeriodicResult) -> Result<Value, String> {
+    let mut signals = Map::new();
+    for leg in ["a", "b", "c"] {
+        signals.insert(
+            format!("i_{leg}"),
+            stats_json(stats(r, &format!("L_{leg}"))?),
+        );
+    }
+    let devices: Vec<Value> = B6_DEVICE_NAMES
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            let l = r.losses.devices[k].losses;
+            let (sw, rr) = if k < 6 {
+                (l.switching, 0.0)
+            } else {
+                (0.0, l.switching)
+            };
+            json!({
+                "id": name,
+                "conduction_w": l.conduction,
+                "switching_w": sw,
+                "reverse_recovery_w": rr,
+                "t_j_c": r.t_j[k],
+            })
+        })
+        .collect();
+    let p_in = -(power(r, "V_p") + power(r, "V_n"));
+    let p_out = power(r, "R_a") + power(r, "R_b") + power(r, "R_c");
+    let total = r.losses.total();
+    let mut out = common(r);
+    out["template"] = json!("b6");
+    out["signals"] = Value::Object(signals);
+    out["power"] = json!({
+        "p_in_w": p_in,
+        "p_out_w": p_out,
+        "energy_residual_w": p_in - p_out - total,
+    });
+    out["losses"] = json!({ "devices": devices, "total_w": total });
+    Ok(out)
+}

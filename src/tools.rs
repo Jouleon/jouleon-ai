@@ -4,6 +4,7 @@
 //! JSON. No physics is computed here (AGENTS.md rules 1 and 2). Core errors become tool errors
 //! that keep the core's message (see [`core_error`]).
 
+use jouleon_core::circuit::templates::TEMPLATE_R_OFF;
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{DiodeParams, EnergyScaling, IgbtParams, Losses, MosfetParams};
 use jouleon_core::thermal::{
@@ -13,6 +14,9 @@ use jouleon_core::topology::{
     efficiency, B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint,
 };
 use serde_json::{json, Value};
+
+mod circuit;
+mod measure;
 
 /// Description of a tool with a JSON schema for its input.
 #[derive(Debug, Clone, PartialEq)]
@@ -529,6 +533,197 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": ["project"]
             }),
         },
+        ToolSpec {
+            name: "transient_simulate",
+            description: "Time-domain simulation (mode 2/3) of a netlist from the element initial \
+                          conditions (v0, i0; no DC operating point, SPICE UIC): adaptive \
+                          trapezoidal steps up to dt_max with exact switching events of switches, \
+                          IGBTs and diodes (piecewise linear). Node \"0\" is ground. Returns the \
+                          probes at sample_times (samples.<probe>[k], linear between steps), \
+                          ringdown measures (measures.<name>.omega_d_rad_s in rad/s, alpha_per_s \
+                          in 1/s), optional min/max-decimated waveforms (max_points), switching \
+                          events (t_s, element, on, current_a, voltage_v), final_state per \
+                          capacitor (V) and inductor (A), step counts and warnings. Element \
+                          current direction: from nodes[0] through the element to nodes[1]. \
+                          Units: V, A, Ω, H, F, s, Hz.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "circuit": {
+                        "type": "object",
+                        "description": "Netlist",
+                        "properties": {
+                            "elements": {
+                                "type": "array",
+                                "description": "Two-terminal elements in netlist order",
+                                "minItems": 1,
+                                "maxItems": circuit::MAX_ELEMENTS,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": { "type": "string", "enum": ["resistor", "capacitor", "inductor", "voltage_source", "current_source", "switch", "diode", "igbt"], "description": "Element kind; the fields below say which kind uses them" },
+                                        "name": { "type": "string", "description": "Unique element name (probes, events)" },
+                                        "nodes": { "type": "array", "description": "[n_plus, n_minus] node names; \"0\" is ground. Diode: [anode, cathode]; switch / igbt: [drain or collector, source or emitter]", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
+                                        "r": { "type": "number", "description": "resistor: resistance in Ω, > 0" },
+                                        "c": { "type": "number", "description": "capacitor: capacitance in F, > 0" },
+                                        "v0": { "type": "number", "description": "capacitor: initial voltage v(n_plus) - v(n_minus) at t = 0 in V", "default": 0 },
+                                        "l": { "type": "number", "description": "inductor: inductance in H, > 0" },
+                                        "i0": { "type": "number", "description": "inductor: initial current n_plus -> n_minus at t = 0 in A", "default": 0 },
+                                        "v": { "type": "number", "description": "voltage_source: DC voltage v(n_plus) - v(n_minus) in V, active from t = 0 (alternative: waveform)" },
+                                        "i": { "type": "number", "description": "current_source: DC current from n_plus through the source into n_minus in A (alternative: waveform)" },
+                                        "waveform": {
+                                            "type": "object",
+                                            "description": "Source time function instead of v / i; values in V (voltage source) or A (current source)",
+                                            "properties": {
+                                                "kind": { "type": "string", "enum": ["dc", "step", "pulse", "pwl", "sine"], "description": "dc {value}; step {v0, v1, t0}; pulse {v_low, v_high, delay, width, period}; pwl {points}; sine {offset, amplitude, f, phase}" },
+                                                "value": { "type": "number", "description": "dc: value in V or A" },
+                                                "v0": { "type": "number", "description": "step: value before t0 in V or A" },
+                                                "v1": { "type": "number", "description": "step: value from t0 on in V or A" },
+                                                "t0": { "type": "number", "description": "step: step time in s" },
+                                                "v_low": { "type": "number", "description": "pulse: low value in V or A" },
+                                                "v_high": { "type": "number", "description": "pulse: high value in V or A" },
+                                                "delay": { "type": "number", "description": "pulse: first rising edge in s, >= 0", "default": 0 },
+                                                "width": { "type": "number", "description": "pulse: high time in s, 0 <= width <= period" },
+                                                "period": { "type": "number", "description": "pulse: period in s, > 0" },
+                                                "points": { "type": "array", "description": "pwl: [t in s, value in V or A] pairs, t strictly increasing", "items": { "type": "array", "items": { "type": "number", "description": "t in s, then the value in V or A" } } },
+                                                "offset": { "type": "number", "description": "sine: offset in V or A", "default": 0 },
+                                                "amplitude": { "type": "number", "description": "sine: amplitude in V or A" },
+                                                "f": { "type": "number", "description": "sine: frequency in Hz, >= 0" },
+                                                "phase": { "type": "number", "description": "sine: phase at t = 0, radians (dimensionless)", "default": 0 }
+                                            },
+                                            "required": ["kind"]
+                                        },
+                                        "r_on": { "type": "number", "description": "switch / diode / igbt: on-state (slope) resistance in Ω, >= 0 (0 = ideal)", "default": 0 },
+                                        "r_off": { "type": "number", "description": "switch / diode / igbt: off-state resistance in Ω, > r_on", "default": TEMPLATE_R_OFF },
+                                        "v_f0": { "type": "number", "description": "diode: forward threshold voltage in V, >= 0", "default": 0 },
+                                        "v_ce0": { "type": "number", "description": "igbt: collector-emitter threshold voltage in V, >= 0 (forward conduction only)", "default": 0 },
+                                        "gate": {
+                                            "type": "object",
+                                            "description": "switch / igbt: PWM gate, on during [phase·T + t_dead, phase·T + duty·T) of every period T = 1/f_sw (complementary: the rest of the period, turn-on delayed by t_dead)",
+                                            "properties": {
+                                                "f_sw": { "type": "number", "description": "Switching frequency in Hz, > 0" },
+                                                "duty": { "type": "number", "description": "Duty cycle of the reference signal in 1, 0 < duty < 1" },
+                                                "phase": { "type": "number", "description": "Period start as fraction of T in 1, 0 <= phase < 1", "default": 0 },
+                                                "t_dead": { "type": "number", "description": "Turn-on delay (dead time) in s, 0 or in [1e-6·T, shortest on-time)", "default": 0 },
+                                                "complementary": { "type": "boolean", "description": "Inverted (low-side) signal", "default": false }
+                                            },
+                                            "required": ["f_sw", "duty"]
+                                        }
+                                    },
+                                    "required": ["kind", "name", "nodes"]
+                                }
+                            }
+                        },
+                        "required": ["elements"]
+                    },
+                    "initial_state": { "type": "string", "enum": ["element_ic"], "description": "element_ic: start from the elements' v0 / i0 (SPICE UIC)", "default": "element_ic" },
+                    "t_stop": { "type": "number", "description": "End time in s, > 0 (start at 0 s)" },
+                    "dt_max": { "type": "number", "description": "Largest time step in s, > 0" },
+                    "rel_tol": { "type": "number", "description": "Relative local truncation error tolerance in 1, > 0", "default": 1e-4 },
+                    "abs_tol": { "type": "number", "description": "Absolute local truncation error tolerance and switching hysteresis in V or A, > 0", "default": 1e-9 },
+                    "probes": {
+                        "type": "array",
+                        "description": "Signals to report: kind voltage {nodes: [a, b]} gives v(a) - v(b) in V, kind current {element} the element current n_plus -> n_minus in A",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "description": "Unique probe name (key in samples, waveforms, measures)" },
+                                "kind": { "type": "string", "enum": ["voltage", "current"], "description": "voltage or current" },
+                                "nodes": { "type": "array", "description": "voltage: [a, b] node names", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
+                                "element": { "type": "string", "description": "current: element name" }
+                            },
+                            "required": ["name", "kind"]
+                        }
+                    },
+                    "sample_times": { "type": "array", "description": "Times at which every probe is reported, each in [0, t_stop] s", "maxItems": MAX_TIMES, "items": { "type": "number", "description": "Sample time in s" } },
+                    "measures": {
+                        "type": "array",
+                        "description": "Waveform measures. ringdown: d = probe - final_value; omega_d = π / mean spacing of the zero crossings of d (rad/s), alpha = -slope of ln|d| at the extrema of d (1/s)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "description": "Measure name (key in measures)" },
+                                "kind": { "type": "string", "enum": ["ringdown"], "description": "Measure kind" },
+                                "probe": { "type": "string", "description": "Probe name" },
+                                "final_value": { "type": "number", "description": "Value the probe settles to, in the probe's unit (V or A)", "default": 0 }
+                            },
+                            "required": ["name", "kind", "probe"]
+                        }
+                    },
+                    "max_points": { "type": "integer", "description": "Return every probe as a min/max-decimated waveform {t_s, values} of at most this many points (count); 0 = no waveforms, else >= 4", "default": 0, "minimum": 0, "maximum": circuit::MAX_POINTS },
+                    "max_events": { "type": "integer", "description": "Largest number of switching events returned (count); events_total gives the full number", "default": circuit::DEFAULT_MAX_EVENTS, "minimum": 0, "maximum": circuit::MAX_EVENTS }
+                },
+                "required": ["circuit", "t_stop", "dt_max"]
+            }),
+        },
+        ToolSpec {
+            name: "periodic_steady_state",
+            description: "Periodic steady state (mode 3) of a converter template: buck, half_bridge \
+                          (split DC link, series R-L load from the switch node to the midpoint) or \
+                          b6 (IGBT/diode inverter, sine PWM, R-L load per phase to the DC-link \
+                          midpoint), found by Newton shooting (default) or brute-force period \
+                          integration, with device losses from the waveforms and optionally the \
+                          electro-thermal T_j (R_th,ja = library R_th,jc + r_th_case_ambient, \
+                          thermal time constants >> T). Switches of buck / half_bridge: {r_on} \
+                          resistive (0 = ideal, conduction loss only) or a library MOSFET id \
+                          (R_DS(on)(T_j), E_on/E_off scaled at the DC-link voltage like mode 1). \
+                          Returns period_s, signals.<name>.{avg, rms, min, max, pp} (buck: i_l, \
+                          v_out, i_hs, i_ls; half_bridge: i_l, i_hs, i_ls, i_ls from the \
+                          negative rail into the switch node; b6: i_a, i_b, i_c), power.{p_in_w, \
+                          p_out_w, energy_residual_w = p_in_w - p_out_w - losses.total_w}, \
+                          losses (high_side / low_side {conduction_w, switching_w, t_j_c}, \
+                          inductor_w, esr_w, total_w; b6: devices[] with reverse_recovery_w), \
+                          circuit_balance (sources, dissipation, stored energy change in W), \
+                          iterations and warnings. Switching energies are evaluated on the \
+                          waveforms and not drawn from the circuit, so with library parts \
+                          energy_residual_w is minus their switching loss. Units: V, A, Ω, H, \
+                          F, s, Hz, °C, K/W, W.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "template": { "type": "string", "enum": ["buck", "half_bridge", "b6"], "description": "Converter template" },
+                    "v_in": { "type": "number", "description": "buck: input voltage in V, > 0" },
+                    "v_dc": { "type": "number", "description": "half_bridge / b6: DC-link voltage in V, > 0 (rails at ±v_dc/2)" },
+                    "duty": { "type": "number", "description": "buck / half_bridge: high-side duty cycle in 1, 0 < duty < 1, on-time first in the period" },
+                    "f_sw": { "type": "number", "description": "Switching (carrier) frequency in Hz, > 0; b6: integer multiple of f_out" },
+                    "t_dead": { "type": "number", "description": "Dead time before each turn-on in s (0, or >= 1e-6·T; needs antiparallel diodes: b6 only, library MOSFETs here have no body diode)", "default": 0 },
+                    "l": { "type": "number", "description": "buck: output inductance in H, > 0" },
+                    "r_l": { "type": "number", "description": "buck: inductor series resistance in Ω, >= 0", "default": 0 },
+                    "c_out": { "type": "number", "description": "buck: output capacitance in F, > 0" },
+                    "esr": { "type": "number", "description": "buck: output capacitor ESR in Ω, >= 0", "default": 0 },
+                    "load": {
+                        "type": "object",
+                        "description": "buck: {r} resistor or {i} constant current sink across the output; half_bridge: {to: midpoint, r, l, v_emf} series R-L(-EMF) from the switch node to the midpoint; b6: {r, l} per phase",
+                        "properties": {
+                            "r": { "type": "number", "description": "Load resistance in Ω, > 0" },
+                            "i": { "type": "number", "description": "buck: load sink current in A" },
+                            "l": { "type": "number", "description": "half_bridge / b6: load inductance in H, > 0" },
+                            "v_emf": { "type": "number", "description": "half_bridge: back-EMF against the midpoint in V", "default": 0 },
+                            "to": { "type": "string", "enum": ["midpoint"], "description": "half_bridge: load return node", "default": "midpoint" }
+                        }
+                    },
+                    "high_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id (e.g. example-si-100v) or {\"r_on\": on-state resistance in Ω, >= 0, 0 = ideal}" },
+                    "low_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id or {\"r_on\": on-state resistance in Ω}; both sides library parts or both resistive" },
+                    "m": { "type": "number", "description": "b6: modulation index in 1, 0 <= m < 1" },
+                    "f_out": { "type": "number", "description": "b6: output (fundamental) frequency in Hz, > 0; the period is 1/f_out" },
+                    "angle": { "type": "number", "description": "b6: modulation angle of leg a, radians (dimensionless)", "default": 0 },
+                    "device_id": b6_device_id_schema(),
+                    "device": b6_device_schema("b6, at t_j"),
+                    "t_ambient": { "type": "number", "description": "Ambient temperature in °C (with r_th_case_ambient)", "default": 25 },
+                    "r_th_case_ambient": { "type": "number", "description": "Case to ambient thermal resistance per device in K/W, > 0; library parts only; enables the electro-thermal steady state" },
+                    "t_j": { "type": "number", "description": "Fixed junction temperature of every device in °C (library parts or b6 device; alternative to r_th_case_ambient)", "default": 25 },
+                    "dt_max": { "type": "number", "description": "Largest time step in s, > 0" },
+                    "mode": { "type": "string", "enum": ["shooting", "brute_force"], "description": "Newton shooting or brute-force period integration", "default": "shooting" },
+                    "ss_tol": { "type": "number", "description": "Steady-state tolerance on max|x(T) - x(0)| / max(|x|, 1) over the states in 1, > 0", "default": 1e-9 },
+                    "rel_tol": { "type": "number", "description": "Relative local truncation error tolerance in 1, > 0", "default": 1e-4 },
+                    "abs_tol": { "type": "number", "description": "Absolute local truncation error tolerance in V or A, > 0", "default": 1e-9 },
+                    "loss_tol": { "type": "number", "description": "Tolerance on the relative change of the dissipated power between two periods in 1, > 0", "default": 1e-6 },
+                    "max_periods": { "type": "integer", "description": "brute_force: maximum number of periods (count)", "default": 100000, "minimum": 1 },
+                    "max_newton": { "type": "integer", "description": "shooting: maximum number of Newton iterations (count)", "default": 20, "minimum": 1 }
+                },
+                "required": ["template", "f_sw", "load", "dt_max"]
+            }),
+        },
     ]
 }
 
@@ -682,6 +877,8 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "get_component" => get_component(args),
         "validate_project" => validate_project(args),
         "evaluate_project" => evaluate_project(args),
+        "transient_simulate" => circuit::transient_simulate(args),
+        "periodic_steady_state" => circuit::periodic_steady_state(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
