@@ -5,7 +5,8 @@
 //! ([`SteinmetzParams::core_loss_sine`], [`SteinmetzParams::core_loss_triangle`],
 //! [`SteinmetzParams::core_loss_closed_period`], [`WindingResistance::loss_breakdown`],
 //! [`WindingResistance::r_ac`], [`WindingResistance::r_dc`], [`resistivity`],
-//! [`triangle_current_spectrum`], [`triangle_remainder_bound`], [`InductorLosses::total`]).
+//! [`triangle_current_spectrum`], [`triangle_remainder_bound`], [`LossTotal::new`], the
+//! fit-range check [`SteinmetzFitRange::check`]).
 //! No arithmetic on physical quantities happens here.
 //!
 //! The winding block is shared with `field2d_rac_sweep`, which passes its FEM F_R table in
@@ -13,8 +14,8 @@
 
 use jouleon_core::losses::{
     resistivity, triangle_current_spectrum, triangle_remainder_bound, AcFactorTable,
-    AcResistanceFactor, CurrentSpectrum, DowellWinding, InductorLosses, SteinmetzParams,
-    WindingResistance, COPPER_RHO_20, COPPER_TC,
+    AcResistanceFactor, CurrentSpectrum, DowellWinding, InductorLosses, LossTotal, LossWarning,
+    SteinmetzFitRange, SteinmetzParams, WindingResistance, COPPER_RHO_20, COPPER_TC,
 };
 use serde_json::{json, Value};
 
@@ -73,6 +74,20 @@ pub(super) fn input_schema() -> Value {
                         },
                         "required": ["k", "alpha", "beta"]
                     },
+                    "material": { "type": "string", "description": "Library magnetic material id (e.g. example-ferrite); alternative to steinmetz, brings its Steinmetz parameters and fit range" },
+                    "fit_range": {
+                        "type": "object",
+                        "description": "Range the Steinmetz parameters were fitted in (every bound optional, inclusive); outside it the loss is still returned plus a warning. Default: the library material's range, none for inline steinmetz. Checked for a sine flux (f, b_peak); for triangle and piecewise_linear a warning says it was not checked",
+                        "properties": {
+                            "f_min": { "type": "number", "description": "Lowest fitted frequency in Hz" },
+                            "f_max": { "type": "number", "description": "Highest fitted frequency in Hz" },
+                            "b_peak_min": { "type": "number", "description": "Lowest fitted peak flux density in T" },
+                            "b_peak_max": { "type": "number", "description": "Highest fitted peak flux density in T" },
+                            "t_min": { "type": "number", "description": "Lowest fitted core temperature in °C (checked only with t_core)" },
+                            "t_max": { "type": "number", "description": "Highest fitted core temperature in °C (checked only with t_core)" }
+                        }
+                    },
+                    "t_core": { "type": "number", "description": "Core temperature in °C for the temperature bounds of fit_range (optional; absent: temperature not checked)" },
                     "v_e": { "type": "number", "description": "Effective core volume V_e in m³, >= 0; P_core = P_v·V_e" },
                     "flux": {
                         "type": "object",
@@ -89,7 +104,7 @@ pub(super) fn input_schema() -> Value {
                         "required": ["kind"]
                     }
                 },
-                "required": ["steinmetz", "v_e", "flux"]
+                "required": ["v_e", "flux"]
             },
             "winding": {
                 "type": "object",
@@ -137,7 +152,8 @@ pub(super) const DESCRIPTION: &str = "Inductor / transformer winding losses (mod
     buck triangle current. Give core, winding or both. Results: core {k_i, p_v_w_per_m3, \
     p_core_w}; winding {rho_ohm_m, r_dc_ohm, i_rms_a, p_dc_w, p_ac_w, p_winding_w, \
     harmonics[{n, f_hz, i_rms_a, f_r, p_w}], r_ac[{f_hz, f_r, r_ac_ohm}]}; total_w; warnings \
-    (e.g. F_R table clamped). Units: W, W/m³, T, Hz, s, m, m³, Ω, Ω·m, A, °C, 1/K.";
+    (e.g. F_R table clamped, core outside the Steinmetz fit range of a library material or of \
+    core.fit_range). Units: W, W/m³, T, Hz, s, m, m³, Ω, Ω·m, A, °C, 1/K.";
 
 /// `magnetics_losses`.
 pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
@@ -148,12 +164,19 @@ pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
     }
     let mut out = json!({});
     let mut warnings: Vec<String> = Vec::new();
-    // Only the parts that were given; the core sums them (`InductorLosses::total`).
+    let mut fit_warnings: Vec<LossWarning> = Vec::new();
+    // Only the parts that were given; the core sums them (`LossTotal::new`).
     let mut parts = InductorLosses::default();
     if let Some(c) = core {
-        let (r, p_core) = core_result(c).map_err(|e| format!("core: {e}"))?;
+        let (r, p_core, fit) = core_result(c).map_err(|e| format!("core: {e}"))?;
         parts.p_core = p_core;
         out["core"] = r;
+        match fit {
+            FitCheck::Checked(w) => fit_warnings = w,
+            FitCheck::NotChecked(kind) => warnings.push(format!(
+                "core: the Steinmetz fit range was not checked for a {kind} flux (only sine)"
+            )),
+        }
     }
     if let Some(w) = winding {
         let (model, t) = winding_model(w).map_err(|e| format!("winding: {e}"))?;
@@ -167,18 +190,82 @@ pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
         parts.p_winding = p_winding.unwrap_or_default();
         out["winding"] = r;
     }
-    out["total_w"] = json!(parts.total());
+    let total = LossTotal::new(0.0, Some(&parts), fit_warnings).map_err(|e| core_error(e, &[]))?;
+    warnings.splice(
+        0..0,
+        total.warnings.iter().map(jouleon_io::loss_warning_message),
+    );
+    out["total_w"] = json!(total.total);
     out["warnings"] = json!(warnings);
     Ok(out)
 }
 
-/// Core result block and the core loss in W.
-fn core_result(c: &Value) -> Result<(Value, f64), String> {
-    let s = c.get("steinmetz").ok_or("missing object: steinmetz")?;
-    let sp = SteinmetzParams {
-        k: num(s, "k", None).map_err(|e| format!("steinmetz: {e}"))?,
-        alpha: num(s, "alpha", None).map_err(|e| format!("steinmetz: {e}"))?,
-        beta: num(s, "beta", None).map_err(|e| format!("steinmetz: {e}"))?,
+/// Outcome of the Steinmetz fit-range check of a core block.
+enum FitCheck {
+    /// Checked (no range given counts as checked, without warnings).
+    Checked(Vec<LossWarning>),
+    /// A range was given but the flux kind (named) has no core check.
+    NotChecked(&'static str),
+}
+
+/// Steinmetz parameters and fit range of a core block: inline `steinmetz` (range from
+/// `fit_range`) or a library `material` (its range unless `fit_range` is given).
+fn core_material(c: &Value) -> Result<(SteinmetzParams, Option<SteinmetzFitRange>), String> {
+    let (sp, lib_fit) = match (c.get("steinmetz"), c.get("material")) {
+        (Some(s), None) => (
+            SteinmetzParams {
+                k: num(s, "k", None).map_err(|e| format!("steinmetz: {e}"))?,
+                alpha: num(s, "alpha", None).map_err(|e| format!("steinmetz: {e}"))?,
+                beta: num(s, "beta", None).map_err(|e| format!("steinmetz: {e}"))?,
+            },
+            None,
+        ),
+        (None, Some(m)) => {
+            let id = m.as_str().ok_or("material must be a library id (string)")?;
+            let mat = jouleon_library::find_magnetic_material(id)
+                .ok_or_else(|| format!("unknown magnetic material: {id}"))?;
+            let lib = |e: jouleon_library::LibraryError| format!("library: {e}");
+            (
+                mat.steinmetz_params().map_err(lib)?,
+                Some(mat.core_fit_range().map_err(lib)?),
+            )
+        }
+        (Some(_), Some(_)) => return Err("give steinmetz or material, not both".into()),
+        (None, None) => return Err("missing object: steinmetz (or a library material)".into()),
+    };
+    let fit = match c.get("fit_range") {
+        None => lib_fit,
+        Some(r) if r.is_object() => {
+            let bound = |k: &str| match r.get(k) {
+                None => Ok(None),
+                Some(x) => x
+                    .as_f64()
+                    .map(Some)
+                    .ok_or_else(|| format!("fit_range.{k} must be a number, got {x}")),
+            };
+            Some(SteinmetzFitRange {
+                f_min: bound("f_min")?,
+                f_max: bound("f_max")?,
+                b_peak_min: bound("b_peak_min")?,
+                b_peak_max: bound("b_peak_max")?,
+                t_min: bound("t_min")?,
+                t_max: bound("t_max")?,
+            })
+        }
+        Some(other) => return Err(format!("fit_range must be an object, got {other}")),
+    };
+    Ok((sp, fit))
+}
+
+/// Core result block, the core loss in W and the fit-range check.
+fn core_result(c: &Value) -> Result<(Value, f64, FitCheck), String> {
+    let (sp, fit) = core_material(c)?;
+    let t_core = match c.get("t_core") {
+        None => None,
+        Some(x) => Some(
+            x.as_f64()
+                .ok_or_else(|| format!("t_core must be a number in °C, got {x}"))?,
+        ),
     };
     let v_e = num(c, "v_e", None)?;
     let flux = c.get("flux").ok_or("missing object: flux")?;
@@ -217,6 +304,28 @@ fn core_result(c: &Value) -> Result<(Value, f64), String> {
             ))
         }
     };
+    let kind = flux.get("kind").and_then(Value::as_str).unwrap_or_default();
+    let check = match (fit, kind) {
+        (None, _) => FitCheck::Checked(Vec::new()),
+        (Some(r), "sine") => {
+            // Without a core temperature the temperature bounds are not checked (the
+            // operating-point temperature then is irrelevant; any finite value).
+            let (r, t) = match t_core {
+                Some(t) => (r, t),
+                None => (
+                    SteinmetzFitRange {
+                        t_min: None,
+                        t_max: None,
+                        ..r
+                    },
+                    20.0,
+                ),
+            };
+            FitCheck::Checked(r.check(fnum("f")?, fnum("b_peak")?, t).map_err(ce)?)
+        }
+        (Some(_), "triangle") => FitCheck::NotChecked("triangle"),
+        (Some(_), _) => FitCheck::NotChecked("piecewise_linear"),
+    };
     Ok((
         json!({
             "k_i": sp.k_i().map_err(ce)?,
@@ -224,6 +333,7 @@ fn core_result(c: &Value) -> Result<(Value, f64), String> {
             "p_core_w": loss.p,
         }),
         loss.p,
+        check,
     ))
 }
 
@@ -707,5 +817,58 @@ mod tests {
             let e = call("magnetics_losses", &args).unwrap_err();
             assert!(e.contains(msg), "{args}: {e}");
         }
+    }
+
+    #[test]
+    fn library_material_brings_its_fit_range() {
+        let mat = jouleon_library::find_magnetic_material("example-ferrite").unwrap();
+        let sp = mat.steinmetz_params().unwrap();
+        let fit = mat.core_fit_range().unwrap();
+        let core = |b_peak: f64| {
+            json!({ "core": { "material": "example-ferrite", "v_e": 3e-6,
+                "flux": { "kind": "sine", "f": 1e5, "b_peak": b_peak } } })
+        };
+        let r = call("magnetics_losses", &core(0.35)).unwrap();
+        let want = sp.core_loss_sine(1e5, 0.35, 3e-6).unwrap();
+        assert_eq!(r["core"]["p_core_w"], json!(want.p));
+        let w = fit.check(1e5, 0.35, 20.0).unwrap();
+        assert_eq!(w.len(), 1);
+        assert_eq!(
+            r["warnings"],
+            json!([jouleon_io::loss_warning_message(&w[0])])
+        );
+        assert_eq!(
+            call("magnetics_losses", &core(0.1)).unwrap()["warnings"],
+            json!([])
+        );
+        // An explicit range overrides the library's; temperature only with t_core.
+        let mut a = core(0.1);
+        a["core"]["fit_range"] = json!({ "t_max": 80.0 });
+        assert_eq!(call("magnetics_losses", &a).unwrap()["warnings"], json!([]));
+        a["core"]["t_core"] = json!(100.0);
+        let r = call("magnetics_losses", &a).unwrap();
+        assert!(
+            r["warnings"][0].as_str().unwrap().contains("temperature"),
+            "{r}"
+        );
+        // Triangle flux: not checked, said so.
+        let tri = json!({ "core": { "material": "example-ferrite", "v_e": 3e-6,
+            "flux": { "kind": "triangle", "f": 1e5, "delta_b": 0.2, "duty": 0.5 } } });
+        let r = call("magnetics_losses", &tri).unwrap();
+        assert!(
+            r["warnings"][0].as_str().unwrap().contains("not checked"),
+            "{r}"
+        );
+        // Exactly one of steinmetz and material.
+        let mut both = core(0.1);
+        both["core"]["steinmetz"] = json!({ "k": 1.0, "alpha": 1.0, "beta": 2.0 });
+        assert!(call("magnetics_losses", &both)
+            .unwrap_err()
+            .contains("not both"));
+        let mut bad = core(0.1);
+        bad["core"]["material"] = json!("nope");
+        assert!(call("magnetics_losses", &bad)
+            .unwrap_err()
+            .contains("unknown"));
     }
 }

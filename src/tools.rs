@@ -36,20 +36,29 @@ pub fn specs() -> Vec<ToolSpec> {
                           MOSFET-like switches first (kind mosfet: v_ds_max in V, r_ds_on_25 in Ω, \
                           r_th_jc in K/W), then IGBT switch positions with antiparallel diode \
                           (kind igbt: v_ces_max in V, i_c_nom in A, r_th_jc of the IGBT and \
-                          r_th_jc_diode in K/W). Full records: get_component.",
+                          r_th_jc_diode in K/W). Every entry has source: {kind: example} for \
+                          generic example parts or {kind: datasheet, title, manufacturer, \
+                          document_number, revision, page, url} to cite a real part. Full \
+                          records: get_component.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolSpec {
             name: "buck_losses",
             description: "Calculate conduction and switching losses and junction temperatures of a \
-                          synchronous buck converter with electro-thermal coupling. Units: V, A, Hz, °C, K/W.",
+                          synchronous buck converter with electro-thermal coupling. The ripple is \
+                          i_ripple or follows from the inductance l (CCM: (v_in - v_out)·D/(l·f_sw)); \
+                          with both they must agree (rel 1e-3). Returns duty, i_ripple_a, per switch \
+                          conduction_w, switching_w, t_j_c, total_w, efficiency_switches_only and \
+                          warnings (e.g. beyond the CCM boundary i_ripple/2 > i_out). \
+                          Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "v_in": { "type": "number", "description": "Input voltage in V" },
                     "v_out": { "type": "number", "description": "Output voltage in V" },
                     "i_out": { "type": "number", "description": "Output current in A" },
-                    "i_ripple": { "type": "number", "description": "Peak-to-peak inductor ripple in A", "default": 0 },
+                    "i_ripple": { "type": "number", "description": "Peak-to-peak inductor ripple in A (default 0 when l is not given either)", "default": 0 },
+                    "l": { "type": "number", "description": "Output inductance in H, > 0; alternative to i_ripple (ripple from the CCM volt-second balance)" },
                     "f_sw": { "type": "number", "description": "Switching frequency in Hz" },
                     "high_side": { "type": "string", "description": "Component id of the high-side switch" },
                     "low_side": { "type": "string", "description": "Component id of the low-side switch" },
@@ -67,16 +76,17 @@ pub fn specs() -> Vec<ToolSpec> {
                           temperature and the coupled fixed point is solved; thermal runaway is an \
                           error. Switches: device_id (library MOSFET) or device (inline values) for \
                           both, or per switch high_side_id / high_side_device and low_side_id / \
-                          low_side_device. Also returns the output \
-                          power and the efficiency counting only the switch losses. \
-                          Units: V, A, Hz, °C, K/W, Ω, J, W.",
+                          low_side_device. Ripple: i_ripple or the inductance l (as buck_losses). \
+                          Also returns the output power, the efficiency counting only the switch \
+                          losses, i_ripple_a and warnings. Units: V, A, H, Hz, °C, K/W, Ω, J, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "v_in": { "type": "number", "description": "Input voltage in V, > 0" },
                     "v_out": { "type": "number", "description": "Output voltage in V, 0 < v_out < v_in" },
                     "i_out": { "type": "number", "description": "Output current in A, >= 0" },
-                    "i_ripple": { "type": "number", "description": "Peak-to-peak inductor ripple in A, >= 0", "default": 0 },
+                    "i_ripple": { "type": "number", "description": "Peak-to-peak inductor ripple in A, >= 0 (default 0 when l is not given either)", "default": 0 },
+                    "l": { "type": "number", "description": "Output inductance in H, > 0; alternative to i_ripple (ripple from the CCM volt-second balance)" },
                     "f_sw": { "type": "number", "description": "Switching frequency in Hz" },
                     "device_id": { "type": "string", "description": "Component id of a library MOSFET used for both switches (e.g. example-si-100v); alternative to device and the per-switch fields" },
                     "device": buck_mosfet_schema("Inline MOSFET used for both switches; alternative to device_id and the per-switch fields"),
@@ -508,7 +518,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "validate_project",
             description: "Check a Jouleon project (the JSON object of a .jouleon file, current \
-                          format version 3; versions 1 and 2 are migrated) without evaluating it. \
+                          format version 6; versions 1 to 5 are migrated) without evaluating it. \
                           Structural checks only: schema, part ids unique and resolved, every \
                           number finite. Library ids and the thermal setup are checked by \
                           evaluate_project. Returns {ok: true, format_version, name} or a tool \
@@ -524,7 +534,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "evaluate_project",
             description: "Evaluate the study of a Jouleon project (the JSON object of a .jouleon \
-                          file, format version 3; versions 1 and 2 are migrated) at its \
+                          file, format version 6; versions 1 to 5 are migrated) at its \
                           electro-thermal steady state, exactly as the app does: parts from the \
                           built-in library, buck / half bridge / B6 with per-device or shared \
                           heat-sink thermal setup. Returns per device (study order) conduction_w, \
@@ -534,8 +544,12 @@ pub fn specs() -> Vec<ToolSpec> {
                           and for a buck with an inductor (format version 5) inductor \
                           {p_core_w, p_winding_w, p_winding_extrapolated_w, \
                           winding_extrapolated (F_R table clamped: show as a warning), \
-                          t_winding_c, t_ref_c, iterations} (null without an inductor; \
-                          total_loss_w includes it). Units: V, A, Hz, °C, K/W, W.",
+                          t_winding_c, t_ref_c, iterations, warnings} (null without an inductor; \
+                          total_loss_w includes it), and warnings (format version 6: list of \
+                          texts, e.g. inductor core outside its Steinmetz fit range, buck beyond \
+                          the CCM boundary; the values are computed anyway). Format version 6 \
+                          allows the buck ripple as the inductance operating_point.l (H). \
+                          Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -714,6 +728,10 @@ pub fn specs() -> Vec<ToolSpec> {
                             "v_emf": { "type": "number", "description": "half_bridge: back-EMF against the midpoint in V", "default": 0 },
                             "to": { "type": "string", "enum": ["midpoint"], "description": "half_bridge: load return node", "default": "midpoint" }
                         }
+                    },
+                    "inductor": {
+                        "type": "object",
+                        "description": "buck / half_bridge: optional core and winding loss model of the inductor L, keys of the project file's study.inductor (format version 6): v_e in m³, a_e in m², turns, core {type: steinmetz, k in W/m³, alpha, beta, fit_range?} or {type: library, material}, winding {r_dc_20 in Ω, alpha_t in 1/K, ac_factor {type: none | table {frequencies in Hz, factors} | dowell {layers, thickness in m, porosity, rho_20 in Ω·m}}}, thermal {r_th in K/W to t_ambient, default 25 °C}. Result inductor {p_core_w, p_winding_w, p_winding_extrapolated_w, winding_extrapolated, total_w, t_winding_c, iterations, f_0_hz, b_peak_t, i_rms_a, warnings}: iGSE of the simulated flux L·i/(N·A_e) and winding loss of the spectrum of the simulated current"
                     },
                     "high_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id (e.g. example-si-100v) or {\"r_on\": on-state resistance in Ω, >= 0, 0 = ideal}" },
                     "low_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id or {\"r_on\": on-state resistance in Ω}; both sides library parts or both resistive" },
@@ -925,6 +943,7 @@ fn list_components() -> Value {
             "v_ds_max": s.v_ds_max,
             "r_ds_on_25": s.electrical.r_ds_on_25,
             "r_th_jc": s.z_th_jc.r_th(),
+            "source": component_source(&s.source),
         })
     });
     let igbts = jouleon_library::builtin_igbts().into_iter().map(|r| {
@@ -937,9 +956,27 @@ fn list_components() -> Value {
             "i_c_nom": r.i_c_nom,
             "r_th_jc": r.igbt.z_th_jc.r_th(),
             "r_th_jc_diode": r.diode.z_th_jc.r_th(),
+            "source": component_source(&r.source),
         })
     });
     Value::Array(mosfets.chain(igbts).collect())
+}
+
+/// Provenance of a library record for citing it: `{kind: "example"}` or `{kind: "datasheet",
+/// title, manufacturer, document_number, revision, page, url}` (#100).
+fn component_source(s: &jouleon_library::Source) -> Value {
+    match s.datasheet() {
+        None => json!({ "kind": "example" }),
+        Some(d) => json!({
+            "kind": "datasheet",
+            "title": d.title,
+            "manufacturer": d.manufacturer,
+            "document_number": d.document_number,
+            "revision": d.revision,
+            "page": d.page,
+            "url": d.url,
+        }),
+    }
 }
 
 /// SI unit of every numeric key that occurs in a serialised library record
@@ -1063,7 +1100,7 @@ fn evaluate_project(args: &Value) -> Result<Value, String> {
         "t_sink_c": r.t_sink,
         "mode": r.mode,
         "periodic": r.periodic,
-        "inductor": r.inductor.map(|l| json!({
+        "inductor": r.inductor.as_ref().map(|l| json!({
             "p_core_w": l.p_core,
             "p_winding_w": l.p_winding,
             "p_winding_extrapolated_w": l.p_winding_extrapolated,
@@ -1071,8 +1108,15 @@ fn evaluate_project(args: &Value) -> Result<Value, String> {
             "t_winding_c": l.t_winding,
             "t_ref_c": l.t_ref,
             "iterations": l.iterations,
+            "warnings": warning_texts(&l.warnings),
         })),
+        "warnings": warning_texts(&r.warnings),
     }))
+}
+
+/// Display text of core loss-model warnings (`jouleon_io::loss_warning_message`).
+fn warning_texts(w: &[jouleon_core::losses::LossWarning]) -> Vec<String> {
+    w.iter().map(jouleon_io::loss_warning_message).collect()
 }
 
 fn num(args: &Value, key: &str, default: Option<f64>) -> Result<f64, String> {
@@ -1106,10 +1150,12 @@ fn buck_losses(args: &Value) -> Result<Value, String> {
         .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
     Ok(json!({
         "duty": op.duty(),
+        "i_ripple_a": op.i_ripple,
         "high_side": { "conduction_w": r.losses.high_side.conduction, "switching_w": r.losses.high_side.switching, "t_j_c": r.t_j_high_side },
         "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side },
         "total_w": r.losses.total(),
         "efficiency_switches_only": buck_efficiency(&op, r.losses.total())?,
+        "warnings": buck_warnings(&op)?,
     }))
 }
 
@@ -1120,14 +1166,41 @@ fn buck_efficiency(op: &BuckOperatingPoint, p_loss: f64) -> Result<Option<f64>, 
     Ok(efficiency(p_out, p_loss).ok())
 }
 
+/// The buck operating point: `BuckOperatingPoint::from_ripple_or_inductance` with
+/// `i_ripple` (A) and / or `l` (H); neither given means i_ripple = 0 A (the tools' default).
 fn buck_operating_point(args: &Value) -> Result<BuckOperatingPoint, String> {
-    Ok(BuckOperatingPoint {
-        v_in: num(args, "v_in", None)?,
-        v_out: num(args, "v_out", None)?,
-        i_out: num(args, "i_out", None)?,
-        i_ripple: num(args, "i_ripple", Some(0.0))?,
-        f_sw: num(args, "f_sw", None)?,
-    })
+    let opt = |key: &str| match args.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a number, got {v}")),
+    };
+    let (i_ripple, l) = (opt("i_ripple")?, opt("l")?);
+    let i_ripple = if i_ripple.is_none() && l.is_none() {
+        Some(0.0)
+    } else {
+        i_ripple
+    };
+    BuckOperatingPoint::from_ripple_or_inductance(
+        num(args, "v_in", None)?,
+        num(args, "v_out", None)?,
+        num(args, "i_out", None)?,
+        num(args, "f_sw", None)?,
+        i_ripple,
+        l,
+    )
+    .map_err(|e| core_error(e, &[]))
+}
+
+/// Model warnings of the analytic buck point (`BuckOperatingPoint::model_warnings`) as text.
+fn buck_warnings(op: &BuckOperatingPoint) -> Result<Vec<String>, String> {
+    Ok(op
+        .model_warnings()
+        .map_err(|e| core_error(e, &[]))?
+        .iter()
+        .map(jouleon_io::loss_warning_message)
+        .collect())
 }
 
 /// At most one of `args[id_key]` (library id, string) and `args[dev_key]` (inline MOSFET,
@@ -1229,6 +1302,8 @@ fn buck_thermal(args: &Value) -> Result<Value, String> {
         "p_out_w": op.p_out().map_err(|e| core_error(e, &[]))?,
         "efficiency": buck_efficiency(&op, total)?,
         "iterations": r.iterations,
+        "i_ripple_a": op.i_ripple,
+        "warnings": buck_warnings(&op)?,
     }))
 }
 
@@ -2169,6 +2244,23 @@ mod tests {
     }
 
     #[test]
+    fn list_components_carry_the_source() {
+        let v = call("list_components", &json!({})).unwrap();
+        for (c, s) in v.as_array().unwrap().iter().zip(jouleon_library::builtin()) {
+            let kind = if s.source.is_example() {
+                "example"
+            } else {
+                "datasheet"
+            };
+            assert_eq!(c["source"]["kind"], json!(kind), "{c}");
+            if let Some(d) = s.source.datasheet() {
+                assert_eq!(c["source"]["revision"], json!(d.revision));
+                assert_eq!(c["source"]["page"], json!(d.page));
+            }
+        }
+    }
+
+    #[test]
     fn list_components_lists_mosfets_then_igbts() {
         let r = call("list_components", &json!({})).unwrap();
         let items = r.as_array().unwrap();
@@ -2227,6 +2319,35 @@ mod tests {
         let (p_out, p_loss) = (12.0 * 20.0, r["total_w"].as_f64().unwrap());
         let eta = r["efficiency_switches_only"].as_f64().unwrap();
         assert!((eta - p_out / (p_out + p_loss)).abs() <= 1e-15);
+    }
+
+    #[test]
+    fn buck_losses_takes_the_inductance_and_returns_core_warnings() {
+        let base = json!({ "v_in": 48, "v_out": 12, "i_out": 20, "f_sw": 200e3,
+            "high_side": "example-si-100v", "low_side": "example-si-100v",
+            "t_ambient": 40, "r_th_case_ambient": 2 });
+        let mut a = base.clone();
+        a["l"] = json!(15e-6);
+        let r = call("buck_losses", &a).unwrap();
+        let op = BuckOperatingPoint::from_inductance(48.0, 12.0, 20.0, 15e-6, 200e3).unwrap();
+        assert_eq!(r["i_ripple_a"], json!(op.i_ripple));
+        assert_eq!(r["warnings"], json!([]));
+        let mut b = base.clone();
+        b["i_ripple"] = json!(op.i_ripple);
+        assert_eq!(call("buck_losses", &b).unwrap()["total_w"], r["total_w"]);
+        // Inconsistent ripple and inductance: core error.
+        a["i_ripple"] = json!(4.0);
+        assert!(call("buck_losses", &a).unwrap_err().contains("disagrees"));
+        // Beyond the CCM boundary: the core's model warning, values still returned.
+        let mut c = base.clone();
+        c["i_ripple"] = json!(50.0);
+        let r = call("buck_losses", &c).unwrap();
+        assert!(r["warnings"][0].as_str().unwrap().contains("CCM"), "{r}");
+        assert!(r["total_w"].as_f64().unwrap() > 0.0);
+        c["l"] = json!("x");
+        assert!(call("buck_losses", &c)
+            .unwrap_err()
+            .contains("l must be a number"));
     }
 
     #[test]
