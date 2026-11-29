@@ -642,6 +642,15 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
         .filter(|l| l.is_object())
         .ok_or("missing object: load")?;
     let load_num = |k: &str, d: Option<f64>| num(load, k, d).map_err(|e| format!("load: {e}"));
+    // Parsed (and its library material resolved) before the simulation so bad input fails
+    // fast.
+    let inductor = match args.get("inductor") {
+        None => None,
+        Some(_) if template == "b6" => {
+            return Err("inductor is supported for the buck and half_bridge templates".into())
+        }
+        Some(v) => Some(inductor_arg(v)?),
+    };
     match template {
         "buck" | "half_bridge" => {
             let (hs, hs_r) = switch_position(args, "high_side")?;
@@ -692,7 +701,12 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
             let names = ["high_side", "low_side"];
             let jt = tj.clone().unwrap_or(JunctionTemperature::Fixed(25.0));
             let r = simulate_periodic(&t, &jt, &opts).map_err(|e| pss_error(e, &names))?;
-            leg_result(template, &r, tj.is_some())
+            let mut out = leg_result(template, &r, tj.is_some())?;
+            if let Some(ind) = &inductor {
+                let t_a = num(args, "t_ambient", Some(25.0))?;
+                out["inductor"] = inductor_result(&r, ind, t_a)?;
+            }
+            Ok(out)
         }
         "b6" => {
             let fixed = args.get("t_j").is_some();
@@ -746,6 +760,51 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
             "unknown template {other:?} (buck, half_bridge, b6)"
         )),
     }
+}
+
+/// Inductor of the `inductor` argument: the project file's `study.inductor` object
+/// (`jouleon_io::Inductor`, SCHEMA.md), mapped to the core parameters by
+/// `jouleon_io::inductor_params` and its fit range by `jouleon_io::inductor_fit_range`.
+struct InductorArg {
+    params: jouleon_core::losses::InductorParams,
+    fit: Option<jouleon_core::losses::SteinmetzFitRange>,
+    r_th: f64,
+}
+
+fn inductor_arg(v: &Value) -> Result<InductorArg, String> {
+    let ind: jouleon_io::Inductor =
+        serde_json::from_value(v.clone()).map_err(|e| format!("inductor: {e}"))?;
+    ind.validate().map_err(|e| format!("inductor: {e}"))?;
+    if ind.thermal.reference != jouleon_io::ThermalReference::Ambient {
+        return Err("inductor.thermal.reference must be \"ambient\" (to t_ambient)".into());
+    }
+    Ok(InductorArg {
+        params: jouleon_io::inductor_params(&ind).map_err(|e| format!("inductor: {e}"))?,
+        fit: jouleon_io::inductor_fit_range(&ind).map_err(|e| format!("inductor: {e}"))?,
+        r_th: ind.thermal.r_th,
+    })
+}
+
+/// Inductor losses of the simulated current of element `L`:
+/// `PeriodicResult::inductor_losses_coupled` (R_th to `t_ambient` in °C).
+fn inductor_result(r: &PeriodicResult, ind: &InductorArg, t_ambient: f64) -> Result<Value, String> {
+    let w = r
+        .inductor_losses_coupled("L", &ind.params, ind.r_th, t_ambient, ind.fit.as_ref())
+        .map_err(|e| format!("inductor: {}", core_error(e, &[])))?;
+    let l = &w.losses;
+    Ok(json!({
+        "p_core_w": l.losses.p_core,
+        "p_winding_w": l.losses.p_winding,
+        "p_winding_extrapolated_w": l.losses.p_winding_extrapolated,
+        "winding_extrapolated": l.losses.winding_extrapolated,
+        "total_w": l.losses.total(),
+        "t_winding_c": w.t_winding,
+        "iterations": w.iterations,
+        "f_0_hz": l.f_0,
+        "b_peak_t": l.b_peak,
+        "i_rms_a": l.i_rms,
+        "warnings": l.warnings.iter().map(jouleon_io::loss_warning_message).collect::<Vec<_>>(),
+    }))
 }
 
 fn common(r: &PeriodicResult) -> Value {
@@ -1106,6 +1165,51 @@ mod tests {
             high_side: hs,
             low_side: ls,
         })
+    }
+
+    #[test]
+    fn periodic_buck_inductor_is_the_core_waveform_model() {
+        let mut a = buck_args();
+        a["inductor"] = json!({
+            "v_e": 3e-6, "a_e": 5e-5, "turns": 10,
+            "core": { "type": "library", "material": "example-ferrite" },
+            "winding": { "r_dc_20": 3e-3 },
+            "thermal": { "r_th": 15.0 }
+        });
+        // Resistive switches have no thermal model: the inductor uses t_ambient's default 25 °C.
+        let r = call("periodic_steady_state", &a).unwrap();
+        let t = buck_template(
+            TemplateDevice::Resistive { r_on: 0.01 },
+            TemplateDevice::Resistive { r_on: 0.008 },
+        );
+        let o = PeriodicOptions::new(PeriodicMode::Shooting, 1e-7);
+        let c = simulate_periodic(&t, &JunctionTemperature::Fixed(25.0), &o).unwrap();
+        let ind: jouleon_io::Inductor = serde_json::from_value(a["inductor"].clone()).unwrap();
+        let params = jouleon_io::inductor_params(&ind).unwrap();
+        let fit = jouleon_library::find_magnetic_material("example-ferrite")
+            .unwrap()
+            .core_fit_range()
+            .unwrap();
+        let w = c
+            .inductor_losses_coupled("L", &params, 15.0, 25.0, Some(&fit))
+            .unwrap();
+        let i = &r["inductor"];
+        assert_eq!(i["p_core_w"], json!(w.losses.losses.p_core));
+        assert_eq!(i["p_winding_w"], json!(w.losses.losses.p_winding));
+        assert_eq!(i["t_winding_c"], json!(w.t_winding));
+        assert_eq!(i["b_peak_t"], json!(w.losses.b_peak));
+        assert_eq!(
+            i["warnings"].as_array().unwrap().len(),
+            w.losses.warnings.len()
+        );
+        // Bad inductor data fails before the simulation; not for the B6 template.
+        a["inductor"]["thermal"]["reference"] = json!("heatsink");
+        let e = call("periodic_steady_state", &a).unwrap_err();
+        assert!(e.contains("ambient"), "{e}");
+        a["inductor"] = json!({ "v_e": 1.0 });
+        assert!(call("periodic_steady_state", &a)
+            .unwrap_err()
+            .contains("inductor"));
     }
 
     #[test]

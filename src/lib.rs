@@ -14,6 +14,9 @@
 pub mod reference;
 pub mod tools;
 
+/// Display text of a core loss-model warning (re-export of `jouleon_io::loss_warning_message`).
+pub use jouleon_io::loss_warning_message;
+
 /// A chat message for an LLM backend.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatMessage {
