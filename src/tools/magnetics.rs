@@ -80,7 +80,7 @@ pub(super) fn input_schema() -> Value {
                     "material": { "type": "string", "description": "Library magnetic material id (e.g. example-ferrite); alternative to steinmetz, brings its Steinmetz parameters and fit range" },
                     "fit_range": {
                         "type": "object",
-                        "description": "Range the Steinmetz parameters were fitted in (every bound optional, inclusive); outside it the loss is still returned plus a warning. Default: the library material's range, none for inline steinmetz. Checked for every flux kind: sine at (f, b_peak); triangle and piecewise_linear at the iGSE equivalent frequency of each linear segment, |ΔB_j|/(2·ΔB·Δt_j) (1/(2·Δt_j) for a full-swing ramp), and b_peak = ΔB/2",
+                        "description": "Range the Steinmetz parameters were fitted in (every bound optional, inclusive); outside it the loss is still returned plus a warning. Default: the library material's range, none for inline steinmetz. Checked for every flux kind: sine at (f, b_peak); triangle and piecewise_linear at the iGSE equivalent frequency of each flux ramp (rise or fall between turning points), |ΔB_k|/(2·ΔB·Δt_k) (1/(2·Δt_k) for a full-swing ramp; f for a sampled sine), and b_peak = ΔB/2",
                         "properties": {
                             "f_min": { "type": "number", "description": "Lowest fitted frequency in Hz" },
                             "f_max": { "type": "number", "description": "Highest fitted frequency in Hz" },
@@ -157,7 +157,7 @@ pub(super) const DESCRIPTION: &str = "Inductor / transformer winding losses (mod
     harmonics[{n, f_hz, i_rms_a, f_r, p_w}], r_ac[{f_hz, f_r, r_ac_ohm}]}; total_w; warnings \
     (e.g. F_R table clamped, core outside the Steinmetz fit range of a library material or of \
     core.fit_range; for a triangle or piecewise-linear flux the fit frequency range is checked \
-    at the iGSE equivalent frequency of each segment, listed in core.f_eq_hz). Units: W, W/m³, \
+    at the iGSE equivalent frequency of each flux ramp, listed in core.f_eq_hz). Units: W, W/m³, \
     T, Hz, s, m, m³, Ω, Ω·m, A, °C, 1/K.";
 
 /// `magnetics_losses`.
@@ -276,8 +276,9 @@ fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
         ),
         (fit, t) => (fit, t.unwrap_or(20.0)),
     };
-    // Core loss, fit-range warnings and, for linear segments, their iGSE equivalent
-    // frequencies in Hz (the frequencies the fit range is checked at).
+    // Core loss, fit-range warnings and, for triangle / piecewise-linear flux, the iGSE
+    // equivalent frequencies of the ramps in Hz (the frequencies the fit range is checked at;
+    // none for a constant flux).
     let (loss, warnings, f_eq) = match flux.get("kind").and_then(Value::as_str) {
         Some("sine") => {
             let (f, b_peak) = (fnum("f")?, fnum("b_peak")?);
@@ -296,7 +297,13 @@ fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
                 None => Vec::new(),
             };
             let f_eq = triangle_equivalent_frequencies(f, duty).map_err(ce)?;
-            (loss, w, Some(f_eq.to_vec()))
+            // A zero swing has no ramps and is not frequency-checked (as in the core).
+            let f_eq = if delta_b == 0.0 {
+                Vec::new()
+            } else {
+                f_eq.to_vec()
+            };
+            (loss, w, Some(f_eq))
         }
         Some("piecewise_linear") => {
             let t = numbers(flux, "t").map_err(|e| format!("flux: {e}"))?;
@@ -615,7 +622,7 @@ mod tests {
             .p_v_piecewise_linear(5e-6, &[0.0, 1.25e-6], &[-0.05, 0.05])
             .unwrap();
         assert_eq!(tri["core"]["p_v_w_per_m3"], json!(want));
-        // Sine results carry no segment frequencies.
+        // Sine results carry no ramp frequencies.
         let sine = call(
             "magnetics_losses",
             &core_args(json!({ "kind": "sine", "f": 1e5, "b_peak": 0.1 })),
@@ -625,18 +632,18 @@ mod tests {
     }
 
     #[test]
-    fn piecewise_linear_fit_range_checked_per_segment() {
-        // Period 5 µs: 1 → 2 µs rises by 0.12 T (ΔB = 0.12 T, full swing):
-        // f_eq = 1/(2·1 µs) = 500 kHz; 2 → 5 µs falls by 0.1 T: 0.1/(2·0.12·3 µs) ≈ 138.9 kHz;
-        // 5 → 6 µs rises by 0.02 T (closing): 0.02/(2·0.12·1 µs) ≈ 83.3 kHz.
+    fn piecewise_linear_fit_range_checked_per_ramp() {
+        // Period 5 µs, ΔB = 0.12 T. Rise 1 → 2 µs by 0.12 T (full swing):
+        // f_eq = 1/(2·1 µs) = 500 kHz. Fall 2 → 6 µs by 0.12 T in two slopes (0.1 T in 3 µs,
+        // 0.02 T in 1 µs, the closing segment) is one ramp: 0.12/(2·0.12·4 µs) = 125 kHz.
         let mut a = core_args(json!({ "kind": "piecewise_linear",
             "t": [1e-6, 2e-6, 5e-6, 6e-6], "b": [0.0, 0.12, 0.02, 0.0] }));
-        a["core"]["fit_range"] = json!({ "f_min": 1e5, "f_max": 4e5, "t_max": 100.0 });
+        a["core"]["fit_range"] = json!({ "f_min": 1.3e5, "f_max": 4e5, "t_max": 100.0 });
         a["core"]["t_core"] = json!(110.0);
         let r = call("magnetics_losses", &a).unwrap();
         let f_eq = r["core"]["f_eq_hz"].as_array().unwrap();
-        assert_eq!(f_eq.len(), 3);
-        for (x, y) in f_eq.iter().zip([5e5, 1e5 / 0.72, 1e6 / 12.0]) {
+        assert_eq!(f_eq.len(), 2);
+        for (x, y) in f_eq.iter().zip([5e5, 1.25e5]) {
             assert!((x.as_f64().unwrap() / y - 1.0).abs() < 1e-12, "{x} vs {y}");
         }
         let w: Vec<&str> = r["warnings"]
@@ -645,12 +652,22 @@ mod tests {
             .iter()
             .map(|w| w.as_str().unwrap())
             .collect();
-        // 500 kHz above, 83.3 kHz below, 110 °C above; 138.9 kHz inside.
+        // 500 kHz above 400 kHz, 125 kHz below 130 kHz, 110 °C above 100 °C.
         assert_eq!(w.len(), 3, "{w:?}");
         assert!(w[0].contains("frequency 500000"), "{w:?}");
-        assert!(w[1].contains("frequency 83333"), "{w:?}");
+        assert!(
+            w[1].contains("frequency 12499") || w[1].contains("frequency 125000"),
+            "{w:?}"
+        );
         assert!(w[2].contains("temperature"), "{w:?}");
         assert!(w.iter().all(|w| !w.contains("not checked")));
+        // A triangle without swing has no ramps (P2 of the P6-CORE-01 review).
+        let z = call(
+            "magnetics_losses",
+            &core_args(json!({ "kind": "triangle", "f": 1e5, "delta_b": 0.0, "duty": 0.2 })),
+        )
+        .unwrap();
+        assert_eq!(z["core"]["f_eq_hz"], json!([]));
     }
 
     fn winding_args(current: Value) -> Value {
