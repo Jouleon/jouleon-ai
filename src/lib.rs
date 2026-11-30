@@ -94,6 +94,10 @@ pub struct GenerateOptions {
     /// Sampling temperature for local models, 0 = greedy. Valid range 0..=2. Cloud backends
     /// whose API no longer accepts sampling parameters ignore it.
     pub temperature: f32,
+    /// If true, the turn must be a tool call: a grammar-constrained (local) backend only admits
+    /// tool calls and the [`NO_TOOL`] escape for this turn, no answer text. Backends that cannot
+    /// constrain their output (cloud) ignore it. Default false.
+    pub require_tool_call: bool,
 }
 
 impl Default for GenerateOptions {
@@ -101,9 +105,16 @@ impl Default for GenerateOptions {
         Self {
             max_tokens: 1024,
             temperature: 0.2,
+            require_tool_call: false,
         }
     }
 }
+
+/// Name of the pseudo tool call a backend returns when [`GenerateOptions::require_tool_call`] is
+/// set and the model finds no suitable tool. Its arguments are `{"reason": "<text>"}`. It is
+/// never executed; the assistant loop answers with a short hint instead. Not a real tool and not
+/// part of the MCP tool list.
+pub const NO_TOOL: &str = "no_suitable_tool";
 
 /// Errors of an [`LlmBackend`].
 #[derive(Debug, Clone, PartialEq)]

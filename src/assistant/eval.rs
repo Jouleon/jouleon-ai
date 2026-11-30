@@ -1,7 +1,8 @@
 //! Scores a backend against the example prompts (`tests/assistant/prompts.json`, format in
 //! `docs/assistant/example-prompts.md`).
 //!
-//! Every prompt is asked in a fresh conversation in its own language. Four checks per prompt:
+//! Every prompt is asked in a fresh conversation, in its own language ([`run`]) or in a fixed
+//! language ([`run_in`], e.g. `jouleon assistant --eval --lang de`). Four checks per prompt:
 //!
 //! - `tool_choice`: every expected call is matched by an executed call whose name is in its
 //!   `any_of` list;
@@ -153,6 +154,8 @@ pub struct PromptResult {
     pub problems: Vec<String>,
     /// The answer text, `None` if the turn failed.
     pub answer: Option<String>,
+    /// Wall-clock time of the turn in s (backend and tools; measured, depends on the machine).
+    pub elapsed_s: f64,
 }
 
 impl PromptResult {
@@ -211,13 +214,14 @@ impl EvalReport {
         for r in &self.results {
             let _ = writeln!(
                 s,
-                "{}  {}  {}  {}  {} [{}]",
+                "{}  {}  {}  {}  {} [{}] {:.1} s",
                 mark(r.tool_choice),
                 mark(r.args_valid),
                 mark(r.numbers_traceable),
                 mark(r.cites_tool_result),
                 r.id,
-                r.tools_called.join(", ")
+                r.tools_called.join(", "),
+                r.elapsed_s
             );
             for p in &r.problems {
                 let _ = writeln!(s, "      {p}");
@@ -248,6 +252,7 @@ impl EvalReport {
                 "unverified_numbers": r.unverified_numbers,
                 "problems": r.problems,
                 "answer": r.answer,
+                "elapsed_s": r.elapsed_s,
             })).collect::<Vec<_>>(),
         })
     }
@@ -261,11 +266,25 @@ pub fn run(
     prompts: &[EvalPrompt],
     observer: &mut dyn FnMut(&str, AssistantEvent) -> bool,
 ) -> EvalReport {
+    run_in(assistant, prompts, None, observer)
+}
+
+/// Like [`run`], but with `language = Some(l)` every prompt is asked with the system prompt
+/// (and answer language) `l` instead of the prompt's own language; the prompt text stays as it
+/// is.
+pub fn run_in(
+    assistant: &mut Assistant,
+    prompts: &[EvalPrompt],
+    language: Option<Language>,
+    observer: &mut dyn FnMut(&str, AssistantEvent) -> bool,
+) -> EvalReport {
     let full = tools::specs();
     let mut results = Vec::new();
     for p in prompts {
-        assistant.set_language(p.language);
+        assistant.set_language(language.unwrap_or(p.language));
+        let started = std::time::Instant::now();
         let outcome = assistant.run_turn(&p.prompt, &mut |e| observer(&p.id, e));
+        let elapsed_s = started.elapsed().as_secs_f64();
         let mut r = PromptResult {
             id: p.id.clone(),
             tool_choice: false,
@@ -276,6 +295,7 @@ pub fn run(
             unverified_numbers: Vec::new(),
             problems: Vec::new(),
             answer: None,
+            elapsed_s,
         };
         let answer = match outcome {
             Ok(a) => a,

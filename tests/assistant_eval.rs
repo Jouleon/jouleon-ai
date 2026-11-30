@@ -186,3 +186,36 @@ fn prompt_files_are_checked() {
         {"id": "x", "language": "de", "prompt": "?", "expected_calls": []}]}"#;
     assert!(eval::parse_prompts(dup).unwrap_err().contains("duplicate"));
 }
+
+#[test]
+fn run_in_forces_one_language_and_run_keeps_the_prompts_own() {
+    let prompts = prompts();
+    let script = || {
+        prompts
+            .iter()
+            .flat_map(perfect_script)
+            .collect::<Vec<ScriptedTurn>>()
+    };
+    let system_prompts = |language: Option<Language>| {
+        let backend = ScriptedBackend::new(script());
+        let log = backend.log();
+        let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+        let report = eval::run_in(&mut a, &prompts, language, &mut |_, _| true);
+        assert!(report.all_passed(), "{}", report.to_text());
+        assert!(report.results.iter().all(|r| r.elapsed_s >= 0.0));
+        let log = log.lock().unwrap();
+        log.iter()
+            .map(|r| r.messages[0].content.clone())
+            .collect::<Vec<_>>()
+    };
+    // Two model turns per prompt.
+    let own: Vec<String> = prompts
+        .iter()
+        .flat_map(|p| [p.language, p.language])
+        .map(|l| l.system_prompt().to_string())
+        .collect();
+    assert_eq!(system_prompts(None), own);
+    assert!(system_prompts(Some(Language::German))
+        .iter()
+        .all(|s| s == jouleon_ai::assistant::SYSTEM_PROMPT_DE));
+}

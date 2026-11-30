@@ -4,6 +4,8 @@
 //!
 //! - a tool call: `{"tool": "<name>", "arguments": {...}}`
 //! - an answer for the user: `{"answer": "<text>"}`
+//! - only when a tool call is required ([`jouleon_ai::GenerateOptions::require_tool_call`]) and no tool
+//!   fits: `{"no_tool": "<reason>"}`, parsed as the pseudo call [`NO_TOOL`]
 //!
 //! [`grammar`] turns the tool specs into a GBNF grammar for llama.cpp that only admits these two
 //! shapes (tool names from the spec list, arguments following each tool's input schema where the
@@ -14,7 +16,7 @@
 //! chat template understands.
 
 use jouleon_ai::tools::ToolSpec;
-use jouleon_ai::{ChatMessage, ModelTurn, Role, ToolCall};
+use jouleon_ai::{ChatMessage, ModelTurn, Role, ToolCall, NO_TOOL};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -30,7 +32,9 @@ pub fn instructions(tools: &[ToolSpec]) -> String {
          tool's input schema>}}\n\
          To answer the user: {\"answer\": \"<your answer>\"}\n\
          Never compute numbers yourself: call a tool and report its result. \
-         Tool results arrive in a user message that starts with \"Tool result\".",
+         Tool results arrive in a user message that starts with \"Tool result\".\n\
+         If no tool fits the request: {\"no_tool\": \"<short reason>\"}. \
+         Never write a tool result yourself.",
     );
     if tools.is_empty() {
         s.push_str("\nNo tools are available in this conversation; answer directly.");
@@ -176,6 +180,20 @@ pub fn parse_turn(text: &str, first_id: usize) -> Result<ModelTurn, String> {
             raw: None,
         });
     }
+    if let Some(reason) = obj.get("no_tool") {
+        let Some(reason) = reason.as_str() else {
+            return Err(format!("\"no_tool\" must be a string: {trimmed}"));
+        };
+        return Ok(ModelTurn {
+            text: String::new(),
+            tool_calls: vec![ToolCall {
+                id: format!("call_{first_id}"),
+                name: NO_TOOL.to_string(),
+                arguments: json!({ "reason": reason }),
+            }],
+            raw: None,
+        });
+    }
     if let Some(answer) = obj.get("answer") {
         let Some(answer) = answer.as_str() else {
             return Err(format!("\"answer\" must be a string: {trimmed}"));
@@ -207,7 +225,7 @@ array ::= "[" ws ( value ws ( "," ws value ws )* )? "]"
 string ::= "\"" char* "\""
 char ::= [^"\\\x7F\x00-\x1F] | "\\" ( ["\\/bfnrt] | "u" [0-9a-fA-F]{4} )
 integer ::= "-"? ( "0" | [1-9] [0-9]{0,15} )
-number ::= integer ( "." [0-9]{1,16} )? ( [eE] [-+]? [0-9]{1,3} )?
+number ::= integer ( "." [0-9]{1,16} )? ( [eE] [-+]? [0-9]{1,2} )?
 boolean ::= "true" | "false"
 ws ::= " "?
 "#;
@@ -220,8 +238,16 @@ ws ::= " "?
 /// `properties`) falls back to a generic JSON value of that type. Numeric ranges and item counts
 /// are not enforced; `jouleon_ai::tools::call` checks them.
 pub fn grammar(tools: &[ToolSpec]) -> String {
+    grammar_for(tools, false)
+}
+
+/// Like [`grammar`]; with `require_tool_call` (and at least one tool) the root admits only the
+/// tool calls and `{"no_tool": "<reason>"}`, no answer (see
+/// [`jouleon_ai::GenerateOptions::require_tool_call`]).
+pub fn grammar_for(tools: &[ToolSpec], require_tool_call: bool) -> String {
+    let forced = require_tool_call && !tools.is_empty();
     let mut g = GrammarBuilder::default();
-    let mut alts = vec!["answer".to_string()];
+    let mut alts = vec![if forced { "notool" } else { "answer" }.to_string()];
     for (i, t) in tools.iter().enumerate() {
         let args = g.schema(&t.input_schema);
         let rule = format!("call{i}");
@@ -238,6 +264,11 @@ pub fn grammar(tools: &[ToolSpec]) -> String {
         out,
         "answer ::= \"{{\" ws {} ws \":\" ws string ws \"}}\"",
         literal("\"answer\"")
+    );
+    let _ = writeln!(
+        out,
+        "notool ::= \"{{\" ws {} ws \":\" ws string ws \"}}\"",
+        literal("\"no_tool\"")
     );
     for r in &g.rules {
         out.push_str(r);
@@ -717,6 +748,34 @@ mod tests {
             render_chatml(&msgs),
             "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nU<|im_end|>\n<|im_start|>assistant\n"
         );
+    }
+
+    #[test]
+    fn forced_grammar_admits_only_tool_calls_and_no_tool() {
+        let tools = [spec(
+            "list_components",
+            json!({"type": "object", "properties": {}}),
+        )];
+        let g = grammar_for(&tools, true);
+        assert!(g.starts_with("root ::= ws ( notool | call0 ) ws\n"), "{g}");
+        assert!(g.contains(r#"notool ::= "{" ws "\"no_tool\"" ws ":" ws string ws "}""#));
+        // Without tools nothing can be forced.
+        assert!(grammar_for(&[], true).starts_with("root ::= ws ( answer ) ws\n"));
+        assert_eq!(grammar(&tools), grammar_for(&tools, false));
+    }
+
+    #[test]
+    fn no_tool_reply_becomes_the_pseudo_call() {
+        let t = parse_turn(r#"{"no_tool": "general question"}"#, 3).unwrap();
+        assert!(t.text.is_empty());
+        assert_eq!(t.tool_calls.len(), 1);
+        assert_eq!(t.tool_calls[0].name, NO_TOOL);
+        assert_eq!(t.tool_calls[0].id, "call_3");
+        assert_eq!(
+            t.tool_calls[0].arguments,
+            json!({"reason": "general question"})
+        );
+        assert!(parse_turn(r#"{"no_tool": 1}"#, 1).is_err());
     }
 
     #[test]
