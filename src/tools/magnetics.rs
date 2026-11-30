@@ -6,16 +6,19 @@
 //! [`SteinmetzParams::core_loss_closed_period`], [`WindingResistance::loss_breakdown`],
 //! [`WindingResistance::r_ac`], [`WindingResistance::r_dc`], [`resistivity`],
 //! [`triangle_current_spectrum`], [`triangle_remainder_bound`], [`LossTotal::new`], the
-//! fit-range check [`SteinmetzFitRange::check`]).
+//! fit-range checks [`SteinmetzFitRange::check`], [`SteinmetzFitRange::check_triangle`],
+//! [`SteinmetzFitRange::check_closed_period`] and the segment equivalent frequencies
+//! [`triangle_equivalent_frequencies`], [`closed_period_equivalent_frequencies`]).
 //! No arithmetic on physical quantities happens here.
 //!
 //! The winding block is shared with `field2d_rac_sweep`, which passes its FEM F_R table in
 //! through [`winding_result`].
 
 use jouleon_core::losses::{
-    resistivity, triangle_current_spectrum, triangle_remainder_bound, AcFactorTable,
-    AcResistanceFactor, CurrentSpectrum, DowellWinding, InductorLosses, LossTotal, LossWarning,
-    SteinmetzFitRange, SteinmetzParams, WindingResistance, COPPER_RHO_20, COPPER_TC,
+    closed_period_equivalent_frequencies, resistivity, triangle_current_spectrum,
+    triangle_equivalent_frequencies, triangle_remainder_bound, AcFactorTable, AcResistanceFactor,
+    CurrentSpectrum, DowellWinding, InductorLosses, LossTotal, LossWarning, SteinmetzFitRange,
+    SteinmetzParams, WindingResistance, COPPER_RHO_20, COPPER_TC,
 };
 use serde_json::{json, Value};
 
@@ -77,7 +80,7 @@ pub(super) fn input_schema() -> Value {
                     "material": { "type": "string", "description": "Library magnetic material id (e.g. example-ferrite); alternative to steinmetz, brings its Steinmetz parameters and fit range" },
                     "fit_range": {
                         "type": "object",
-                        "description": "Range the Steinmetz parameters were fitted in (every bound optional, inclusive); outside it the loss is still returned plus a warning. Default: the library material's range, none for inline steinmetz. Checked for a sine flux (f, b_peak); for triangle and piecewise_linear a warning says it was not checked",
+                        "description": "Range the Steinmetz parameters were fitted in (every bound optional, inclusive); outside it the loss is still returned plus a warning. Default: the library material's range, none for inline steinmetz. Checked for every flux kind: sine at (f, b_peak); triangle and piecewise_linear at the iGSE equivalent frequency of each linear segment, |ΔB_j|/(2·ΔB·Δt_j) (1/(2·Δt_j) for a full-swing ramp), and b_peak = ΔB/2",
                         "properties": {
                             "f_min": { "type": "number", "description": "Lowest fitted frequency in Hz" },
                             "f_max": { "type": "number", "description": "Highest fitted frequency in Hz" },
@@ -150,10 +153,12 @@ pub(super) const DESCRIPTION: &str = "Inductor / transformer winding losses (mod
     I_k,rms²·F_R(k·f)) with the copper temperature coefficient and F_R(f) from a table (e.g. \
     field2d_rac_sweep f_r_table) or Dowell's foil model, for a DC, sine, explicit-harmonic or \
     buck triangle current. Give core, winding or both. Results: core {k_i, p_v_w_per_m3, \
-    p_core_w}; winding {rho_ohm_m, r_dc_ohm, i_rms_a, p_dc_w, p_ac_w, p_winding_w, \
+    p_core_w, f_eq_hz (triangle, piecewise_linear)}; winding {rho_ohm_m, r_dc_ohm, i_rms_a, p_dc_w, p_ac_w, p_winding_w, \
     harmonics[{n, f_hz, i_rms_a, f_r, p_w}], r_ac[{f_hz, f_r, r_ac_ohm}]}; total_w; warnings \
     (e.g. F_R table clamped, core outside the Steinmetz fit range of a library material or of \
-    core.fit_range). Units: W, W/m³, T, Hz, s, m, m³, Ω, Ω·m, A, °C, 1/K.";
+    core.fit_range; for a triangle or piecewise-linear flux the fit frequency range is checked \
+    at the iGSE equivalent frequency of each segment, listed in core.f_eq_hz). Units: W, W/m³, \
+    T, Hz, s, m, m³, Ω, Ω·m, A, °C, 1/K.";
 
 /// `magnetics_losses`.
 pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
@@ -171,12 +176,7 @@ pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
         let (r, p_core, fit) = core_result(c).map_err(|e| format!("core: {e}"))?;
         parts.p_core = p_core;
         out["core"] = r;
-        match fit {
-            FitCheck::Checked(w) => fit_warnings = w,
-            FitCheck::NotChecked(kind) => warnings.push(format!(
-                "core: the Steinmetz fit range was not checked for a {kind} flux (only sine)"
-            )),
-        }
+        fit_warnings = fit;
     }
     if let Some(w) = winding {
         let (model, t) = winding_model(w).map_err(|e| format!("winding: {e}"))?;
@@ -198,14 +198,6 @@ pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
     out["total_w"] = json!(total.total);
     out["warnings"] = json!(warnings);
     Ok(out)
-}
-
-/// Outcome of the Steinmetz fit-range check of a core block.
-enum FitCheck {
-    /// Checked (no range given counts as checked, without warnings).
-    Checked(Vec<LossWarning>),
-    /// A range was given but the flux kind (named) has no core check.
-    NotChecked(&'static str),
 }
 
 /// Steinmetz parameters and fit range of a core block: inline `steinmetz` (range from
@@ -257,8 +249,8 @@ fn core_material(c: &Value) -> Result<(SteinmetzParams, Option<SteinmetzFitRange
     Ok((sp, fit))
 }
 
-/// Core result block, the core loss in W and the fit-range check.
-fn core_result(c: &Value) -> Result<(Value, f64, FitCheck), String> {
+/// Core result block, the core loss in W and the fit-range warnings (empty without a range).
+fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
     let (sp, fit) = core_material(c)?;
     let t_core = match c.get("t_core") {
         None => None,
@@ -271,13 +263,41 @@ fn core_result(c: &Value) -> Result<(Value, f64, FitCheck), String> {
     let flux = c.get("flux").ok_or("missing object: flux")?;
     let fnum = |k: &str| num(flux, k, None).map_err(|e| format!("flux: {e}"));
     let ce = |e| core_error(e, &[]);
-    let loss = match flux.get("kind").and_then(Value::as_str) {
-        Some("sine") => sp
-            .core_loss_sine(fnum("f")?, fnum("b_peak")?, v_e)
-            .map_err(ce)?,
-        Some("triangle") => sp
-            .core_loss_triangle(fnum("f")?, fnum("delta_b")?, fnum("duty")?, v_e)
-            .map_err(ce)?,
+    // Without a core temperature the temperature bounds are not checked (the operating-point
+    // temperature then is irrelevant; any finite value).
+    let (fit, t_check) = match (fit, t_core) {
+        (Some(r), None) => (
+            Some(SteinmetzFitRange {
+                t_min: None,
+                t_max: None,
+                ..r
+            }),
+            20.0,
+        ),
+        (fit, t) => (fit, t.unwrap_or(20.0)),
+    };
+    // Core loss, fit-range warnings and, for linear segments, their iGSE equivalent
+    // frequencies in Hz (the frequencies the fit range is checked at).
+    let (loss, warnings, f_eq) = match flux.get("kind").and_then(Value::as_str) {
+        Some("sine") => {
+            let (f, b_peak) = (fnum("f")?, fnum("b_peak")?);
+            let loss = sp.core_loss_sine(f, b_peak, v_e).map_err(ce)?;
+            let w = match fit {
+                Some(r) => r.check(f, b_peak, t_check).map_err(ce)?,
+                None => Vec::new(),
+            };
+            (loss, w, None)
+        }
+        Some("triangle") => {
+            let (f, delta_b, duty) = (fnum("f")?, fnum("delta_b")?, fnum("duty")?);
+            let loss = sp.core_loss_triangle(f, delta_b, duty, v_e).map_err(ce)?;
+            let w = match fit {
+                Some(r) => r.check_triangle(f, delta_b, duty, t_check).map_err(ce)?,
+                None => Vec::new(),
+            };
+            let f_eq = triangle_equivalent_frequencies(f, duty).map_err(ce)?;
+            (loss, w, Some(f_eq.to_vec()))
+        }
         Some("piecewise_linear") => {
             let t = numbers(flux, "t").map_err(|e| format!("flux: {e}"))?;
             let b = numbers(flux, "b").map_err(|e| format!("flux: {e}"))?;
@@ -296,7 +316,13 @@ fn core_result(c: &Value) -> Result<(Value, f64, FitCheck), String> {
                 ));
             }
             // The core drops the closing point; the period is the span of the corner times.
-            sp.core_loss_closed_period(&t, &b, v_e).map_err(ce)?
+            let loss = sp.core_loss_closed_period(&t, &b, v_e).map_err(ce)?;
+            let w = match fit {
+                Some(r) => r.check_closed_period(&t, &b, t_check).map_err(ce)?,
+                None => Vec::new(),
+            };
+            let f_eq = closed_period_equivalent_frequencies(&t, &b).map_err(ce)?;
+            (loss, w, Some(f_eq))
         }
         other => {
             return Err(format!(
@@ -304,37 +330,15 @@ fn core_result(c: &Value) -> Result<(Value, f64, FitCheck), String> {
             ))
         }
     };
-    let kind = flux.get("kind").and_then(Value::as_str).unwrap_or_default();
-    let check = match (fit, kind) {
-        (None, _) => FitCheck::Checked(Vec::new()),
-        (Some(r), "sine") => {
-            // Without a core temperature the temperature bounds are not checked (the
-            // operating-point temperature then is irrelevant; any finite value).
-            let (r, t) = match t_core {
-                Some(t) => (r, t),
-                None => (
-                    SteinmetzFitRange {
-                        t_min: None,
-                        t_max: None,
-                        ..r
-                    },
-                    20.0,
-                ),
-            };
-            FitCheck::Checked(r.check(fnum("f")?, fnum("b_peak")?, t).map_err(ce)?)
-        }
-        (Some(_), "triangle") => FitCheck::NotChecked("triangle"),
-        (Some(_), _) => FitCheck::NotChecked("piecewise_linear"),
-    };
-    Ok((
-        json!({
-            "k_i": sp.k_i().map_err(ce)?,
-            "p_v_w_per_m3": loss.p_v,
-            "p_core_w": loss.p,
-        }),
-        loss.p,
-        check,
-    ))
+    let mut r = json!({
+        "k_i": sp.k_i().map_err(ce)?,
+        "p_v_w_per_m3": loss.p_v,
+        "p_core_w": loss.p,
+    });
+    if let Some(f_eq) = f_eq {
+        r["f_eq_hz"] = json!(f_eq);
+    }
+    Ok((r, loss.p, warnings))
 }
 
 /// Array of numbers `key` of `v`.
@@ -611,6 +615,42 @@ mod tests {
             .p_v_piecewise_linear(5e-6, &[0.0, 1.25e-6], &[-0.05, 0.05])
             .unwrap();
         assert_eq!(tri["core"]["p_v_w_per_m3"], json!(want));
+        // Sine results carry no segment frequencies.
+        let sine = call(
+            "magnetics_losses",
+            &core_args(json!({ "kind": "sine", "f": 1e5, "b_peak": 0.1 })),
+        )
+        .unwrap();
+        assert!(sine["core"].get("f_eq_hz").is_none());
+    }
+
+    #[test]
+    fn piecewise_linear_fit_range_checked_per_segment() {
+        // Period 5 µs: 1 → 2 µs rises by 0.12 T (ΔB = 0.12 T, full swing):
+        // f_eq = 1/(2·1 µs) = 500 kHz; 2 → 5 µs falls by 0.1 T: 0.1/(2·0.12·3 µs) ≈ 138.9 kHz;
+        // 5 → 6 µs rises by 0.02 T (closing): 0.02/(2·0.12·1 µs) ≈ 83.3 kHz.
+        let mut a = core_args(json!({ "kind": "piecewise_linear",
+            "t": [1e-6, 2e-6, 5e-6, 6e-6], "b": [0.0, 0.12, 0.02, 0.0] }));
+        a["core"]["fit_range"] = json!({ "f_min": 1e5, "f_max": 4e5, "t_max": 100.0 });
+        a["core"]["t_core"] = json!(110.0);
+        let r = call("magnetics_losses", &a).unwrap();
+        let f_eq = r["core"]["f_eq_hz"].as_array().unwrap();
+        assert_eq!(f_eq.len(), 3);
+        for (x, y) in f_eq.iter().zip([5e5, 1e5 / 0.72, 1e6 / 12.0]) {
+            assert!((x.as_f64().unwrap() / y - 1.0).abs() < 1e-12, "{x} vs {y}");
+        }
+        let w: Vec<&str> = r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        // 500 kHz above, 83.3 kHz below, 110 °C above; 138.9 kHz inside.
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w[0].contains("frequency 500000"), "{w:?}");
+        assert!(w[1].contains("frequency 83333"), "{w:?}");
+        assert!(w[2].contains("temperature"), "{w:?}");
+        assert!(w.iter().all(|w| !w.contains("not checked")));
     }
 
     fn winding_args(current: Value) -> Value {
@@ -851,12 +891,29 @@ mod tests {
             r["warnings"][0].as_str().unwrap().contains("temperature"),
             "{r}"
         );
-        // Triangle flux: not checked, said so.
-        let tri = json!({ "core": { "material": "example-ferrite", "v_e": 3e-6,
-            "flux": { "kind": "triangle", "f": 1e5, "delta_b": 0.2, "duty": 0.5 } } });
-        let r = call("magnetics_losses", &tri).unwrap();
+        // Triangle flux: checked at the ramps' equivalent frequencies f/(2D), f/(2(1 − D)).
+        // D = 0.5 at 100 kHz: both 100 kHz, B̂ = 0.1 T, inside 20 … 500 kHz, 0.02 … 0.3 T.
+        let tri = |duty: f64| {
+            json!({ "core": { "material": "example-ferrite", "v_e": 3e-6,
+                "flux": { "kind": "triangle", "f": 1e5, "delta_b": 0.2, "duty": duty } } })
+        };
+        let r = call("magnetics_losses", &tri(0.5)).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert_eq!(r["core"]["f_eq_hz"], json!([1e5, 1e5]));
+        // D = 0.05: the rise at 100 kHz/(2·0.05) = 1 MHz is above 500 kHz; the fall at
+        // 100 kHz/1.9 ≈ 52.6 kHz is inside.
+        let r = call("magnetics_losses", &tri(0.05)).unwrap();
+        let w = fit.check_triangle(1e5, 0.2, 0.05, 20.0).unwrap();
+        assert_eq!(w.len(), 1);
+        assert_eq!(
+            r["warnings"],
+            json!([jouleon_io::loss_warning_message(&w[0])])
+        );
         assert!(
-            r["warnings"][0].as_str().unwrap().contains("not checked"),
+            r["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("frequency 1000000 Hz"),
             "{r}"
         );
         // Exactly one of steinmetz and material.
