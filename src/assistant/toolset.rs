@@ -139,7 +139,8 @@ const COMPACT: &[CompactTool] = &[
         name: "propose_component",
         description: "Turn values read from a datasheet excerpt into an unconfirmed import \
                       candidate. Give every value with unit, page and verbatim quote; never \
-                      guess. Nothing is saved: the user confirms in the import dialog.",
+                      guess. Nothing is saved: the user confirms in the import dialog. Units: \
+                      as printed (mΩ, nC, µJ, K/W); the tool converts to SI.",
         drop: &[],
     },
 ];
