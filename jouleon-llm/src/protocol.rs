@@ -24,9 +24,10 @@ use std::fmt::Write as _;
 /// Instructions appended to the system prompt: the reply format and the list of tools.
 ///
 /// Each tool is listed with its name, description (which states the units) and its input schema
-/// as compact JSON, without top-level combinators ([`ToolSpec::client_input_schema`]): the
-/// template conditions they hold are long, the descriptions state them and the grammar
-/// ([`grammar_for`]) enforces them, so the prompt stays short for an 8k context.
+/// as compact JSON, without top-level combinators ([`ToolSpec::client_input_schema`]) and
+/// without `allOf` conditions at any depth: the template and kind conditions they hold are
+/// long, the descriptions state them and the grammar ([`grammar_for`]) enforces them, so the
+/// prompt stays short for an 8k context.
 pub fn instructions(tools: &[ToolSpec]) -> String {
     let mut s = String::from(
         "Reply with exactly one JSON object and nothing else.\n\
@@ -49,10 +50,24 @@ pub fn instructions(tools: &[ToolSpec]) -> String {
             "\n\n## {}\n{}\nInput schema: {}",
             t.name,
             t.description,
-            t.client_input_schema()
+            without_all_of(t.client_input_schema())
         );
     }
     s
+}
+
+/// `schema` without `allOf` members at any depth (see [`instructions`]).
+fn without_all_of(schema: Value) -> Value {
+    match schema {
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .filter(|(k, _)| k != "allOf")
+                .map(|(k, v)| (k, without_all_of(v)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().map(without_all_of).collect()),
+        other => other,
+    }
 }
 
 /// One message of a flattened conversation for a chat template.
@@ -1148,7 +1163,7 @@ mod tests {
     fn grammar_enforces_one_of_steinmetz_and_material() {
         use crate::gbnf_match::Gbnf;
         let g = Gbnf::parse(&grammar_for(&[real_spec("magnetics_losses")], true));
-        let flux = r#""flux":{"kind":"sine","b_peak":0.1,"f":1e5}"#;
+        let flux = r#""flux":{"kind":"sine","f":1e5,"b_peak":0.1}"#;
         let st = r#""steinmetz":{"k":1.5,"alpha":1.4,"beta":2.5}"#;
         let mat = r#""material":"example-ferrite""#;
         let ok = |core: &str| {
@@ -1162,6 +1177,30 @@ mod tests {
         assert!(!ok(""));
         assert!(!ok(&format!(",{st},{mat}")));
         assert!(!ok(&format!(",{mat},{st}")));
+    }
+
+    /// Kind-dependent fields of a current waveform (V1-AI-01 eval: the model left out `duty`).
+    #[test]
+    fn grammar_enforces_current_kind_fields() {
+        use crate::gbnf_match::Gbnf;
+        let g = Gbnf::parse(&grammar_for(&[real_spec("magnetics_losses")], true));
+        let ok = |current: &str| {
+            g.accepts(&call_json(
+                "magnetics_losses",
+                &format!(
+                    r#"{{"winding":{{"r_dc_20":0.01,"conductor":"copper","t_winding":80,"current":{current}}}}}"#
+                ),
+            ))
+        };
+        assert!(ok(
+            r#"{"kind":"triangle","delta_i":4,"duty":0.25,"f":2e5,"i_dc":10}"#
+        ));
+        assert!(!ok(r#"{"kind":"triangle","delta_i":4,"f":2e5,"i_dc":10}"#));
+        assert!(ok(r#"{"kind":"dc","i":10}"#));
+        assert!(!ok(r#"{"kind":"dc"}"#));
+        let i = instructions(&[real_spec("magnetics_losses")]);
+        assert!(!i.contains("allOf"), "{i}");
+        assert!(i.contains("oneOf"));
     }
 
     #[test]
