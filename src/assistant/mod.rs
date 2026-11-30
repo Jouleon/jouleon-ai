@@ -18,6 +18,10 @@
 //!   message must be a tool call ([`GenerateOptions::require_tool_call`]). If the model reports
 //!   that no tool fits ([`crate::NO_TOOL`]), the loop answers with a short hint
 //!   ([`Language::no_tool_answer`]) instead of letting the model answer from memory.
+//! - After a failed tool call the next turn must again be a tool call (at most [`MAX_REPAIRS`]
+//!   times per message), so the model repairs its arguments with the hint of
+//!   [`tool_error_hint`] instead of answering with the error. If it reports no suitable tool in
+//!   such a turn, it is asked again without the constraint and answers from what it has.
 //! - An answer that presents a tool result although no tool was called for this message
 //!   ([`looks_like_invented_tool_result`]) is discarded ([`AssistantEvent::Retry`]); the model
 //!   is asked once more with a hint, then the turn fails with
@@ -47,6 +51,10 @@ pub use toolset::{ToolSet, COMPACT_TOOLS};
 
 use crate::tools::{self, ToolSpec};
 use crate::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Role, ToolCall, NO_TOOL};
+
+/// With [`AssistantConfig::require_first_tool_call`], the turn after a failed tool call must
+/// again call a tool (or report that none fits), at most this many times per user message.
+pub const MAX_REPAIRS: usize = 2;
 
 /// Default [`AssistantConfig::max_steps`]: model turns per user message.
 pub const DEFAULT_MAX_STEPS: usize = 8;
@@ -353,6 +361,7 @@ impl Assistant {
         let mut records = Vec::new();
         let mut require_tool = self.config.require_first_tool_call && !self.specs.is_empty();
         let mut retried = false;
+        let mut repairs = 0;
         for step in 1..=self.config.max_steps.max(1) {
             if self.cancel.is_cancelled() {
                 return Err(AssistantError::Cancelled);
@@ -380,6 +389,11 @@ impl Assistant {
                 return Err(AssistantError::Cancelled);
             }
             if let Some(no_tool) = turn.tool_calls.iter().find(|c| c.name == NO_TOOL) {
+                if !records.is_empty() {
+                    // After tool calls (a repair turn) "no tool" means the model gives up on
+                    // repairing: let it answer from the results and errors it has.
+                    continue;
+                }
                 let reason = no_tool.arguments["reason"].as_str().unwrap_or_default();
                 let text = self.config.language.no_tool_answer(reason);
                 self.messages
@@ -428,8 +442,10 @@ impl Assistant {
                     steps: step,
                 });
             }
+            let mut failed = false;
             for call in turn.tool_calls {
                 let record = self.execute(call, observer)?;
+                failed |= record.result.is_err();
                 let content = match &record.result {
                     Ok(v) => v.clone(),
                     Err(e) => match self
@@ -450,6 +466,12 @@ impl Assistant {
                     raw: None,
                 });
                 records.push(record);
+            }
+            // A failed call usually has a fixable argument (the hint says which): make the model
+            // repair it instead of answering with the error, at most MAX_REPAIRS times.
+            if failed && repairs < MAX_REPAIRS && self.config.require_first_tool_call {
+                repairs += 1;
+                require_tool = true;
             }
         }
         Err(AssistantError::StepLimit {

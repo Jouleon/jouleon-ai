@@ -519,3 +519,48 @@ fn tool_errors_reach_the_model_with_a_hint_and_the_user_unchanged() {
         .unwrap()
         .starts_with("geometry.r_return is required here"));
 }
+
+#[test]
+fn failed_tool_calls_are_repaired_with_a_forced_call_at_most_twice() {
+    let bad = json!({"template": "busbar", "geometry": {"width": 0.01, "thickness": 0.002},
+                     "materials": {"sigma": 5.8e7}, "frequencies": [0]});
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call("field2d_extract_rl", bad.clone()),
+        ScriptedTurn::call("field2d_extract_rl", bad.clone()),
+        ScriptedTurn::call("field2d_extract_rl", bad),
+        ScriptedTurn::text("The return radius is missing."),
+    ]);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    a.run_turn("busbar R?", &mut |_| true).unwrap();
+    let forced: Vec<bool> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.options.require_tool_call)
+        .collect();
+    assert_eq!(forced, [true, true, true, false]);
+}
+
+#[test]
+fn no_tool_in_a_repair_turn_lets_the_model_answer() {
+    let bad = json!({"template": "busbar", "geometry": {"width": 0.01, "thickness": 0.002},
+                     "materials": {"sigma": 5.8e7}, "frequencies": [0]});
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call("field2d_extract_rl", bad),
+        ScriptedTurn::call(crate::NO_TOOL, json!({"reason": "cannot fix"})),
+        ScriptedTurn::text("The tool needs the return radius r_return."),
+    ]);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    let answer = a.run_turn("busbar R?", &mut |_| true).unwrap();
+    assert_eq!(answer.text, "The tool needs the return radius r_return.");
+    assert_eq!(answer.steps, 3);
+    let forced: Vec<bool> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.options.require_tool_call)
+        .collect();
+    assert_eq!(forced, [true, true, false]);
+}
