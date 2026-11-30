@@ -298,7 +298,11 @@ fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
             };
             let f_eq = triangle_equivalent_frequencies(f, duty).map_err(ce)?;
             // A zero swing has no ramps and is not frequency-checked (as in the core).
-            let f_eq = if delta_b == 0.0 { Vec::new() } else { f_eq.to_vec() };
+            let f_eq = if delta_b == 0.0 {
+                Vec::new()
+            } else {
+                f_eq.to_vec()
+            };
             (loss, w, Some(f_eq))
         }
         Some("piecewise_linear") => {
@@ -651,7 +655,10 @@ mod tests {
         // 500 kHz above 400 kHz, 125 kHz below 130 kHz, 110 °C above 100 °C.
         assert_eq!(w.len(), 3, "{w:?}");
         assert!(w[0].contains("frequency 500000"), "{w:?}");
-        assert!(w[1].contains("frequency 12499") || w[1].contains("frequency 125000"), "{w:?}");
+        assert!(
+            w[1].contains("frequency 12499") || w[1].contains("frequency 125000"),
+            "{w:?}"
+        );
         assert!(w[2].contains("temperature"), "{w:?}");
         assert!(w.iter().all(|w| !w.contains("not checked")));
         // A triangle without swing has no ramps (P2 of the P6-CORE-01 review).
