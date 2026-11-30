@@ -311,3 +311,256 @@ fn raw_backend_content_is_kept_in_the_conversation() {
     a.run_turn("hi", &mut |_| true).unwrap();
     assert_eq!(a.messages()[2].raw, Some(json!([{ "type": "thinking" }])));
 }
+
+#[test]
+fn local_config_requires_a_tool_call_only_in_the_first_turn() {
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call("list_components", json!({})),
+        ScriptedTurn::text("Here is the list."),
+        ScriptedTurn::call("list_components", json!({})),
+        ScriptedTurn::text("Same list."),
+    ]);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    a.run_turn("list", &mut |_| true).unwrap();
+    a.run_turn("again", &mut |_| true).unwrap();
+    let forced: Vec<bool> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.options.require_tool_call)
+        .collect();
+    // First turn after each user message only.
+    assert_eq!(forced, [true, false, true, false]);
+}
+
+#[test]
+fn cloud_config_never_requires_a_tool_call() {
+    let backend = ScriptedBackend::new(vec![ScriptedTurn::text("Hi.")]).with_local(false);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::cloud(Language::English));
+    a.run_turn("hello", &mut |_| true).unwrap();
+    assert!(!log.lock().unwrap()[0].options.require_tool_call);
+}
+
+#[test]
+fn no_suitable_tool_gives_a_short_hint_without_numbers() {
+    let backend = ScriptedBackend::new(vec![ScriptedTurn::call(
+        crate::NO_TOOL,
+        json!({"reason": "weather question"}),
+    )]);
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::German));
+    let mut events = Vec::new();
+    let answer = a
+        .run_turn("Wie wird das Wetter?", &mut collect(&mut events))
+        .unwrap();
+    assert!(answer
+        .text
+        .starts_with("Dafür passt kein Jouleon-Werkzeug (weather question)"));
+    assert!(answer.tool_calls.is_empty());
+    assert!(answer.unverified_numbers.is_empty());
+    // The pseudo tool is never executed.
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, AssistantEvent::ToolCallStarted { .. })));
+    let last = a.messages().last().unwrap();
+    assert_eq!(last.role, Role::Assistant);
+    assert!(last.tool_calls.is_empty());
+}
+
+#[test]
+fn invented_tool_result_is_retried_once_with_a_hint() {
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::text("Tool result: buck_losses total 12.3 W"),
+        ScriptedTurn::call("list_components", json!({})),
+        ScriptedTurn::text("The library lists the parts."),
+    ]);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    let mut events = Vec::new();
+    let answer = a
+        .run_turn("Which parts?", &mut collect(&mut events))
+        .unwrap();
+    assert_eq!(answer.text, "The library lists the parts.");
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AssistantEvent::Retry { .. })));
+    // The invented text is not in the conversation; the hint is, and the retry is forced.
+    assert!(!a.messages().iter().any(|m| m.content.contains("12.3")));
+    assert!(a
+        .messages()
+        .iter()
+        .any(|m| m.role == Role::User && m.content.starts_with("Jouleon: your last reply")));
+    let forced: Vec<bool> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.options.require_tool_call)
+        .collect();
+    assert_eq!(forced, [true, true, false]);
+}
+
+#[test]
+fn invented_tool_result_twice_is_an_error() {
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::text("{\"losses\": 16.32}"),
+        ScriptedTurn::text("Tool-Ergebnis: 16.32 W"),
+    ]);
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::German));
+    let err = a.run_turn("Verluste?", &mut |_| true).unwrap_err();
+    assert_eq!(err, AssistantError::InventedToolResult);
+    // Rolled back to the system prompt.
+    assert_eq!(a.messages().len(), 1);
+}
+
+#[test]
+fn tool_result_wording_after_a_real_call_is_accepted() {
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call("list_components", json!({})),
+        ScriptedTurn::text("The tool result lists the parts."),
+    ]);
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    let answer = a.run_turn("parts?", &mut |_| true).unwrap();
+    assert_eq!(answer.text, "The tool result lists the parts.");
+}
+
+#[test]
+fn invented_tool_result_detection() {
+    for t in [
+        "Tool result: 3 W",
+        "  {\"a\": 1}",
+        "[1, 2]",
+        "Laut Tool-Ergebnis sind es 3 W",
+        "Das Werkzeugergebnis lautet",
+        "TOOL OUTPUT: x",
+    ] {
+        assert!(looks_like_invented_tool_result(t), "{t}");
+    }
+    for t in [
+        "No tool fits this question.",
+        "Die Verluste hängen von R_DS(on) ab.",
+        "",
+    ] {
+        assert!(!looks_like_invented_tool_result(t), "{t}");
+    }
+}
+
+fn spec(name: &str) -> ToolSpec {
+    tools::specs().into_iter().find(|s| s.name == name).unwrap()
+}
+
+#[test]
+fn hints_for_missing_arguments_name_the_field_and_its_unit() {
+    let h = tool_error_hint(
+        &spec("field2d_extract_rl"),
+        "geometry: missing number: r_return",
+    )
+    .unwrap();
+    assert!(h.starts_with("geometry.r_return is required here ("), "{h}");
+    assert!(
+        h.contains("radius of the coaxial thin return conductor"),
+        "{h}"
+    );
+    assert!(h.contains(" in m"), "{h}");
+    assert!(
+        h.contains("add \"r_return\": <value> to \"geometry\""),
+        "{h}"
+    );
+    let h = tool_error_hint(
+        &spec("field2d_extract_rl"),
+        "materials: missing number: sigma",
+    )
+    .unwrap();
+    assert!(h.contains("materials.sigma"), "{h}");
+    assert!(h.contains("S/m"), "{h}");
+    let h = tool_error_hint(
+        &spec("magnetics_losses"),
+        "core: give steinmetz or material, not both",
+    )
+    .unwrap();
+    assert!(
+        h.starts_with("Pass only one of steinmetz and material"),
+        "{h}"
+    );
+    let h = tool_error_hint(
+        &spec("buck_thermal"),
+        "give either high_side_id or high_side, not both",
+    )
+    .unwrap();
+    assert!(
+        h.starts_with("Pass only one of high_side_id and high_side"),
+        "{h}"
+    );
+    assert_eq!(
+        tool_error_hint(&spec("buck_losses"), "v_in must be > 0"),
+        None
+    );
+}
+
+#[test]
+fn tool_errors_reach_the_model_with_a_hint_and_the_user_unchanged() {
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call(
+            "field2d_extract_rl",
+            json!({"template": "busbar", "geometry": {"width": 0.01, "thickness": 0.002},
+                   "materials": {"sigma": 5.8e7}, "frequencies": [0]}),
+        ),
+        ScriptedTurn::text("The radius of the return conductor is missing."),
+    ]);
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    let answer = a.run_turn("busbar R?", &mut |_| true).unwrap();
+    let err = answer.tool_calls[0].result.clone().unwrap_err();
+    assert!(err.contains("missing number: r_return"), "{err}");
+    assert!(!err.contains("hint"));
+    let to_model = last_tool_result(a.messages());
+    assert_eq!(to_model["error"], json!(err));
+    assert!(to_model["hint"]
+        .as_str()
+        .unwrap()
+        .starts_with("geometry.r_return is required here"));
+}
+
+#[test]
+fn failed_tool_calls_are_repaired_with_a_forced_call_at_most_twice() {
+    let bad = json!({"template": "busbar", "geometry": {"width": 0.01, "thickness": 0.002},
+                     "materials": {"sigma": 5.8e7}, "frequencies": [0]});
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call("field2d_extract_rl", bad.clone()),
+        ScriptedTurn::call("field2d_extract_rl", bad.clone()),
+        ScriptedTurn::call("field2d_extract_rl", bad),
+        ScriptedTurn::text("The return radius is missing."),
+    ]);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    a.run_turn("busbar R?", &mut |_| true).unwrap();
+    let forced: Vec<bool> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.options.require_tool_call)
+        .collect();
+    assert_eq!(forced, [true, true, true, false]);
+}
+
+#[test]
+fn no_tool_in_a_repair_turn_lets_the_model_answer() {
+    let bad = json!({"template": "busbar", "geometry": {"width": 0.01, "thickness": 0.002},
+                     "materials": {"sigma": 5.8e7}, "frequencies": [0]});
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call("field2d_extract_rl", bad),
+        ScriptedTurn::call(crate::NO_TOOL, json!({"reason": "cannot fix"})),
+        ScriptedTurn::text("The tool needs the return radius r_return."),
+    ]);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+    let answer = a.run_turn("busbar R?", &mut |_| true).unwrap();
+    assert_eq!(answer.text, "The tool needs the return radius r_return.");
+    assert_eq!(answer.steps, 3);
+    let forced: Vec<bool> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.options.require_tool_call)
+        .collect();
+    assert_eq!(forced, [true, true, false]);
+}

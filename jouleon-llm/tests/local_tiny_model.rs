@@ -16,12 +16,27 @@ fn model_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny-llama.gguf")
 }
 
+/// Options for the grammar tests. The random-weight model produces noise: these tests check
+/// what the grammar guarantees, so the repetition penalty and the loop stop (both sampler
+/// features, tested in `loop_stop_*` below) are off; with them the noise often never closes its
+/// JSON within max_tokens or is stopped as a loop.
 fn options(seed: u32) -> LocalOptions {
     LocalOptions {
-        n_ctx: 2048,
+        // Prompt (~950 tokens with the protocol instructions) + max_tokens 1200 of the tests.
+        n_ctx: 4096,
         n_threads: 2,
         seed,
+        repeat_penalty: 1.0,
+        stop_on_loop: false,
         ..LocalOptions::default()
+    }
+}
+
+fn greedy() -> GenerateOptions {
+    GenerateOptions {
+        max_tokens: 1200,
+        temperature: 0.0,
+        ..GenerateOptions::default()
     }
 }
 
@@ -90,6 +105,7 @@ fn grammar_constrained_generation_yields_valid_turns() {
         let opts = GenerateOptions {
             max_tokens: 1200,
             temperature,
+            ..GenerateOptions::default()
         };
         let mut streamed = String::new();
         let turn = backend
@@ -166,6 +182,7 @@ fn cancel_stops_an_answer() {
     let opts = GenerateOptions {
         max_tokens: 1200,
         temperature: 1.0,
+        ..GenerateOptions::default()
     };
     let mut seen = 0;
     let res = backend.next_turn(&conversation(), &[], &opts, &mut |_| {
@@ -211,6 +228,7 @@ fn turn_numbering_continues_after_earlier_calls() {
             &GenerateOptions {
                 max_tokens: 1200,
                 temperature: 0.0,
+                ..GenerateOptions::default()
             },
             &mut |_| true,
         )
@@ -219,5 +237,104 @@ fn turn_numbering_continues_after_earlier_calls() {
         assert_eq!(c.id, "call_2");
         assert_eq!(c.name, "list_components");
         let _: &Value = &c.arguments;
+    }
+}
+
+#[test]
+fn loop_stop_ends_a_looping_reply_early() {
+    // With greedy sampling and no penalty the noise model falls into a loop on this short
+    // prompt: without the loop stop it runs into max_tokens, with it the reply ends early with
+    // an error that says why.
+    let msgs = vec![
+        ChatMessage::text(Role::System, "You are Jouleon's assistant."),
+        ChatMessage::text(Role::User, "Losses?"),
+    ];
+    let run = |stop_on_loop: bool| {
+        let mut b = LocalBackend::load(
+            model_path(),
+            LocalOptions {
+                stop_on_loop,
+                ..options(7)
+            },
+        )
+        .unwrap();
+        let mut streamed = 0usize;
+        let r = b.next_turn(&msgs, &tools(), &greedy(), &mut |t| {
+            streamed += t.len();
+            true
+        });
+        r.unwrap_err()
+    };
+    let without = run(false);
+    assert!(
+        matches!(&without, LlmError::Backend(m) if m.contains("truncated after 1200 tokens")),
+        "{without:?}"
+    );
+    let with = run(true);
+    assert!(
+        matches!(&with, LlmError::Backend(m) if m.contains("repeats itself")),
+        "{with:?}"
+    );
+}
+
+#[test]
+fn required_tool_call_never_yields_an_answer() {
+    let tools = tools();
+    let mut backend = LocalBackend::load(model_path(), options(5)).unwrap();
+    for temperature in [0.0, 0.8, 1.0, 1.5] {
+        let opts = GenerateOptions {
+            max_tokens: 1200,
+            temperature,
+            require_tool_call: true,
+        };
+        let mut streamed = String::new();
+        let turn = backend
+            .next_turn(&conversation(), &tools, &opts, &mut |t| {
+                streamed.push_str(t);
+                true
+            })
+            .unwrap_or_else(|e| panic!("temperature {temperature}: {e}"));
+        assert!(turn.text.is_empty(), "{turn:?}");
+        assert!(streamed.is_empty());
+        assert_eq!(turn.tool_calls.len(), 1);
+        let name = turn.tool_calls[0].name.as_str();
+        assert!(
+            ["buck_losses", "list_components", jouleon_ai::NO_TOOL].contains(&name),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn kv_cache_reuse_gives_the_same_reply_as_a_fresh_context() {
+    // Greedy decoding is deterministic, so a backend that reuses its cache must reply exactly
+    // like a freshly loaded one: for the same conversation twice, for a grown conversation and
+    // for a conversation that shares only the system prompt.
+    let tools = tools();
+    let first = conversation();
+    let mut grown = first.clone();
+    let mut call = ChatMessage::text(Role::Assistant, "");
+    call.tool_calls = vec![jouleon_ai::ToolCall {
+        id: "call_1".into(),
+        name: "list_components".into(),
+        arguments: json!({}),
+    }];
+    grown.push(call);
+    let mut result = ChatMessage::text(Role::Tool, r#"[{"id":"example-si-100v"}]"#);
+    result.tool_call_id = Some("call_1".into());
+    grown.push(result);
+    let other = vec![
+        ChatMessage::text(Role::System, "You are Jouleon's assistant."),
+        ChatMessage::text(Role::User, "Which components are there?"),
+    ];
+    let fresh = |msgs: &[ChatMessage]| {
+        let mut b = LocalBackend::load(model_path(), options(9)).unwrap();
+        b.next_turn(msgs, &tools, &greedy(), &mut |_| true)
+    };
+    let mut reused = LocalBackend::load(model_path(), options(9)).unwrap();
+    for msgs in [&first, &first, &grown, &other, &first] {
+        let a = reused.next_turn(msgs, &tools, &greedy(), &mut |_| true);
+        let b = fresh(msgs);
+        assert_eq!(a, b);
     }
 }

@@ -655,6 +655,7 @@ mod tests {
             &GenerateOptions {
                 max_tokens: 100,
                 temperature: 0.7,
+                ..GenerateOptions::default()
             },
         );
         assert_eq!(body["model"], "claude-opus-5-5");

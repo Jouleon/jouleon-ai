@@ -44,6 +44,50 @@ impl Language {
     }
 }
 
+impl Language {
+    /// Answer when the model reports that no tool fits a message that required a tool call
+    /// ([`crate::NO_TOOL`]). `reason` is the model's own short reason; it is quoted, not trusted.
+    pub fn no_tool_answer(self, reason: &str) -> String {
+        let reason = reason.trim();
+        match self {
+            Language::English if reason.is_empty() => "No Jouleon tool fits this request, so I \
+                 cannot give numbers for it. Please ask about losses, temperatures, thermal \
+                 impedances, components, magnetics or 2D fields."
+                .into(),
+            Language::English => format!(
+                "No Jouleon tool fits this request ({reason}), so I cannot give numbers for it. \
+                 Please ask about losses, temperatures, thermal impedances, components, \
+                 magnetics or 2D fields."
+            ),
+            Language::German if reason.is_empty() => "Dafür passt kein Jouleon-Werkzeug, \
+                 deshalb kann ich keine Zahlen dazu nennen. Frag nach Verlusten, Temperaturen, \
+                 thermischen Impedanzen, Bauteilen, Magnetik oder 2D-Feldern."
+                .into(),
+            Language::German => format!(
+                "Dafür passt kein Jouleon-Werkzeug ({reason}), deshalb kann ich keine Zahlen \
+                 dazu nennen. Frag nach Verlusten, Temperaturen, thermischen Impedanzen, \
+                 Bauteilen, Magnetik oder 2D-Feldern."
+            ),
+        }
+    }
+
+    /// Message to the model after it wrote a tool result without calling a tool.
+    pub fn invented_tool_result_hint(self) -> &'static str {
+        match self {
+            Language::English => {
+                "Jouleon: your last reply contained a tool result, but you did \
+                 not call a tool. Only Jouleon runs tools and writes their results. Call the \
+                 matching tool now with the values from my message."
+            }
+            Language::German => {
+                "Jouleon: Deine letzte Antwort enthielt ein Tool-Ergebnis, ohne \
+                 dass du ein Tool aufgerufen hast. Nur Jouleon führt Tools aus und schreibt ihre \
+                 Ergebnisse. Rufe jetzt das passende Tool mit den Werten aus meiner Nachricht auf."
+            }
+        }
+    }
+}
+
 /// English system prompt.
 pub const SYSTEM_PROMPT_EN: &str = "\
 You are the assistant of Jouleon, a loss and thermal simulation tool for power electronics.
