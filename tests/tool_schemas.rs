@@ -495,8 +495,19 @@ fn client_schemas_have_no_top_level_combinators() {
 #[test]
 fn template_requirements_and_steinmetz_one_of_are_in_the_schemas() {
     let specs = tools::specs();
-    let get = |n: &str| specs.iter().find(|s| s.name == n).unwrap().input_schema.clone();
-    for tool in ["field2d_extract_rl", "field2d_rac_sweep", "field2d_field_map"] {
+    let get = |n: &str| {
+        specs
+            .iter()
+            .find(|s| s.name == n)
+            .unwrap()
+            .input_schema
+            .clone()
+    };
+    for tool in [
+        "field2d_extract_rl",
+        "field2d_rac_sweep",
+        "field2d_field_map",
+    ] {
         let s = get(tool);
         let busbar = s["allOf"]
             .as_array()

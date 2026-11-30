@@ -1,0 +1,244 @@
+//! The open project as assistant context (task V1-AI-01): a bounded summary for the system
+//! prompt and the tool specs of a session that has a project.
+//!
+//! The summary only copies values from the project JSON (names, ids, the operating point as
+//! written); nothing is computed. It is cut at [`PROJECT_SUMMARY_MAX_CHARS`] so a large project
+//! does not fill a small model's context; the full project reaches the tools through
+//! [`crate::tools::ToolContext`].
+
+use serde_json::Value;
+
+use super::Language;
+use crate::tools::{ToolContext, ToolSpec};
+
+/// Largest length of the project summary in the system prompt, in characters (Unicode scalar
+/// values).
+pub const PROJECT_SUMMARY_MAX_CHARS: usize = 1_200;
+
+/// Largest length of one value or list in the summary, in characters.
+const ITEM_MAX_CHARS: usize = 300;
+
+/// Tools that take the open project when their `project` argument is omitted.
+pub const PROJECT_TOOLS: [&str; 2] = ["validate_project", "evaluate_project"];
+
+/// `specs` for a session with an open project: `project` of [`PROJECT_TOOLS`] becomes
+/// optional and its description says that omitting it uses the open project. Other tools are
+/// unchanged.
+pub fn specs_with_project(mut specs: Vec<ToolSpec>) -> Vec<ToolSpec> {
+    for spec in specs.iter_mut().filter(|s| PROJECT_TOOLS.contains(&s.name)) {
+        let schema = &mut spec.input_schema;
+        if let Some(Value::Array(required)) = schema.get_mut("required") {
+            required.retain(|r| r != "project");
+        }
+        if let Some(Value::Object(p)) = schema
+            .get_mut("properties")
+            .and_then(|p| p.get_mut("project"))
+        {
+            p.insert(
+                "description".into(),
+                Value::from(
+                    "Omit this to use the project that is open in Jouleon (see the system \
+                     prompt). Only for another project: its JSON object (.jouleon file), \
+                     unchanged, numbers in SI units (V, A, H, Hz, °C, K/W, s)",
+                ),
+            );
+        }
+    }
+    specs
+}
+
+/// Cuts `s` to at most `max` characters, marking a cut with `…`.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// A scalar JSON value as written in the file (strings without quotes).
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// `key = value` of the scalar members of an object: `type` first, then by key.
+fn members(v: &Value) -> String {
+    let Some(o) = v.as_object() else {
+        return String::new();
+    };
+    let mut items: Vec<(&String, String)> = o
+        .iter()
+        .filter_map(|(k, x)| scalar(x).map(|s| (k, s)))
+        .collect();
+    items.sort_by_key(|(k, _)| (k.as_str() != "type", k.as_str()));
+    items
+        .iter()
+        .map(|(k, s)| format!("{k} = {s}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The summary of the open project for the system prompt, at most
+/// [`PROJECT_SUMMARY_MAX_CHARS`] characters: name and format version, study type and its
+/// scalar settings (operating point as written, SI units), parts with their library ids,
+/// thermal setup, embedded components, and how to evaluate it.
+pub fn project_summary(ctx: &ToolContext, language: Language) -> Option<String> {
+    let p = ctx.project.as_ref()?;
+    let mut lines = Vec::new();
+    let name = p.get("name").and_then(scalar).unwrap_or_default();
+    let version = p.get("format_version").and_then(scalar).unwrap_or_default();
+    lines.push(match language {
+        Language::English => format!(
+            "Open project in Jouleon: \"{}\" (format_version {version}). Its numbers are in SI \
+             units (V, A, H, Hz, °C, K/W).",
+            clip(&name, 120)
+        ),
+        Language::German => format!(
+            "In Jouleon geöffnetes Projekt: \"{}\" (format_version {version}). Seine Zahlen \
+             sind in SI-Einheiten (V, A, H, Hz, °C, K/W).",
+            clip(&name, 120)
+        ),
+    });
+    if let Some(study) = p.get("study") {
+        let mut s = members(study);
+        if let Some(op) = study.get("operating_point") {
+            s.push_str(&format!("; operating_point: {}", members(op)));
+        }
+        lines.push(format!("study: {}", clip(&s, ITEM_MAX_CHARS)));
+    }
+    if let Some(parts) = p.get("parts").and_then(Value::as_array) {
+        let list: Vec<String> = parts
+            .iter()
+            .map(|part| {
+                let id = part.get("id").and_then(scalar).unwrap_or_default();
+                let lib = part.get("library_id").and_then(scalar).unwrap_or_default();
+                let kind = part.get("kind").and_then(scalar).unwrap_or_default();
+                format!("{id} = {lib} ({kind})")
+            })
+            .collect();
+        lines.push(format!("parts: {}", clip(&list.join(", "), ITEM_MAX_CHARS)));
+    }
+    if let Some(thermal) = p.get("thermal") {
+        lines.push(format!(
+            "thermal: {}",
+            clip(&members(thermal), ITEM_MAX_CHARS)
+        ));
+    }
+    let components: Vec<String> = ctx
+        .components
+        .parts
+        .iter()
+        .map(|s| format!("{} (mosfet)", s.id))
+        .chain(
+            ctx.components
+                .igbts
+                .iter()
+                .map(|r| format!("{} (igbt)", r.id)),
+        )
+        .collect();
+    if !components.is_empty() {
+        lines.push(format!(
+            "components embedded in the project (list_components / get_component): {}",
+            clip(&components.join(", "), ITEM_MAX_CHARS)
+        ));
+    }
+    let how = match language {
+        Language::English => {
+            "To evaluate or check this project, call evaluate_project or validate_project \
+             without the project argument."
+        }
+        Language::German => {
+            "Um dieses Projekt auszuwerten oder zu prüfen, rufe evaluate_project oder \
+             validate_project ohne das Argument project auf."
+        }
+    };
+    // The instruction line always survives the cut.
+    let budget = PROJECT_SUMMARY_MAX_CHARS - how.chars().count() - 1;
+    let body = clip(&lines.join("\n"), budget);
+    Some(format!("{body}\n{how}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools;
+    use serde_json::json;
+
+    fn project() -> Value {
+        json!({
+            "format_version": 6, "name": "Half bridge", "units": "si",
+            "parts": [
+                { "id": "high_side", "library_id": "example-sic-1200v", "kind": "mosfet" },
+                { "id": "low_side", "library_id": "example-sic-1200v", "kind": "mosfet" }
+            ],
+            "thermal": { "type": "per_device", "t_ambient": 40.0,
+                         "devices": [{ "part": "high_side", "r_case_ambient": 1.0 }] },
+            "study": { "type": "half_bridge",
+                       "operating_point": { "v_dc": 800.0, "v_out": 400.0, "f_sw": 50000.0 },
+                       "high_side": "high_side", "low_side": "low_side" }
+        })
+    }
+
+    #[test]
+    fn summary_quotes_the_project() {
+        let ctx = ToolContext::with_project(project()).unwrap();
+        let s = project_summary(&ctx, Language::English).unwrap();
+        for want in [
+            "\"Half bridge\" (format_version 6)",
+            "study: type = half_bridge, high_side = high_side, low_side = low_side; \
+             operating_point: f_sw = 50000.0, v_dc = 800.0, v_out = 400.0",
+            "parts: high_side = example-sic-1200v (mosfet), low_side = example-sic-1200v (mosfet)",
+            "thermal: type = per_device, t_ambient = 40.0",
+            "without the project argument",
+        ] {
+            assert!(s.contains(want), "{want}\n{s}");
+        }
+        assert!(project_summary(&ToolContext::default(), Language::English).is_none());
+        let de = project_summary(&ctx, Language::German).unwrap();
+        assert!(de.contains("ohne das Argument project"), "{de}");
+    }
+
+    #[test]
+    fn summary_is_bounded() {
+        let mut p = project();
+        p["name"] = json!("n".repeat(5_000));
+        p["parts"] = json!((0..500)
+            .map(|i| json!({ "id": format!("p{i}"), "library_id": "example-si-100v", "kind": "mosfet" }))
+            .collect::<Vec<_>>());
+        p["study"]["operating_point"] = json!((0..500)
+            .map(|i| (format!("k{i}"), json!(i)))
+            .collect::<serde_json::Map<_, _>>());
+        let s = project_summary(&ToolContext::with_project(p).unwrap(), Language::German).unwrap();
+        assert!(
+            s.chars().count() <= PROJECT_SUMMARY_MAX_CHARS,
+            "{}",
+            s.len()
+        );
+        assert!(s.ends_with("ohne das Argument project auf."));
+    }
+
+    #[test]
+    fn project_becomes_optional() {
+        let specs = specs_with_project(tools::specs());
+        for name in PROJECT_TOOLS {
+            let s = specs.iter().find(|s| s.name == name).unwrap();
+            assert!(!s.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("project")));
+            assert!(s.input_schema["properties"]["project"]["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Omit this"));
+        }
+        let full = tools::specs();
+        let b = |v: &[ToolSpec]| v.iter().find(|s| s.name == "buck_losses").cloned();
+        assert_eq!(b(&specs), b(&full));
+    }
+}

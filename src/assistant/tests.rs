@@ -564,3 +564,170 @@ fn no_tool_in_a_repair_turn_lets_the_model_answer() {
         .collect();
     assert_eq!(forced, [true, true, false]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Project context (V1-AI-01)
+// ---------------------------------------------------------------------------------------------
+
+/// The example project of the eval prompt `project-eval` (format 5, half bridge).
+fn open_project() -> Value {
+    json!({
+        "format_version": 5, "name": "Example: SiC half bridge", "units": "si",
+        "parts": [
+            { "id": "high_side", "library_id": "example-sic-1200v", "kind": "mosfet" },
+            { "id": "low_side", "library_id": "example-sic-1200v", "kind": "mosfet" }
+        ],
+        "thermal": { "type": "per_device", "t_ambient": 40.0, "devices": [
+            { "part": "high_side", "r_case_ambient": 1.0 },
+            { "part": "low_side", "r_case_ambient": 1.0 }
+        ] },
+        "study": { "type": "half_bridge",
+                   "operating_point": { "v_dc": 800.0, "v_out": 400.0, "i_l_avg": 20.0,
+                                        "i_ripple": 8.0, "f_sw": 50000.0 },
+                   "high_side": "high_side", "low_side": "low_side" },
+        "simulation": { "mode": "analytic" }
+    })
+}
+
+/// Acceptance 2 of V1-AI-01: with the open project as context the model calls
+/// evaluate_project without `project` and gets the project's result.
+#[test]
+fn open_project_is_evaluated_without_the_model_sending_it() {
+    let backend = ScriptedBackend::new(vec![
+        ScriptedTurn::call("evaluate_project", json!({})),
+        ScriptedTurn::dynamic(|m| {
+            let r = last_tool_result(m);
+            ModelTurn {
+                text: format!(
+                    "evaluate_project: total loss {} W at v_dc = 800 V.",
+                    r["total_loss_w"]
+                ),
+                ..ModelTurn::default()
+            }
+        }),
+    ]);
+    let log = backend.log();
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::default());
+    a.set_project(Some(open_project())).unwrap();
+    let answer = a.run_turn("Evaluate my project.", &mut |_| true).unwrap();
+    let direct = tools::call("evaluate_project", &json!({ "project": open_project() })).unwrap();
+    assert_eq!(answer.tool_calls[0].arguments, json!({}));
+    assert_eq!(answer.tool_calls[0].result, Ok(direct.clone()));
+    // 800 V is quoted from the project, not from a tool result or the user.
+    assert!(answer.unverified_numbers.is_empty(), "{answer:?}");
+
+    // The model saw the summary and a schema in which project is optional.
+    let system = log.lock().unwrap()[0].messages[0].content.clone();
+    assert!(system.starts_with(SYSTEM_PROMPT_EN), "{system}");
+    assert!(system.contains("Open project in Jouleon: \"Example: SiC half bridge\""));
+    assert!(system.contains("v_dc = 800.0"), "{system}");
+    let eval = a
+        .tool_specs()
+        .iter()
+        .find(|t| t.name == "evaluate_project")
+        .unwrap();
+    assert!(!eval.input_schema["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("project")));
+}
+
+#[test]
+fn project_can_be_replaced_and_cleared() {
+    let mut a = Assistant::new(
+        Box::new(ScriptedBackend::new(vec![])),
+        AssistantConfig::local(Language::German),
+    );
+    assert!(a.project().is_none());
+    assert_eq!(a.messages()[0].content, SYSTEM_PROMPT_DE);
+    a.set_project(Some(open_project())).unwrap();
+    assert!(a.messages()[0].content.contains("geöffnetes Projekt"));
+    // reset and set_language keep the project.
+    a.reset();
+    assert!(a.messages()[0].content.contains("geöffnetes Projekt"));
+    a.set_language(Language::English);
+    assert!(a.messages()[0].content.contains("Open project in Jouleon"));
+    // Not an object: rejected, the old project stays.
+    assert!(a.set_project(Some(json!([1, 2]))).is_err());
+    assert_eq!(a.project(), Some(&open_project()));
+    a.set_project(None).unwrap();
+    assert_eq!(a.messages()[0].content, SYSTEM_PROMPT_EN);
+    let eval = a
+        .tool_specs()
+        .iter()
+        .find(|t| t.name == "evaluate_project")
+        .unwrap();
+    assert!(eval.input_schema["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("project")));
+}
+
+/// Without an open project an omitted `project` stays a tool error with a hint; a project
+/// passed by the model wins over the open one.
+#[test]
+fn project_argument_rules() {
+    let ctx = tools::ToolContext::with_project(open_project()).unwrap();
+    let err = tools::call("evaluate_project", &json!({})).unwrap_err();
+    assert!(
+        err.starts_with("missing object: project (no project is open"),
+        "{err}"
+    );
+    let mut other = open_project();
+    other["study"]["operating_point"]["i_l_avg"] = json!(10.0);
+    let with_other = tools::call_with(
+        "evaluate_project",
+        &json!({ "project": other.clone() }),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        with_other,
+        tools::call("evaluate_project", &json!({ "project": other })).unwrap()
+    );
+    let v = tools::call_with("validate_project", &json!({}), &ctx).unwrap();
+    assert_eq!(v["name"], "Example: SiC half bridge");
+}
+
+/// list_components / get_component see the components embedded in the open project.
+#[test]
+fn embedded_components_are_listed_and_fetched() {
+    let mut record =
+        serde_json::to_value(jouleon_library::find("example-si-100v").unwrap()).unwrap();
+    record["id"] = json!("example-project-switch");
+    let mut project = open_project();
+    project["components"] = json!({ "parts": [record.clone()] });
+    let ctx = tools::ToolContext::with_project(project).unwrap();
+    assert_eq!(ctx.components.parts.len(), 1);
+
+    let list = tools::call_with("list_components", &json!({}), &ctx).unwrap();
+    let builtin = tools::call("list_components", &json!({})).unwrap();
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), builtin.as_array().unwrap().len() + 1);
+    let last = list.last().unwrap();
+    assert_eq!(last["id"], "example-project-switch");
+    assert_eq!(last["origin"], "project");
+    assert!(builtin
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e.get("origin").is_none()));
+
+    let got = tools::call_with(
+        "get_component",
+        &json!({ "id": "example-project-switch" }),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(got["origin"], "project");
+    assert_eq!(got["component"], record);
+    assert!(tools::call("get_component", &json!({ "id": "example-project-switch" })).is_err());
+    let b = tools::call_with("get_component", &json!({ "id": "example-si-100v" }), &ctx).unwrap();
+    assert!(b.get("origin").is_none());
+
+    // A malformed section is reported when the project is set.
+    let mut bad = open_project();
+    bad["components"] = json!({ "parts": [{ "id": "x" }] });
+    let e = tools::ToolContext::with_project(bad).unwrap_err();
+    assert!(e.starts_with("project components:"), "{e}");
+}

@@ -27,11 +27,19 @@
 //!   is asked once more with a hint, then the turn fails with
 //!   [`AssistantError::InventedToolResult`].
 //!
+//! **Project context** ([`Assistant::set_project`], task V1-AI-01): a session can hold the
+//! project open in the app. `validate_project` / `evaluate_project` then use it when the model
+//! leaves out `project` (their schema marks it optional), `list_components` / `get_component`
+//! also see the components embedded in it, a bounded summary
+//! ([`context::project_summary`]) is appended to the system prompt, and the guard accepts
+//! numbers quoted from the project.
+//!
 //! The loop stops with an error after [`AssistantConfig::max_steps`] model turns, on a backend
 //! error, or when cancelled (observer returns `false`, or [`CancelHandle::cancel`] from another
 //! thread). The assistant is `Send`, synchronous and has no global state, so the FFI layer can
 //! run it on a worker thread.
 
+pub mod context;
 pub mod eval;
 pub mod guard;
 mod prompts;
@@ -49,7 +57,7 @@ pub use prompts::{Language, SYSTEM_PROMPT_DE, SYSTEM_PROMPT_EN};
 pub use scripted::{ScriptLog, ScriptedBackend, ScriptedRequest, ScriptedTurn, TurnFn};
 pub use toolset::{ToolSet, COMPACT_TOOLS};
 
-use crate::tools::{self, ToolSpec};
+use crate::tools::{self, ToolContext, ToolSpec};
 use crate::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Role, ToolCall, NO_TOOL};
 
 /// With [`AssistantConfig::require_first_tool_call`], the turn after a failed tool call must
@@ -259,6 +267,7 @@ pub struct Assistant {
     specs: Vec<ToolSpec>,
     messages: Vec<ChatMessage>,
     cancel: CancelHandle,
+    context: ToolContext,
 }
 
 impl Assistant {
@@ -271,6 +280,7 @@ impl Assistant {
             specs,
             messages: Vec::new(),
             cancel: CancelHandle::default(),
+            context: ToolContext::default(),
         };
         a.reset();
         a
@@ -306,12 +316,52 @@ impl Assistant {
         self.cancel.clone()
     }
 
-    /// Clears the conversation (keeps the backend and the settings).
+    /// Clears the conversation (keeps the backend, the settings and the open project).
     pub fn reset(&mut self) {
-        self.messages = vec![ChatMessage::text(
-            Role::System,
-            self.config.language.system_prompt(),
-        )];
+        self.messages = vec![ChatMessage::text(Role::System, self.system_prompt())];
+    }
+
+    /// The system prompt: the one of the language, plus the project summary when a project
+    /// is open.
+    fn system_prompt(&self) -> String {
+        let base = self.config.language.system_prompt();
+        match context::project_summary(&self.context, self.config.language) {
+            Some(summary) => format!("{base}\n\n{summary}"),
+            None => base.to_string(),
+        }
+    }
+
+    /// Sets (or with `None` clears) the project open in the app, the JSON object of a
+    /// `.jouleon` file as the app would save it. The conversation is kept; its system message
+    /// gets the new project summary, and later tool calls use the new project (see the
+    /// [module docs](self)).
+    ///
+    /// Fails, leaving the previous project in place, if `project` is not a JSON object or its
+    /// embedded `components` section is malformed. The project itself is checked by the tools
+    /// when the model calls them (a tool error then names the problem).
+    pub fn set_project(&mut self, project: Option<Value>) -> Result<(), String> {
+        let (context, specs) = match project {
+            Some(p) => (
+                ToolContext::with_project(p)?,
+                context::specs_with_project(self.config.tool_set.specs()),
+            ),
+            None => (ToolContext::default(), self.config.tool_set.specs()),
+        };
+        self.context = context;
+        self.specs = specs;
+        let prompt = self.system_prompt();
+        match self.messages.first_mut() {
+            Some(m) if m.role == Role::System => m.content = prompt,
+            _ => self
+                .messages
+                .insert(0, ChatMessage::text(Role::System, prompt)),
+        }
+        Ok(())
+    }
+
+    /// The open project, if one is set ([`Assistant::set_project`]).
+    pub fn project(&self) -> Option<&Value> {
+        self.context.project.as_ref()
     }
 
     /// Changes the language and starts a new conversation with its system prompt.
@@ -495,7 +545,7 @@ impl Assistant {
             return Err(AssistantError::Cancelled);
         }
         let result = if self.specs.iter().any(|s| s.name == call.name) {
-            tools::call(&call.name, &call.arguments)
+            tools::call_with(&call.name, &call.arguments, &self.context)
         } else {
             let names: Vec<&str> = self.specs.iter().map(|s| s.name).collect();
             Err(format!(
@@ -521,7 +571,8 @@ impl Assistant {
         Ok(record)
     }
 
-    /// Guard over the whole conversation: tool results as the model saw them, user messages.
+    /// Guard over the whole conversation: tool results as the model saw them, user messages,
+    /// and the open project (read like a tool result: dimensions from its keys).
     fn check_numbers(&self, answer: &str) -> Vec<UnverifiedNumber> {
         let of = |role: Role| -> Vec<&str> {
             self.messages
@@ -530,7 +581,10 @@ impl Assistant {
                 .map(|m| m.content.as_str())
                 .collect()
         };
-        guard::check(answer, &of(Role::Tool), &of(Role::User))
+        let project = self.context.project.as_ref().map(Value::to_string);
+        let mut sources = of(Role::Tool);
+        sources.extend(project.as_deref());
+        guard::check(answer, &sources, &of(Role::User))
     }
 }
 

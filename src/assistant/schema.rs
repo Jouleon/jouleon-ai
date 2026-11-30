@@ -51,7 +51,12 @@ fn check(schema: &Value, v: &Value, path: &str, strict: bool, errors: &mut Vec<S
             n => errors.push(format!("{at}: matches {n} branches of oneOf, expected one")),
         }
     }
-    for item in schema.get("allOf").and_then(Value::as_array).into_iter().flatten() {
+    for item in schema
+        .get("allOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         for e in validate_overlay(item, v) {
             errors.push(format!("{at}: allOf: {e}"));
         }
