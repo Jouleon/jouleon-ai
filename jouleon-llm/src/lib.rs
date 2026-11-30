@@ -14,3 +14,6 @@
 
 pub mod models;
 pub mod protocol;
+
+#[cfg(feature = "local")]
+pub mod local;
