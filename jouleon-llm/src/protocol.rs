@@ -24,7 +24,10 @@ use std::fmt::Write as _;
 /// Instructions appended to the system prompt: the reply format and the list of tools.
 ///
 /// Each tool is listed with its name, description (which states the units) and its input schema
-/// as compact JSON.
+/// as compact JSON, without top-level combinators ([`ToolSpec::client_input_schema`]) and
+/// without `allOf` conditions at any depth: the template and kind conditions they hold are
+/// long, the descriptions state them and the grammar ([`grammar_for`]) enforces them, so the
+/// prompt stays short for an 8k context.
 pub fn instructions(tools: &[ToolSpec]) -> String {
     let mut s = String::from(
         "Reply with exactly one JSON object and nothing else.\n\
@@ -45,10 +48,26 @@ pub fn instructions(tools: &[ToolSpec]) -> String {
         let _ = write!(
             s,
             "\n\n## {}\n{}\nInput schema: {}",
-            t.name, t.description, t.input_schema
+            t.name,
+            t.description,
+            without_all_of(t.client_input_schema())
         );
     }
     s
+}
+
+/// `schema` without `allOf` members at any depth (see [`instructions`]).
+fn without_all_of(schema: Value) -> Value {
+    match schema {
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .filter(|(k, _)| k != "allOf")
+                .map(|(k, v)| (k, without_all_of(v)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().map(without_all_of).collect()),
+        other => other,
+    }
 }
 
 /// One message of a flattened conversation for a chat template.
@@ -234,9 +253,21 @@ ws ::= " "?
 ///
 /// Tool arguments follow the tool's input schema for the supported subset of JSON Schema:
 /// `type` (single or list), `enum`, `const`, `properties` + `required` (required members first,
-/// optional ones in schema order, no extra members), `items`. Anything else (or an object without
-/// `properties`) falls back to a generic JSON value of that type. Numeric ranges and item counts
-/// are not enforced; `jouleon_ai::tools::call` checks them.
+/// optional ones in schema order, no extra members), `items`, and on object schemas:
+///
+/// - `oneOf` / `anyOf` of overlay branches (e.g. `{"required": ["steinmetz"]}`): one object
+///   alternative per branch, the branch merged into the object (its `required` added, its
+///   `properties` merged member by member). For `oneOf` a branch also leaves out the members
+///   that only other branches require, so `{"oneOf": [{"required": ["a"]}, {"required":
+///   ["b"]}]}` admits exactly one of `a` and `b`.
+/// - `allOf`: items without `if` are merged into the object; items `{"if": {"properties": {P:
+///   {"const": v}}}, "then": {...}, "else": {...}}` on one required discriminator member `P`
+///   with an `enum` split the object into one alternative per group of `P` values with the same
+///   conditions, each with its `then`/`else` overlays merged (template-dependent `required`).
+///   Conditions of another form are ignored (the grammar is then looser than the schema).
+///
+/// Anything else (or an object without `properties`) falls back to a generic JSON value of that
+/// type. Numeric ranges and item counts are not enforced; `jouleon_ai::tools::call` checks them.
 pub fn grammar(tools: &[ToolSpec]) -> String {
     grammar_for(tools, false)
 }
@@ -342,7 +373,7 @@ impl GrammarBuilder {
         }
     }
 
-    fn typed(&mut self, t: &str, s: &serde_json::Map<String, Value>) -> String {
+    fn typed(&mut self, t: &str, s: &Map) -> String {
         match t {
             "string" => "string".into(),
             "number" => "number".into(),
@@ -362,24 +393,57 @@ impl GrammarBuilder {
                 }
                 None => "array".into(),
             },
-            "object" => match s.get("properties") {
-                Some(Value::Object(props)) if !props.is_empty() => self.object(s, props),
-                _ => "object".into(),
-            },
+            "object" => {
+                let variants = object_variants(s);
+                let alts: Vec<String> = variants
+                    .iter()
+                    .map(|v| match v.get("properties") {
+                        Some(Value::Object(props)) if !props.is_empty() => {
+                            self.object(v, props, variants.len() > 1)
+                        }
+                        _ => "object".into(),
+                    })
+                    .collect();
+                match alts.as_slice() {
+                    [one] => one.clone(),
+                    _ => self.new_rule(format!("( {} )", alts.join(" | "))),
+                }
+            }
             _ => "value".into(),
         }
     }
 
-    fn object(
-        &mut self,
-        s: &serde_json::Map<String, Value>,
-        props: &serde_json::Map<String, Value>,
-    ) -> String {
+    /// An object rule. Normally the required members come first (in `required` order), then
+    /// the optional ones in schema order. With `interleave` (an alternative of an object with
+    /// variants, see [`object_variants`]) only the first required member (the discriminator,
+    /// e.g. `template` or `kind`) comes first and all other members follow in schema order,
+    /// required ones mandatory: a model then still meets optional members such as
+    /// `frequencies` before the object can close.
+    fn object(&mut self, s: &Map, props: &Map, interleave: bool) -> String {
         let required: Vec<&str> = s
             .get("required")
             .and_then(Value::as_array)
             .map(|r| r.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        if interleave {
+            if let Some(first) = required.iter().find(|n| props.contains_key(**n)) {
+                let member = |name: &str, p: &Value, g: &mut Self| -> String {
+                    let v = g.schema(p);
+                    let key = literal(&Value::from(name).to_string());
+                    g.new_rule(format!("{key} ws \":\" ws {v} ws"))
+                };
+                let mut body = member(first, &props[*first], self);
+                for (name, p) in props.iter().filter(|(n, _)| n.as_str() != *first) {
+                    let r = member(name, p, self);
+                    if required.contains(&name.as_str()) {
+                        body.push_str(&format!(" \",\" ws {r}"));
+                    } else {
+                        body.push_str(&format!(" ( \",\" ws {r} )?"));
+                    }
+                }
+                return self.new_rule(format!("\"{{\" ws {body} \"}}\""));
+            }
+        }
         let mut req = Vec::new();
         let mut opt = Vec::new();
         for name in &required {
@@ -423,6 +487,218 @@ impl GrammarBuilder {
         };
         self.new_rule(format!("\"{{\" ws {body} \"}}\""))
     }
+}
+
+type Map = serde_json::Map<String, Value>;
+
+/// Keywords of an object schema that [`object_variants`] resolves.
+const COMBINATORS: [&str; 6] = ["allOf", "oneOf", "anyOf", "if", "then", "else"];
+
+fn required_names(s: &Map) -> Vec<&str> {
+    s.get("required")
+        .and_then(Value::as_array)
+        .map(|r| r.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// Merges the overlay schema `over` into `base`: `required` is the union (base order first),
+/// `properties` are merged member by member (recursively), every other keyword of `over`
+/// replaces the one of `base`.
+fn merge_schema(base: &mut Map, over: &Map) {
+    for (k, v) in over {
+        match k.as_str() {
+            "required" => {
+                let mut names: Vec<Value> = base
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for n in v.as_array().into_iter().flatten() {
+                    if !names.contains(n) {
+                        names.push(n.clone());
+                    }
+                }
+                base.insert(k.clone(), Value::Array(names));
+            }
+            "properties" => {
+                let Some(over_props) = v.as_object() else {
+                    continue;
+                };
+                let entry = base
+                    .entry("properties")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                let Value::Object(props) = entry else {
+                    continue;
+                };
+                for (name, ov) in over_props {
+                    match (props.get_mut(name), ov) {
+                        (Some(Value::Object(bp)), Value::Object(op)) => merge_schema(bp, op),
+                        _ => {
+                            props.insert(name.clone(), ov.clone());
+                        }
+                    }
+                }
+            }
+            _ => {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// The discriminator of an `if` schema: `{"properties": {P: {"const": v} | {"enum": [..]}}}`
+/// → `(P, admitted values)`.
+fn if_discriminator(cond: &Value) -> Option<(&str, Vec<&Value>)> {
+    let props = cond.get("properties")?.as_object()?;
+    if props.len() != 1 {
+        return None;
+    }
+    let (name, p) = props.iter().next()?;
+    let values = match (p.get("const"), p.get("enum")) {
+        (Some(c), None) => vec![c],
+        (None, Some(Value::Array(e))) => e.iter().collect(),
+        _ => return None,
+    };
+    Some((name.as_str(), values))
+}
+
+/// Resolves the combinators of an object schema into plain object schemas whose union the
+/// grammar admits (see [`grammar`]).
+fn object_variants(s: &Map) -> Vec<Map> {
+    let mut base: Map = s
+        .iter()
+        .filter(|(k, _)| !COMBINATORS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut conditions: Vec<&Value> = Vec::new();
+    for item in s
+        .get("allOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match item {
+            Value::Object(o) if o.contains_key("if") => conditions.push(item),
+            Value::Object(o) => merge_schema(&mut base, o),
+            _ => {}
+        }
+    }
+    let mut variants = split_on_conditions(base, &conditions);
+    // oneOf / anyOf branches (also ones that a merged overlay brought in).
+    for key in ["oneOf", "anyOf"] {
+        let mut out = Vec::new();
+        for v in variants {
+            let branches: Vec<Map> = s
+                .get(key)
+                .into_iter()
+                .chain(v.get(key))
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(|b| b.as_object().cloned())
+                .collect();
+            if branches.is_empty() {
+                out.push(v);
+                continue;
+            }
+            let mut v = v;
+            v.remove(key);
+            let base_required: Vec<String> =
+                required_names(&v).into_iter().map(String::from).collect();
+            for (i, b) in branches.iter().enumerate() {
+                let mut alt = v.clone();
+                merge_schema(&mut alt, b);
+                if key == "oneOf" {
+                    let own = required_names(b);
+                    // A branch that another pure-`required` branch always accompanies can
+                    // never be the only match.
+                    let shadowed = branches.iter().enumerate().any(|(j, o)| {
+                        let r = required_names(o);
+                        j != i
+                            && !r.is_empty()
+                            && r.iter()
+                                .all(|n| own.contains(n) || base_required.iter().any(|x| x == n))
+                    });
+                    if shadowed {
+                        continue;
+                    }
+                    let others: Vec<String> = branches
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .flat_map(|(_, o)| required_names(o))
+                        .filter(|n| !own.contains(n) && !base_required.iter().any(|r| r == n))
+                        .map(String::from)
+                        .collect();
+                    if let Some(Value::Object(props)) = alt.get_mut("properties") {
+                        for n in &others {
+                            props.remove(n);
+                        }
+                    }
+                }
+                out.push(alt);
+            }
+        }
+        variants = out;
+    }
+    variants
+}
+
+/// Splits `base` on `allOf` conditions over one required discriminator member with an `enum`;
+/// returns `base` unchanged if the conditions have another form.
+fn split_on_conditions(base: Map, conditions: &[&Value]) -> Vec<Map> {
+    if conditions.is_empty() {
+        return vec![base];
+    }
+    let parsed: Option<Vec<(&str, Vec<&Value>)>> = conditions
+        .iter()
+        .map(|c| c.get("if").and_then(if_discriminator))
+        .collect();
+    let Some(parsed) = parsed else {
+        return vec![base];
+    };
+    let name = parsed[0].0;
+    if parsed.iter().any(|(n, _)| *n != name) || !required_names(&base).contains(&name) {
+        return vec![base];
+    }
+    let Some(Value::Array(values)) = base
+        .get("properties")
+        .and_then(|p| p.get(name))
+        .and_then(|p| p.get("enum"))
+        .cloned()
+    else {
+        return vec![base];
+    };
+    // Group the discriminator values by the set of conditions they satisfy (first-seen order).
+    let mut groups: Vec<(Vec<bool>, Vec<Value>)> = Vec::new();
+    for v in values {
+        let hits: Vec<bool> = parsed.iter().map(|(_, vs)| vs.contains(&&v)).collect();
+        match groups.iter_mut().find(|(h, _)| *h == hits) {
+            Some((_, vs)) => vs.push(v),
+            None => groups.push((hits, vec![v])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(hits, vs)| {
+            let mut variant = base.clone();
+            if let Some(Value::Object(p)) =
+                variant.get_mut("properties").and_then(|p| p.get_mut(name))
+            {
+                p.insert("enum".into(), Value::Array(vs));
+            }
+            for (cond, hit) in conditions.iter().zip(hits) {
+                let branch = if hit {
+                    cond.get("then")
+                } else {
+                    cond.get("else")
+                };
+                if let Some(Value::Object(o)) = branch {
+                    merge_schema(&mut variant, o);
+                }
+            }
+            variant
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -860,6 +1136,155 @@ mod tests {
             assert!(names.insert(name), "rule {name} defined twice");
             assert!(!body.trim().is_empty());
         }
+    }
+
+    fn real_spec(name: &str) -> ToolSpec {
+        jouleon_ai::tools::specs()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap()
+    }
+
+    /// A tool call as the grammar orders it: `tool` first; `args` is written by hand in the
+    /// grammar's member order (required members first, then optional ones by name).
+    fn call_json(tool: &str, args: &str) -> String {
+        format!(r#"{{"tool":"{tool}","arguments":{args}}}"#)
+    }
+
+    /// #166 item 1: the grammar for `field2d_extract_rl` rejects a busbar without
+    /// `geometry.r_return` and admits it with.
+    #[test]
+    fn grammar_enforces_template_dependent_required() {
+        use crate::gbnf_match::Gbnf;
+        let g = Gbnf::parse(&grammar_for(&[real_spec("field2d_extract_rl")], true));
+        let ok = |args: &str| g.accepts(&call_json("field2d_extract_rl", args));
+        // The discriminator first, then the members in schema order (frequencies before
+        // geometry, so the model meets it before it can close the object).
+        let busbar =
+            |fr: &str, g: &str, m: &str| ok(&format!(r#"{{"template":"busbar"{fr}{g}{m}}}"#));
+        let (fr, geo) = (
+            r#","frequencies":[0,1e5]"#,
+            r#","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05}"#,
+        );
+        let mat = r#","materials":{"sigma":5.8e7}"#;
+        assert!(busbar(fr, geo, mat));
+        assert!(busbar("", geo, mat));
+        assert!(!ok(&format!(r#"{{"template":"busbar"{geo}{mat}{fr}}}"#)));
+        // Without r_return or without materials.
+        assert!(!busbar(
+            fr,
+            r#","geometry":{"width":0.02,"thickness":0.002}"#,
+            mat
+        ));
+        assert!(!busbar(fr, geo, ""));
+        // Other templates keep their own fields: two_wire needs radius and distance.
+        assert!(ok(
+            r#"{"template":"two_wire","geometry":{"radius":0.001,"distance":0.01},"materials":{"sigma":5.8e7}}"#
+        ));
+        assert!(!ok(
+            r#"{"template":"two_wire","geometry":{"radius":0.001},"materials":{"sigma":5.8e7}}"#
+        ));
+        // ... and may not take another template's required field first.
+        assert!(!ok(
+            r#"{"template":"two_wire","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05},"materials":{"sigma":5.8e7}}"#
+        ));
+        // coaxial_coils has no condition: geometry stays optional.
+        assert!(ok(
+            r#"{"template":"coaxial_coils","coils":[{"r_min":0.01,"r_max":0.02,"z_min":0,"z_max":0.01,"turns":10}],"formulation":"axisymmetric"}"#
+        ));
+    }
+
+    /// #166 item 2: exactly one of `core.steinmetz` and `core.material`.
+    #[test]
+    fn grammar_enforces_one_of_steinmetz_and_material() {
+        use crate::gbnf_match::Gbnf;
+        let g = Gbnf::parse(&grammar_for(&[real_spec("magnetics_losses")], true));
+        let flux = r#""flux":{"kind":"sine","b_peak":0.1,"f":1e5}"#;
+        let st = r#""steinmetz":{"k":1.5,"alpha":1.4,"beta":2.5}"#;
+        let mat = r#""material":"example-ferrite""#;
+        let ok = |core: &str| {
+            g.accepts(&call_json(
+                "magnetics_losses",
+                &format!(r#"{{"core":{{"v_e":5e-6,{flux}{core}}}}}"#),
+            ))
+        };
+        assert!(ok(&format!(",{st}")));
+        assert!(ok(&format!(",{mat}")));
+        assert!(!ok(""));
+        assert!(!ok(&format!(",{st},{mat}")));
+        assert!(!ok(&format!(",{mat},{st}")));
+    }
+
+    /// Kind-dependent fields of a current waveform (V1-AI-01 eval: the model left out `duty`).
+    #[test]
+    fn grammar_enforces_current_kind_fields() {
+        use crate::gbnf_match::Gbnf;
+        let g = Gbnf::parse(&grammar_for(&[real_spec("magnetics_losses")], true));
+        let ok = |current: &str| {
+            g.accepts(&call_json(
+                "magnetics_losses",
+                &format!(
+                    r#"{{"winding":{{"r_dc_20":0.01,"conductor":"copper","t_winding":80,"current":{current}}}}}"#
+                ),
+            ))
+        };
+        assert!(ok(
+            r#"{"kind":"triangle","delta_i":4,"duty":0.25,"f":2e5,"i_dc":10}"#
+        ));
+        assert!(!ok(r#"{"kind":"triangle","delta_i":4,"f":2e5,"i_dc":10}"#));
+        assert!(ok(r#"{"kind":"dc","i":10}"#));
+        assert!(!ok(r#"{"kind":"dc"}"#));
+        let i = instructions(&[real_spec("magnetics_losses")]);
+        assert!(!i.contains("allOf"), "{i}");
+        assert!(i.contains("oneOf"));
+    }
+
+    #[test]
+    fn object_variants_of_conditions_and_one_of() {
+        let s = json!({
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "enum": ["a", "b", "c"] },
+                "x": { "type": "number" }, "y": { "type": "number" },
+                "p": { "type": "string" }, "q": { "type": "string" }
+            },
+            "required": ["kind"],
+            "allOf": [
+                { "if": { "properties": { "kind": { "const": "a" } }, "required": ["kind"] },
+                  "then": { "required": ["x"] } },
+                { "if": { "properties": { "kind": { "enum": ["a", "b"] } } },
+                  "then": { "required": ["y"] }, "else": { "required": ["p"] } }
+            ],
+            "oneOf": [{ "required": ["p"] }, { "required": ["q"] }]
+        });
+        let v = object_variants(s.as_object().unwrap());
+        let summary: Vec<(Value, Vec<&str>, usize)> = v
+            .iter()
+            .map(|m| {
+                (
+                    m["properties"]["kind"]["enum"].clone(),
+                    required_names(m),
+                    m["properties"].as_object().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                // oneOf: the q branch leaves out p and vice versa.
+                (json!(["a"]), vec!["kind", "x", "y", "p"], 4),
+                (json!(["a"]), vec!["kind", "x", "y", "q"], 4),
+                (json!(["b"]), vec!["kind", "y", "p"], 4),
+                (json!(["b"]), vec!["kind", "y", "q"], 4),
+                // else requires p: the q branch would always match together with p.
+                (json!(["c"]), vec!["kind", "p"], 4),
+            ]
+        );
+        // Without a required discriminator the conditions are ignored (looser grammar).
+        let mut loose = s.clone();
+        loose["required"] = json!([]);
+        loose.as_object_mut().unwrap().remove("oneOf");
+        assert_eq!(object_variants(loose.as_object().unwrap()).len(), 1);
     }
 
     #[test]

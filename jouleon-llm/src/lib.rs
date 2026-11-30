@@ -20,3 +20,6 @@ pub mod local;
 
 #[cfg(feature = "cloud")]
 pub mod cloud;
+
+#[cfg(test)]
+mod gbnf_match;

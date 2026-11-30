@@ -99,6 +99,18 @@ fn instance_of(v: &Value, t: &str) -> bool {
 /// Checks `schema` against the draft 2020-12 subset allowed for tool schemas, plus the unit rule.
 /// Pushes one message per problem to `errs`, prefixed with the JSON pointer `at`.
 fn check_schema(schema: &Value, at: &str, errs: &mut Vec<String>) {
+    check_schema_in(schema, at, None, errs);
+}
+
+/// [`check_schema`] for a schema that may sit inside a combinator (`allOf`, `anyOf`, `oneOf`,
+/// `if`, `then`, `else`) of an object schema: `outer` are the properties of that object, so a
+/// `required` name may refer to them (`{"oneOf": [{"required": ["a"]}, ...]}`).
+fn check_schema_in(
+    schema: &Value,
+    at: &str,
+    outer: Option<&Map<String, Value>>,
+    errs: &mut Vec<String>,
+) {
     let Some(obj) = schema.as_object() else {
         // `true` / `false` are valid schemas in draft 2020-12.
         if !schema.is_boolean() {
@@ -129,12 +141,31 @@ fn check_schema(schema: &Value, at: &str, errs: &mut Vec<String>) {
             "properties" => match value.as_object() {
                 Some(props) => {
                     for (name, sub) in props {
-                        check_schema(sub, &format!("{here}/{name}"), errs);
+                        // Inside a combinator a property schema may overlay the declared one.
+                        let nested = outer
+                            .and_then(|o| o.get(name))
+                            .and_then(|p| p.get("properties"))
+                            .and_then(Value::as_object);
+                        check_schema_in(sub, &format!("{here}/{name}"), nested, errs);
                     }
                 }
                 None => errs.push(format!("{here}: must be an object")),
             },
-            "required" => check_required(obj, value, &here, errs),
+            "required" => check_required(obj, outer, value, &here, errs),
+            "allOf" | "anyOf" | "oneOf" => match value.as_array() {
+                Some(items) if !items.is_empty() => {
+                    let props = obj.get("properties").and_then(Value::as_object).or(outer);
+                    for (i, sub) in items.iter().enumerate() {
+                        check_schema_in(sub, &format!("{here}/{i}"), props, errs);
+                    }
+                }
+                _ => errs.push(format!("{here}: must be a non-empty array of schemas")),
+            },
+            "if" | "then" | "else" => {
+                let props = obj.get("properties").and_then(Value::as_object).or(outer);
+                check_schema_in(value, &here, props, errs);
+            }
+            "const" => {}
             "additionalProperties" | "items" => check_schema(value, &here, errs),
             "enum" => {
                 if !value.as_array().is_some_and(|a| !a.is_empty()) {
@@ -202,12 +233,21 @@ fn check_type<'a>(obj: &'a Map<String, Value>, at: &str, errs: &mut Vec<String>)
 }
 
 /// `required` must be an array of unique strings, each naming a declared property.
-fn check_required(obj: &Map<String, Value>, value: &Value, here: &str, errs: &mut Vec<String>) {
+fn check_required(
+    obj: &Map<String, Value>,
+    outer: Option<&Map<String, Value>>,
+    value: &Value,
+    here: &str,
+    errs: &mut Vec<String>,
+) {
     let Some(names) = value.as_array() else {
         errs.push(format!("{here}: must be an array"));
         return;
     };
-    let props = obj.get("properties").and_then(Value::as_object);
+    let own = obj.get("properties").and_then(Value::as_object);
+    let declared = |n: &str| {
+        own.is_some_and(|p| p.contains_key(n)) || outer.is_some_and(|p| p.contains_key(n))
+    };
     let mut seen = std::collections::BTreeSet::new();
     for n in names {
         let Some(n) = n.as_str() else {
@@ -217,7 +257,7 @@ fn check_required(obj: &Map<String, Value>, value: &Value, here: &str, errs: &mu
         if !seen.insert(n) {
             errs.push(format!("{here}: `{n}` listed twice"));
         }
-        if !props.is_some_and(|p| p.contains_key(n)) {
+        if !declared(n) {
             errs.push(format!("{here}: `{n}` is not a declared property"));
         }
     }
@@ -380,6 +420,15 @@ fn invalid_json_schema_fails() {
         json!({ "$schema": "http://json-schema.org/draft-07/schema#", "type": "object" }),
         // enum must be non-empty
         schema_with(json!({ "type": "string", "enum": [] })),
+        // a combinator branch may only require declared properties
+        json!({ "type": "object", "properties": { "a": { "type": "string" } },
+                "oneOf": [{ "required": ["a"] }, { "required": ["b"] }] }),
+        // ... also inside a nested overlay of if/then
+        json!({ "type": "object", "properties": { "g": { "type": "object", "properties": {} } },
+                "allOf": [{ "if": { "required": ["g"] },
+                            "then": { "properties": { "g": { "required": ["x"] } } } }] }),
+        // combinators take a non-empty array
+        json!({ "type": "object", "properties": {}, "oneOf": [] }),
     ];
     for s in bad {
         assert!(!check_tool_schema(&s).is_empty(), "not rejected: {s}");
@@ -405,4 +454,89 @@ fn valid_schema_passes() {
         "additionalProperties": false
     });
     assert_eq!(check_tool_schema(&s), Vec::<String>::new());
+}
+
+#[test]
+fn combinators_over_declared_properties_pass() {
+    let s = json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["a", "b"] },
+            "g": { "type": "object", "properties": { "x": { "type": "number", "description": "x in m" } } },
+            "p": { "type": "string" },
+            "q": { "type": "string" }
+        },
+        "required": ["kind"],
+        "oneOf": [{ "required": ["p"] }, { "required": ["q"] }],
+        "allOf": [{
+            "if": { "properties": { "kind": { "const": "a" } }, "required": ["kind"] },
+            "then": { "properties": { "g": { "required": ["x"] } }, "required": ["g"] }
+        }]
+    });
+    assert_eq!(check_tool_schema(&s), Vec::<String>::new());
+}
+
+/// Tool-use APIs reject combinators at the top level of a tool schema; the schema sent to
+/// clients has none (V1-AI-01).
+#[test]
+fn client_schemas_have_no_top_level_combinators() {
+    for s in tools::specs() {
+        let c = s.client_input_schema();
+        for k in tools::TOP_LEVEL_COMBINATORS {
+            assert!(c.get(*k).is_none(), "{}: top-level {k}", s.name);
+        }
+        let errs = check_tool_schema(&c);
+        assert!(errs.is_empty(), "{}: {errs:?}", s.name);
+    }
+}
+
+/// #166 items 1 and 2: the schemas state the template-dependent geometry fields and that
+/// exactly one of `core.steinmetz` and `core.material` is given.
+#[test]
+fn template_requirements_and_steinmetz_one_of_are_in_the_schemas() {
+    let specs = tools::specs();
+    let get = |n: &str| {
+        specs
+            .iter()
+            .find(|s| s.name == n)
+            .unwrap()
+            .input_schema
+            .clone()
+    };
+    for tool in [
+        "field2d_extract_rl",
+        "field2d_rac_sweep",
+        "field2d_field_map",
+    ] {
+        let s = get(tool);
+        let busbar = s["allOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["if"]["properties"]["template"]["const"] == "busbar")
+            .unwrap_or_else(|| panic!("{tool}: no busbar condition"));
+        let g = &busbar["then"]["properties"]["geometry"]["required"];
+        for f in ["width", "thickness", "r_return"] {
+            assert!(g.as_array().unwrap().contains(&json!(f)), "{tool}: {f}");
+        }
+    }
+    // Kind-dependent fields of waveforms (V1-AI-01 eval: a triangle current without duty).
+    let m = get("magnetics_losses");
+    let current = &m["properties"]["winding"]["properties"]["current"];
+    let triangle = current["allOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["if"]["properties"]["kind"]["const"] == "triangle")
+        .unwrap();
+    assert_eq!(
+        triangle["then"]["required"],
+        json!(["delta_i", "duty", "f"])
+    );
+    assert!(m["properties"]["core"]["properties"]["flux"]["allOf"].is_array());
+    let core = &get("magnetics_losses")["properties"]["core"];
+    assert_eq!(
+        core["oneOf"],
+        json!([{ "required": ["steinmetz"] }, { "required": ["material"] }])
+    );
 }

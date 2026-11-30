@@ -31,8 +31,34 @@ const DEFAULT_TRIANGLE_HARMONICS: usize = 100;
 /// Largest number of points of a piecewise-linear flux, an F_R table or `report_frequencies`.
 const MAX_POINTS: usize = 10_000;
 
+/// `kind`-dependent `required` as a JSON Schema `allOf` of `if`/`then` pairs: for each
+/// `(kind, fields)` the fields that the tool reads for that kind (missing ones are tool
+/// errors). The local model's grammar enforces them (V1-AI-01).
+fn kind_conditions(kinds: &[(&str, &[&str])]) -> Value {
+    kinds
+        .iter()
+        .map(|(kind, fields)| {
+            json!({
+                "if": { "properties": { "kind": { "const": kind } }, "required": ["kind"] },
+                "then": { "required": fields }
+            })
+        })
+        .collect()
+}
+
 /// JSON schema of `winding.current` (shared with `field2d_rac_sweep`).
 pub(super) fn current_schema(description: &str) -> Value {
+    let mut schema = current_schema_base(description);
+    schema["allOf"] = kind_conditions(&[
+        ("dc", &["i"]),
+        ("sine", &["f", "i_rms"]),
+        ("harmonics", &["f_0", "i_rms"]),
+        ("triangle", &["delta_i", "duty", "f"]),
+    ]);
+    schema
+}
+
+fn current_schema_base(description: &str) -> Value {
     json!({
         "type": "object",
         "description": description,
@@ -65,7 +91,7 @@ pub(super) fn input_schema() -> Value {
         "properties": {
             "core": {
                 "type": "object",
-                "description": "Core loss (iGSE, one major loop per period, no DC-bias correction)",
+                "description": "Core loss (iGSE, one major loop per period, no DC-bias correction); exactly one of steinmetz and material",
                 "properties": {
                     "steinmetz": {
                         "type": "object",
@@ -104,10 +130,19 @@ pub(super) fn input_schema() -> Value {
                             "t": { "type": "array", "description": "piecewise_linear: corner times in s, strictly increasing, at least 3 points", "minItems": 3, "maxItems": MAX_POINTS, "items": { "type": "number", "description": "Time in s" } },
                             "b": { "type": "array", "description": "piecewise_linear: flux density at each corner in T, b[last] = b[0]", "minItems": 3, "maxItems": MAX_POINTS, "items": { "type": "number", "description": "Flux density in T" } }
                         },
-                        "required": ["kind"]
+                        "required": ["kind"],
+                        "allOf": kind_conditions(&[
+                            ("sine", &["f", "b_peak"]),
+                            ("triangle", &["f", "delta_b", "duty"]),
+                            ("piecewise_linear", &["t", "b"]),
+                        ])
                     }
                 },
-                "required": ["v_e", "flux"]
+                "required": ["v_e", "flux"],
+                "oneOf": [
+                    { "required": ["steinmetz"] },
+                    { "required": ["material"] }
+                ]
             },
             "winding": {
                 "type": "object",
@@ -135,7 +170,11 @@ pub(super) fn input_schema() -> Value {
                             "thickness": { "type": "number", "description": "dowell: foil or equivalent layer thickness h in m, > 0" },
                             "porosity": { "type": "number", "description": "dowell: porosity eta in 1, 0 < eta <= 1 (conductor width per layer / window height)", "default": 1.0 }
                         },
-                        "required": ["kind"]
+                        "required": ["kind"],
+                        "allOf": kind_conditions(&[
+                            ("table", &["f", "factor"]),
+                            ("dowell", &["layers", "thickness"]),
+                        ])
                     },
                     "current": current_schema("Winding current; absent: only R_dc and report_frequencies are returned"),
                     "report_frequencies": { "type": "array", "description": "Frequencies in Hz (> 0) at which F_R and R_ac are reported (winding.r_ac)", "maxItems": MAX_POINTS, "items": { "type": "number", "description": "Frequency in Hz" } }

@@ -105,7 +105,9 @@ may round to fewer significant digits.
 5. If no tool fits the question, say so plainly and give no numbers.
 6. Never invent datasheet values for real part numbers. Use the component library \
 (list_components, get_component) or ask the user for the values.
-7. Answer briefly and in English.";
+7. A Jouleon project (JSON with format_version, parts, thermal and study) in the user's message \
+is evaluated with evaluate_project: pass the JSON object unchanged as project.
+8. Answer briefly and in English.";
 
 /// German system prompt.
 pub const SYSTEM_PROMPT_DE: &str = "\
@@ -126,7 +128,9 @@ Schätzung.
 5. Wenn kein Tool zur Frage passt, sage das klar und nenne keine Zahlen.
 6. Erfinde nie Datenblattwerte für reale Bauteilnummern. Nutze die Bauteilbibliothek \
 (list_components, get_component) oder frage den Benutzer nach den Werten.
-7. Antworte kurz und auf Deutsch.";
+7. Ein Jouleon-Projekt (JSON mit format_version, parts, thermal und study) in der Nachricht des \
+Benutzers wertest du mit evaluate_project aus: übergib das JSON-Objekt unverändert als project.
+8. Antworte kurz und auf Deutsch.";
 
 #[cfg(test)]
 mod tests {
@@ -145,7 +149,14 @@ mod tests {
     #[test]
     fn prompts_state_the_rules() {
         for p in [SYSTEM_PROMPT_EN, SYSTEM_PROMPT_DE] {
-            for key in ["list_components", "get_component", "°C", "K/W", "200 kHz"] {
+            for key in [
+                "list_components",
+                "get_component",
+                "evaluate_project",
+                "°C",
+                "K/W",
+                "200 kHz",
+            ] {
                 assert!(p.contains(key), "{key}");
             }
         }

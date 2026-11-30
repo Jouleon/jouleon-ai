@@ -28,6 +28,29 @@ pub struct ToolSpec {
     pub input_schema: Value,
 }
 
+/// Top-level JSON Schema keywords that [`ToolSpec::client_input_schema`] removes.
+pub const TOP_LEVEL_COMBINATORS: &[&str] = &["allOf", "anyOf", "oneOf", "if", "then", "else"];
+
+impl ToolSpec {
+    /// The input schema as sent to tool-use APIs and MCP clients: [`ToolSpec::input_schema`]
+    /// without the top-level combinators [`TOP_LEVEL_COMBINATORS`].
+    ///
+    /// Some tool-use APIs reject `allOf`/`anyOf`/`oneOf` at the top level of a tool schema. The
+    /// tools that carry them (template-dependent `required` of the field tools) state the same
+    /// rules in their description, and `tools::call` checks them, so nothing is lost for a
+    /// client. Combinators below the top level (e.g. `core.oneOf` of `magnetics_losses`) stay.
+    /// The local backend's grammar uses the full [`ToolSpec::input_schema`].
+    pub fn client_input_schema(&self) -> Value {
+        let mut schema = self.input_schema.clone();
+        if let Value::Object(m) = &mut schema {
+            for k in TOP_LEVEL_COMBINATORS {
+                m.remove(*k);
+            }
+        }
+        schema
+    }
+}
+
 /// All tools that Jouleon offers.
 pub fn specs() -> Vec<ToolSpec> {
     vec![
@@ -433,7 +456,7 @@ pub fn specs() -> Vec<ToolSpec> {
                           windings with uniform current density; no geometry object; result \
                           l_matrix_h, the inductance matrix in H). Units: m, S/m, Hz, H/m, H, \
                           Ω/m.",
-            input_schema: json!({
+            input_schema: field2d::with_template_conditions(json!({
                 "type": "object",
                 "properties": {
                     "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "coaxial_coils"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric)" },
@@ -499,7 +522,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "refinement": { "type": "integer", "description": "Number of uniform refinements of the fineness mesh (count), 0 to 3; each splits every triangle into four (h halves exactly, nested meshes, boundary nodes on the true circles); for convergence studies; at most 2 000 000 triangles", "default": 0, "minimum": 0, "maximum": 3 }
                 },
                 "required": ["template"]
-            }),
+            }), &["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar"]),
         },
         ToolSpec {
             name: "get_component",
@@ -521,9 +544,10 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "validate_project",
             description: "Check a Jouleon project (the JSON object of a .jouleon file, current \
-                          format version 6; versions 1 to 5 are migrated) without evaluating it. \
+                          format version 7; versions 1 to 6 are migrated) without evaluating it. \
                           Structural checks only: schema, part ids unique and resolved, every \
-                          number finite. Library ids and the thermal setup are checked by \
+                          number finite, embedded components (format 7 `components`) valid. \
+                          Library ids and the thermal setup are checked by \
                           evaluate_project. Returns {ok: true, format_version, name} or a tool \
                           error with the reason. Project numbers are SI: V, A, Hz, °C, K/W, s.",
             input_schema: json!({
@@ -537,9 +561,9 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "evaluate_project",
             description: "Evaluate the study of a Jouleon project (the JSON object of a .jouleon \
-                          file, format version 6; versions 1 to 5 are migrated) at its \
+                          file, format version 7; versions 1 to 6 are migrated) at its \
                           electro-thermal steady state, exactly as the app does: parts from the \
-                          built-in library, buck / half bridge / B6 with per-device or shared \
+                          project's embedded components (format 7) or the built-in library, buck / half bridge / B6 with per-device or shared \
                           heat-sink thermal setup. Returns per device (study order) conduction_w, \
                           switching_w, reverse_recovery_w in W and t_j_c in °C, plus total_loss_w \
                           in W, efficiency (dimensionless, semiconductors only; null where \
@@ -548,11 +572,13 @@ pub fn specs() -> Vec<ToolSpec> {
                           {p_core_w, p_winding_w, p_winding_extrapolated_w, \
                           winding_extrapolated (F_R table clamped: show as a warning), \
                           t_winding_c, t_ref_c, iterations, warnings} (null without an inductor; \
-                          total_loss_w includes it), and warnings (format version 6: list of \
+                          total_loss_w includes it), and warnings (format version 6 and later: list of \
                           texts, e.g. inductor core outside its Steinmetz fit range, buck beyond \
                           the CCM boundary; the values are computed anyway). Format version 6 \
                           allows the buck ripple as the inductance operating_point.l (H). \
-                          Units: V, A, H, Hz, °C, K/W, W.",
+                          Use this tool (not buck_losses / half_bridge_losses / b6_losses) \
+                          whenever a message contains a Jouleon project JSON: pass it unchanged \
+                          as project. Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -785,9 +811,10 @@ pub fn specs() -> Vec<ToolSpec> {
 fn project_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Project file content as JSON object with integer format_version (1 to 4; format 4 may carry a `simulation` section with mode analytic | switching | shooting), \
+        "description": "Project file content as JSON object with integer format_version (1 to 7; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records), \
                         name, units (si), parts, thermal and study; all numbers in SI units \
-                        (V, A, Hz, °C, K/W, s)"
+                        (V, A, H, Hz, °C, K/W, s). Pass a project from the user's message \
+                        unchanged"
     })
 }
 
@@ -911,10 +938,108 @@ fn buck_thermal_path_schema(side: &str) -> Value {
 /// Largest accepted number of time points per call (keeps results small enough for an LLM).
 const MAX_TIMES: usize = 10_000;
 
+/// Session context of the tool calls (task V1-AI-01): the project open in the app.
+///
+/// The MCP server and [`call`] use the empty context. The assistant holds one per session
+/// ([`crate::assistant::Assistant::set_project`]):
+///
+/// - `validate_project` / `evaluate_project` use [`ToolContext::project`] when their `project`
+///   argument is omitted;
+/// - `list_components` / `get_component` also see [`ToolContext::components`], the component
+///   records embedded in the project (format version 7, `components` section), marked with
+///   `origin: "project"`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolContext {
+    /// The open project: the JSON object of a `.jouleon` file, as the app would save it.
+    pub project: Option<Value>,
+    /// Component records embedded in the open project (empty without project or section).
+    pub components: jouleon_library::Library,
+}
+
+impl ToolContext {
+    /// The context of an open project: the JSON object and its embedded components
+    /// ([`embedded_components`]). Fails if `project` is not an object or its `components`
+    /// section is malformed (the message says why).
+    pub fn with_project(project: Value) -> Result<Self, String> {
+        if !project.is_object() {
+            return Err("project must be an object (the JSON content of a .jouleon file)".into());
+        }
+        let components = embedded_components(&project)?;
+        Ok(Self {
+            project: Some(project),
+            components,
+        })
+    }
+}
+
+/// The component records embedded in a project JSON (`components` section of project format
+/// version 7, see `jouleon_io::ProjectDocument`); empty if the project has none.
+///
+/// Only the section is read (as `jouleon-io` reads it: the record shape of the user library
+/// file at `jouleon_io::COMPONENTS_LIBRARY_VERSION`) and checked with
+/// `jouleon_io::validate_components`, so the components are known even while the rest of the
+/// project is incomplete; `validate_project` / `evaluate_project` check the whole file.
+pub fn embedded_components(project: &Value) -> Result<jouleon_library::Library, String> {
+    match project.get("components") {
+        None | Some(Value::Null) => Ok(jouleon_library::Library::default()),
+        Some(Value::Object(section)) => {
+            let mut file = section.clone();
+            file.insert(
+                "format_version".into(),
+                json!(jouleon_io::COMPONENTS_LIBRARY_VERSION),
+            );
+            if !file.contains_key("parts") {
+                file.insert("parts".into(), json!([]));
+            }
+            let lib = jouleon_library::read_library(&Value::Object(file).to_string())
+                .map_err(|e| format!("project components: {e}"))?;
+            jouleon_io::validate_components(&lib).map_err(|e| format!("project {e}"))?;
+            Ok(lib)
+        }
+        Some(_) => Err("project components must be an object {parts, igbts}".into()),
+    }
+}
+
 /// Executes a tool. Returns a JSON result or an error message for the caller.
 pub fn call(name: &str, args: &Value) -> Result<Value, String> {
+    call_with(name, args, &ToolContext::default())
+}
+
+/// Executes a tool in a session context (see [`ToolContext`]). With the empty context this is
+/// [`call`].
+pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, String> {
     match name {
-        "list_components" => Ok(list_components()),
+        "list_components" => Ok(list_components(&ctx.components)),
+        "get_component" => get_component(args, &ctx.components),
+        "validate_project" => validate_project(&*project_args(args, ctx)?),
+        "evaluate_project" => evaluate_project(&*project_args(args, ctx)?),
+        _ => call_tool(name, args),
+    }
+}
+
+/// `args` with the context project inserted when `project` is omitted.
+fn project_args<'a>(
+    args: &'a Value,
+    ctx: &ToolContext,
+) -> Result<std::borrow::Cow<'a, Value>, String> {
+    match (args.get("project"), &ctx.project) {
+        (None | Some(Value::Null), Some(p)) => {
+            let mut a = match args {
+                Value::Object(m) => m.clone(),
+                _ => serde_json::Map::new(),
+            };
+            a.insert("project".into(), p.clone());
+            Ok(std::borrow::Cow::Owned(Value::Object(a)))
+        }
+        // Without an open project the tool reports the missing argument as before.
+        _ => Ok(std::borrow::Cow::Borrowed(args)),
+    }
+}
+
+/// The context-free tools.
+fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "list_components" => Ok(list_components(&jouleon_library::Library::default())),
         "buck_losses" => buck_losses(args),
         "half_bridge_losses" => half_bridge_losses(args),
         "b6_losses" => b6_losses(args),
@@ -928,7 +1053,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "field2d_capacitance" => field2d_capacitance(args),
         "field2d_current_flow" => field2d_current_flow(args),
         "field2d_extract_rl" => field2d_extract_rl(args),
-        "get_component" => get_component(args),
+        "get_component" => get_component(args, &jouleon_library::Library::default()),
         "validate_project" => validate_project(args),
         "evaluate_project" => evaluate_project(args),
         "transient_simulate" => circuit::transient_simulate(args),
@@ -941,9 +1066,28 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
-/// `list_components`: the library MOSFETs, then the library IGBTs (fields as in the spec).
-fn list_components() -> Value {
-    let mosfets = jouleon_library::builtin().into_iter().map(|s| {
+/// `list_components`: the library MOSFETs, then the library IGBTs (fields as in the spec);
+/// after them the records embedded in the open project (`embedded`, same fields plus
+/// `origin: "project"`).
+fn list_components(embedded: &jouleon_library::Library) -> Value {
+    let mosfets = jouleon_library::builtin().into_iter().map(mosfet_entry);
+    let igbts = jouleon_library::builtin_igbts().into_iter().map(igbt_entry);
+    let project = embedded
+        .parts
+        .iter()
+        .cloned()
+        .map(mosfet_entry)
+        .chain(embedded.igbts.iter().cloned().map(igbt_entry))
+        .map(|mut e| {
+            e["origin"] = json!("project");
+            e
+        });
+    Value::Array(mosfets.chain(igbts).chain(project).collect())
+}
+
+/// One MOSFET line of `list_components`.
+fn mosfet_entry(s: jouleon_library::Switch) -> Value {
+    {
         json!({
             "id": s.id,
             "kind": "mosfet",
@@ -954,8 +1098,12 @@ fn list_components() -> Value {
             "r_th_jc": s.z_th_jc.r_th(),
             "source": component_source(&s.source),
         })
-    });
-    let igbts = jouleon_library::builtin_igbts().into_iter().map(|r| {
+    }
+}
+
+/// One IGBT line of `list_components`.
+fn igbt_entry(r: jouleon_library::IgbtRecord) -> Value {
+    {
         json!({
             "id": r.id,
             "kind": "igbt",
@@ -967,8 +1115,7 @@ fn list_components() -> Value {
             "r_th_jc_diode": r.diode.z_th_jc.r_th(),
             "source": component_source(&r.source),
         })
-    });
-    Value::Array(mosfets.chain(igbts).collect())
+    }
 }
 
 /// Provenance of a library record for citing it: `{kind: "example"}` or `{kind: "datasheet",
@@ -1046,14 +1193,24 @@ fn numeric_keys(v: &Value, out: &mut std::collections::BTreeSet<String>) {
     }
 }
 
-fn get_component(args: &Value) -> Result<Value, String> {
+/// `get_component`: a record of the open project's components (`embedded`, result with
+/// `origin: "project"`) or of the built-in library. Embedded ids never reuse built-in ones
+/// (project format v7 rule), so the lookup order decides nothing.
+fn get_component(args: &Value, embedded: &jouleon_library::Library) -> Result<Value, String> {
     let id = args
         .get("id")
         .and_then(Value::as_str)
         .ok_or("missing string: id")?;
-    let (kind, record) = if let Some(s) = jouleon_library::find(id) {
+    let mut from_project = true;
+    let (kind, record) = if let Some(s) = embedded.parts.iter().find(|s| s.id == id) {
+        ("mosfet", serde_json::to_value(s))
+    } else if let Some(r) = embedded.igbts.iter().find(|r| r.id == id) {
+        ("igbt", serde_json::to_value(r))
+    } else if let Some(s) = jouleon_library::find(id) {
+        from_project = false;
         ("mosfet", serde_json::to_value(s))
     } else if let Some(r) = jouleon_library::find_igbt(id) {
+        from_project = false;
         ("igbt", serde_json::to_value(r))
     } else {
         return Err(format!("unknown component: {id}"));
@@ -1070,17 +1227,22 @@ fn get_component(args: &Value) -> Result<Value, String> {
             .ok_or_else(|| format!("component {id}: no unit known for field {k}"))?;
         units.insert(k, json!(unit));
     }
-    Ok(json!({ "kind": kind, "component": record, "units": units }))
+    let mut out = json!({ "kind": kind, "component": record, "units": units });
+    if from_project {
+        out["origin"] = json!("project");
+    }
+    Ok(out)
 }
 
-/// Reads the `project` argument through `jouleon_io::ProjectFile::from_json` (schema, migration
-/// of older format versions, structural validation and the v4 `simulation` section).
-fn project_arg(args: &Value) -> Result<jouleon_io::ProjectFile, String> {
+/// Reads the `project` argument through `jouleon_io::ProjectDocument::from_json` (schema,
+/// migration of older format versions, structural validation, the `simulation` section and
+/// the embedded `components` of format version 7).
+fn project_arg(args: &Value) -> Result<jouleon_io::ProjectDocument, String> {
     let project = args.get("project").ok_or("missing object: project")?;
     if !project.is_object() {
         return Err("project must be an object (the JSON content of a .jouleon file)".into());
     }
-    jouleon_io::ProjectFile::from_json(&project.to_string()).map_err(|e| e.to_string())
+    jouleon_io::ProjectDocument::from_json(&project.to_string()).map_err(|e| e.to_string())
 }
 
 fn validate_project(args: &Value) -> Result<Value, String> {
@@ -1089,13 +1251,13 @@ fn validate_project(args: &Value) -> Result<Value, String> {
         "ok": true,
         "format_version": jouleon_io::FORMAT_VERSION,
         "name": p.project.name,
-        "mode": p.simulation.mode,
+        "mode": p.project.simulation.mode,
     }))
 }
 
 fn evaluate_project(args: &Value) -> Result<Value, String> {
     let p = project_arg(args)?;
-    let r = jouleon_io::evaluate_file(&p).map_err(|e| e.to_string())?;
+    let r = jouleon_io::evaluate_document(&p).map_err(|e| e.to_string())?;
     Ok(json!({
         "devices": r.devices.iter().map(|d| json!({
             "part": d.part,

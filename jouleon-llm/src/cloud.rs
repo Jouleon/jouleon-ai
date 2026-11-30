@@ -186,7 +186,7 @@ impl CloudBackend {
                     json!({
                         "name": t.name,
                         "description": t.description,
-                        "input_schema": t.input_schema,
+                        "input_schema": t.client_input_schema(),
                     })
                 })
                 .collect();
