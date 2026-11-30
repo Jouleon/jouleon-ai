@@ -131,9 +131,12 @@ const COMPACT: &[CompactTool] = &[
     CompactTool {
         name: "field2d_extract_rl",
         description: "2D FEM: resistance (Ω/m) and inductance (H/m) per unit length of a \
-                      conductor cross-section at the given frequencies (Hz). Templates: coax, \
-                      toroid_top_view, round_wire, tube, slot_conductor, two_wire, foil_winding, \
-                      busbar (geometry width, thickness, r_return in m). Units: m, S/m, Hz, \
+                      conductor cross-section at the given frequencies (Hz, 0 = DC). Pick the \
+                      template by the conductor's shape: busbar = rectangular bar or rail \
+                      (Schiene; geometry width, thickness, r_return = radius of the coaxial \
+                      return), round_wire = solid round wire (radius, r_return), tube = hollow \
+                      round conductor (r_inner, r_outer, r_return), two_wire (radius, distance), \
+                      coax, toroid_top_view, slot_conductor, foil_winding. Units: m, S/m, Hz, \
                       Ω/m, H/m.",
         drop: &["formulation", "coils", "fineness", "refinement"],
         drop_enum: &[("template", "coaxial_coils")],
