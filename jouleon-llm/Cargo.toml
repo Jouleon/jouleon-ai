@@ -11,6 +11,9 @@ rust-version.workspace = true
 default = []
 # Local GGUF models through llama.cpp (llama-cpp-2, MIT). Needs cmake and a C++ compiler.
 local = ["dep:llama-cpp-2"]
+# Android only: link the C++ runtime of llama.cpp statically (libc++_static), so the app needs no
+# libc++_shared.so next to the bridge library (V11-AND-01).
+android-static-stdcxx = ["local", "llama-cpp-2/android-static-stdcxx"]
 # GPU offload for the local backend (forwarded to llama-cpp-2; needs the Vulkan SDK / Xcode).
 vulkan = ["local", "llama-cpp-2/vulkan"]
 metal = ["local", "llama-cpp-2/metal"]
