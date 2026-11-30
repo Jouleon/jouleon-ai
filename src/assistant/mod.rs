@@ -92,14 +92,14 @@ pub struct AssistantConfig {
 }
 
 impl AssistantConfig {
-    /// For small local models: [`ToolSet::Compact`], tool results cut at 3 000 characters,
+    /// For small local models: [`ToolSet::Compact`], tool results cut at 2 000 characters,
     /// at most 1 024 tokens per turn, first turn must call a tool.
     pub fn local(language: Language) -> Self {
         Self {
             language,
             tool_set: ToolSet::Compact,
             max_steps: DEFAULT_MAX_STEPS,
-            max_tool_result_chars: 3_000,
+            max_tool_result_chars: 2_000,
             generate: GenerateOptions::default(),
             require_first_tool_call: true,
         }
