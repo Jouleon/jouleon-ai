@@ -49,7 +49,8 @@ pub fn specs() -> Vec<ToolSpec> {
                           i_ripple or follows from the inductance l (CCM: (v_in - v_out)·D/(l·f_sw)); \
                           with both they must agree (rel 1e-3). Returns duty, i_ripple_a, per switch \
                           conduction_w, switching_w, t_j_c, total_w, efficiency_switches_only and \
-                          warnings (e.g. beyond the CCM boundary i_ripple/2 > i_out). \
+                          warnings (e.g. beyond the CCM boundary i_ripple/2 > i_out, or i_ripple = 0 \
+                          assumed because neither l nor i_ripple was given). \
                           Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
@@ -78,7 +79,8 @@ pub fn specs() -> Vec<ToolSpec> {
                           both, or per switch high_side_id / high_side_device and low_side_id / \
                           low_side_device. Ripple: i_ripple or the inductance l (as buck_losses). \
                           Also returns the output power, the efficiency counting only the switch \
-                          losses, i_ripple_a and warnings. Units: V, A, H, Hz, °C, K/W, Ω, J, W.",
+                          losses, i_ripple_a and warnings (as buck_losses). \
+                          Units: V, A, H, Hz, °C, K/W, Ω, J, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1155,7 +1157,7 @@ fn buck_losses(args: &Value) -> Result<Value, String> {
         "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side },
         "total_w": r.losses.total(),
         "efficiency_switches_only": buck_efficiency(&op, r.losses.total())?,
-        "warnings": buck_warnings(&op)?,
+        "warnings": buck_warnings(args, &op)?,
     }))
 }
 
@@ -1193,13 +1195,24 @@ fn buck_operating_point(args: &Value) -> Result<BuckOperatingPoint, String> {
     .map_err(|e| core_error(e, &[]))
 }
 
-/// Model warnings of the analytic buck point (`BuckOperatingPoint::model_warnings`) as text.
-fn buck_warnings(op: &BuckOperatingPoint) -> Result<Vec<String>, String> {
-    Ok(op
-        .model_warnings()
-        .map_err(|e| core_error(e, &[]))?
-        .iter()
-        .map(jouleon_io::loss_warning_message)
+/// Warning text when a buck tool got neither `l` nor `i_ripple` and assumed i_ripple = 0 A (#157).
+pub(crate) const BUCK_RIPPLE_ASSUMED_WARNING: &str =
+    "neither l nor i_ripple given: i_ripple = 0 A assumed (ideal DC inductor current); \
+     give the inductance l in H or the peak-to-peak ripple i_ripple in A for ripple-dependent losses";
+
+/// Model warnings of the analytic buck point (`BuckOperatingPoint::model_warnings`) as text,
+/// preceded by [`BUCK_RIPPLE_ASSUMED_WARNING`] when `args` has neither `l` nor `i_ripple`.
+fn buck_warnings(args: &Value, op: &BuckOperatingPoint) -> Result<Vec<String>, String> {
+    let assumed = (args.get("i_ripple").is_none() && args.get("l").is_none())
+        .then(|| BUCK_RIPPLE_ASSUMED_WARNING.to_string());
+    Ok(assumed
+        .into_iter()
+        .chain(
+            op.model_warnings()
+                .map_err(|e| core_error(e, &[]))?
+                .iter()
+                .map(jouleon_io::loss_warning_message),
+        )
         .collect())
 }
 
@@ -1303,7 +1316,7 @@ fn buck_thermal(args: &Value) -> Result<Value, String> {
         "efficiency": buck_efficiency(&op, total)?,
         "iterations": r.iterations,
         "i_ripple_a": op.i_ripple,
-        "warnings": buck_warnings(&op)?,
+        "warnings": buck_warnings(args, &op)?,
     }))
 }
 
@@ -2359,6 +2372,27 @@ mod tests {
         )
         .unwrap();
         assert!(r["efficiency_switches_only"].is_null());
+    }
+
+    #[test]
+    fn buck_tools_warn_when_the_ripple_is_assumed_zero() {
+        let base = json!({ "v_in": 48, "v_out": 12, "i_out": 20, "f_sw": 200e3,
+            "high_side": "example-si-100v", "low_side": "example-si-100v", "r_th_case_ambient": 2.0 });
+        let r = call("buck_losses", &base).unwrap();
+        assert_eq!(r["i_ripple_a"], json!(0.0));
+        assert_eq!(r["warnings"], json!([BUCK_RIPPLE_ASSUMED_WARNING]));
+        // An explicit i_ripple = 0 is the user's choice: no warning.
+        let mut a = base.clone();
+        a["i_ripple"] = json!(0.0);
+        assert_eq!(call("buck_losses", &a).unwrap()["warnings"], json!([]));
+        let mut t = buck_thermal_args();
+        t.as_object_mut().unwrap().remove("i_ripple");
+        let r = call("buck_thermal", &t).unwrap();
+        assert_eq!(r["warnings"], json!([BUCK_RIPPLE_ASSUMED_WARNING]));
+        assert_eq!(
+            call("buck_thermal", &buck_thermal_args()).unwrap()["warnings"],
+            json!([])
+        );
     }
 
     fn buck_thermal_args() -> Value {

@@ -1,0 +1,265 @@
+//! Which tools the assistant offers the model: all of them, or a compact subset for small local
+//! models with a short context window.
+
+use serde_json::Value;
+
+use crate::tools::{self, ToolSpec};
+
+/// The tools offered to the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolSet {
+    /// Every tool of [`tools::specs`] with its full description and schema (cloud models,
+    /// large local models). About 70 000 characters of tool text.
+    #[default]
+    Full,
+    /// [`COMPACT_TOOLS`] with short descriptions and schemas without rarely used optional
+    /// fields (small local models, 4k to 8k token context). Covers the example prompts
+    /// (`tests/assistant/prompts.json`).
+    Compact,
+}
+
+/// One tool of the compact set: short description and the schema paths it leaves out.
+struct CompactTool {
+    name: &'static str,
+    description: &'static str,
+    /// Properties removed from the input schema, as `/`-separated property paths
+    /// (`"core/fit_range"` = `properties.core.properties.fit_range`). Only optional
+    /// properties may be removed; the tool still accepts them.
+    drop: &'static [&'static str],
+}
+
+/// The compact set, chosen to answer the milestone's example prompts with the smallest
+/// schemas:
+///
+/// - `list_components`, `get_component`: the component library (never invent datasheet
+///   values).
+/// - `buck_losses`, `half_bridge_losses`, `b6_losses`: losses of the three standard topologies
+///   at one operating point; their schemas are small.
+/// - `thermal_impedance`, `thermal_step_response`: Z_th(t) and T_j(t) of a Foster network.
+/// - `evaluate_project`: everything a saved project describes (shared heat sinks, inductor);
+///   replaces `buck_thermal` / `b6_thermal` whose inline thermal schemas are large.
+/// - `field2d_extract_rl`, `magnetics_losses`: one field and one magnetics tool, without the
+///   axisymmetric, convergence-study and fit-range options.
+///
+/// Left out: circuit simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas
+/// of 6 000+ characters), the other field tools (capacitance, current flow, R_ac sweep, field
+/// map, convergence), `foster_to_cauer`, `shared_heatsink_temperatures`, `validate_project`,
+/// `buck_thermal` and `b6_thermal`.
+pub const COMPACT_TOOLS: &[&str] = &[
+    "list_components",
+    "get_component",
+    "buck_losses",
+    "half_bridge_losses",
+    "b6_losses",
+    "thermal_impedance",
+    "thermal_step_response",
+    "evaluate_project",
+    "field2d_extract_rl",
+    "magnetics_losses",
+];
+
+const COMPACT: &[CompactTool] = &[
+    CompactTool {
+        name: "list_components",
+        description: "List the library switches with their source. Units: v_ds_max and \
+                      v_ces_max in V, r_ds_on_25 in Ω, i_c_nom in A, r_th_jc in K/W.",
+        drop: &[],
+    },
+    CompactTool {
+        name: "get_component",
+        description: "Full library record of one component by id, with a units map. \
+                      Units: SI (V, A, Ω, J, K/W, s, °C).",
+        drop: &[],
+    },
+    CompactTool {
+        name: "buck_losses",
+        description: "Synchronous buck converter: conduction and switching losses (W) and \
+                      junction temperatures (°C) per switch, duty, efficiency, warnings. \
+                      Give l (H) or i_ripple (A). Units: V, A, H, Hz, °C, K/W, W.",
+        drop: &[],
+    },
+    CompactTool {
+        name: "half_bridge_losses",
+        description: "Synchronous DC-DC half bridge (buck or boost mode): losses (W) and \
+                      junction temperatures (°C) per switch. Units: V, A, Hz, °C, K/W.",
+        drop: &[],
+    },
+    CompactTool {
+        name: "b6_losses",
+        description: "Three-phase B6 inverter, sinusoidal PWM: conduction and switching losses \
+                      (W) of one IGBT and one diode at junction temperature t_j (°C) and the \
+                      bridge total. Library IGBT by device_id. Units: V, A, Hz, °C, W.",
+        drop: &["device"],
+    },
+    CompactTool {
+        name: "thermal_impedance",
+        description: "Thermal impedance Z_th(t) in K/W of a Foster network for a power step, \
+                      and R_th in K/W. Units: K/W, s.",
+        drop: &[],
+    },
+    CompactTool {
+        name: "thermal_step_response",
+        description: "Junction temperature T_j(t) in °C after a power step (W) into a Foster \
+                      network starting at ambient: T_j = T_ambient + P·Z_th(t). Units: W, °C, \
+                      K/W, s.",
+        drop: &["cauer"],
+    },
+    CompactTool {
+        name: "evaluate_project",
+        description: "Evaluate a Jouleon project (JSON of a .jouleon file): losses (W) per \
+                      device, junction temperatures (°C), total loss, efficiency, inductor \
+                      losses and warnings. Units: V, A, H, Hz, °C, K/W, W.",
+        drop: &[],
+    },
+    CompactTool {
+        name: "field2d_extract_rl",
+        description: "2D FEM: resistance (Ω/m) and inductance (H/m) per unit length of a \
+                      conductor cross-section at the given frequencies (Hz). Templates: coax, \
+                      toroid_top_view, round_wire, tube, slot_conductor, two_wire, foil_winding, \
+                      busbar (geometry width, thickness, r_return in m). Units: m, S/m, Hz, \
+                      Ω/m, H/m.",
+        drop: &["formulation", "coils", "fineness", "refinement"],
+    },
+    CompactTool {
+        name: "magnetics_losses",
+        description: "Inductor/transformer losses: core loss (iGSE, Steinmetz k in W/m³, \
+                      alpha, beta; V_e in m³; flux sine {f, b_peak} or triangle {f, delta_b, \
+                      duty}, Hz and T) and winding loss (R_dc,20 in Ω, temperature in °C). \
+                      Units: W, W/m³, m³, T, Hz, Ω, °C.",
+        drop: &[
+            "core/fit_range",
+            "core/t_core",
+            "core/flux/t",
+            "core/flux/b",
+            "winding/report_frequencies",
+        ],
+    },
+];
+
+impl ToolSet {
+    /// The tool specs offered to the model, in [`tools::specs`] order.
+    pub fn specs(self) -> Vec<ToolSpec> {
+        match self {
+            ToolSet::Full => tools::specs(),
+            ToolSet::Compact => tools::specs()
+                .into_iter()
+                .filter_map(|mut spec| {
+                    let c = COMPACT.iter().find(|c| c.name == spec.name)?;
+                    spec.description = c.description;
+                    for path in c.drop {
+                        drop_property(&mut spec.input_schema, path);
+                    }
+                    Some(spec)
+                })
+                .collect(),
+        }
+    }
+
+    /// True if the model may call `name` in this set.
+    pub fn contains(self, name: &str) -> bool {
+        match self {
+            ToolSet::Full => tools::specs().iter().any(|s| s.name == name),
+            ToolSet::Compact => COMPACT_TOOLS.contains(&name),
+        }
+    }
+}
+
+/// Removes the property at `path` (`a/b` = `properties.a.properties.b`) from a JSON schema.
+fn drop_property(schema: &mut Value, path: &str) {
+    let mut node = schema;
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let Some(props) = node.get_mut("properties").and_then(Value::as_object_mut) else {
+            return;
+        };
+        if parts.peek().is_none() {
+            props.remove(part);
+            return;
+        }
+        let Some(next) = props.get_mut(part) else {
+            return;
+        };
+        node = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(specs: &[ToolSpec]) -> usize {
+        specs
+            .iter()
+            .map(|s| s.description.len() + s.input_schema.to_string().len())
+            .sum()
+    }
+
+    /// All property paths of a schema (`a`, `a/b`, ...).
+    fn paths(schema: &Value, prefix: &str, out: &mut Vec<String>) {
+        if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+            for (k, v) in props {
+                let p = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}/{k}")
+                };
+                out.push(p.clone());
+                paths(v, &p, out);
+            }
+        }
+    }
+
+    fn required_at<'a>(schema: &'a Value, path: &str) -> Vec<&'a str> {
+        let mut node = schema;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            node = &node["properties"][part];
+        }
+        node["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn compact_set_is_a_pruned_subset_of_the_full_set() {
+        let full = ToolSet::Full.specs();
+        let compact = ToolSet::Compact.specs();
+        assert_eq!(compact.len(), COMPACT_TOOLS.len());
+        assert_eq!(COMPACT.len(), COMPACT_TOOLS.len());
+        for c in COMPACT {
+            assert!(COMPACT_TOOLS.contains(&c.name), "{}", c.name);
+        }
+        for spec in &compact {
+            assert!(ToolSet::Compact.contains(spec.name));
+            let f = full.iter().find(|f| f.name == spec.name).unwrap();
+            assert!(spec.description.contains("Units:"), "{}", spec.name);
+            let (mut fp, mut cp) = (Vec::new(), Vec::new());
+            paths(&f.input_schema, "", &mut fp);
+            paths(&spec.input_schema, "", &mut cp);
+            // Pruning only removes properties, never a required one.
+            for p in &cp {
+                assert!(fp.contains(p), "{}: {p}", spec.name);
+            }
+            for c in COMPACT.iter().filter(|c| c.name == spec.name) {
+                for d in c.drop {
+                    assert!(fp.iter().any(|p| p == d), "{}: {d} not in full", spec.name);
+                    assert!(!cp.iter().any(|p| p == d), "{}: {d} not dropped", spec.name);
+                    let (parent, leaf) = d.rsplit_once('/').unwrap_or(("", d));
+                    assert!(
+                        !required_at(&f.input_schema, parent).contains(&leaf),
+                        "{}: {d} is required",
+                        spec.name
+                    );
+                }
+            }
+        }
+        // Small enough for a 4k to 8k token context next to the conversation.
+        assert!(size(&compact) * 3 < size(&full), "{}", size(&compact));
+        assert!(size(&compact) < 24_000, "{}", size(&compact));
+        assert!(!ToolSet::Compact.contains("transient_simulate"));
+        assert!(ToolSet::Full.contains("transient_simulate"));
+        assert!(!ToolSet::Full.contains("no_such_tool"));
+    }
+}

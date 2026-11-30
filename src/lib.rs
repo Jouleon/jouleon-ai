@@ -7,12 +7,13 @@
 //!   and `jouleon check`).
 //! - [`LlmBackend`]: abstraction over language model providers. The backends live in the
 //!   `jouleon-llm` crate: a local one (llama.cpp, GGUF models) and an optional, opt-in cloud one.
-//!   The conversation loop that drives a backend and executes its tool calls is
-//!   `assistant` (Phase 6, task P6-AI-01).
+//! - [`assistant`]: the conversation loop that drives a backend, executes its tool calls and
+//!   checks the numbers of its answer (Phase 6, task P6-AI-01).
 
 // The nested JSON schemas of the circuit tools need more than the default 128.
 #![recursion_limit = "256"]
 
+pub mod assistant;
 pub mod reference;
 pub mod tools;
 
