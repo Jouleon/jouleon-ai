@@ -8,16 +8,19 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+/// Alternatives of sequences of (atom, min, max) repetitions.
+type Alt = Vec<Vec<(Atom, usize, usize)>>;
+
 #[derive(Debug, Clone)]
 enum Atom {
     Lit(Vec<char>),
     Class(bool, Vec<(char, char)>),
     Ref(String),
-    Group(Vec<Vec<(Atom, usize, usize)>>),
+    Group(Alt),
 }
 
 pub(crate) struct Gbnf {
-    rules: HashMap<String, Vec<Vec<(Atom, usize, usize)>>>,
+    rules: HashMap<String, Alt>,
 }
 
 struct Parser<'a> {
@@ -53,7 +56,7 @@ impl Parser<'_> {
         }
     }
 
-    fn alt(&mut self) -> Vec<Vec<(Atom, usize, usize)>> {
+    fn alt(&mut self) -> Alt {
         let mut alts = vec![self.seq()];
         loop {
             self.ws();
@@ -184,7 +187,8 @@ impl Gbnf {
     pub(crate) fn accepts(&self, input: &str) -> bool {
         let chars: Vec<char> = input.chars().collect();
         let mut memo = HashMap::new();
-        self.rule("root", &chars, 0, &mut memo).contains(&chars.len())
+        self.rule("root", &chars, 0, &mut memo)
+            .contains(&chars.len())
     }
 
     fn rule(
