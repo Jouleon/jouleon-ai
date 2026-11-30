@@ -2,8 +2,15 @@
 //!
 //! Implementations of [`jouleon_ai::LlmBackend`] for the Jouleon assistant (Phase 6):
 //!
-//! - `local` feature: GGUF models through llama.cpp, tool calls as grammar-constrained JSON.
-//! - `cloud` feature: opt-in cloud model with the user's own API key.
+//! - [`protocol`] (always): JSON reply protocol, GBNF grammar from the tool specs, prompt
+//!   rendering for chat templates without tool support, incremental answer extraction.
+//! - [`models`] (always): recommended GGUF models for the app's download dialog.
+//! - `local` feature: [`local::LocalBackend`], GGUF models through llama.cpp, tool calls as
+//!   grammar-constrained JSON. `vulkan` / `metal` add GPU offload.
+//! - `cloud` feature: [`cloud::CloudBackend`], opt-in Anthropic Messages API with the user's own
+//!   API key.
 //!
-//! Without features the crate only offers the shared prompt/protocol helpers, so the rest of the
-//! workspace builds without a C++ toolchain. Task P6-LLM-01 fills this crate.
+//! Without features the crate builds without a C++ toolchain and without network code.
+
+pub mod models;
+pub mod protocol;
