@@ -575,7 +575,9 @@ pub fn specs() -> Vec<ToolSpec> {
                           texts, e.g. inductor core outside its Steinmetz fit range, buck beyond \
                           the CCM boundary; the values are computed anyway). Format version 6 \
                           allows the buck ripple as the inductance operating_point.l (H). \
-                          Units: V, A, H, Hz, °C, K/W, W.",
+                          Use this tool (not buck_losses / half_bridge_losses / b6_losses) \
+                          whenever a message contains a Jouleon project JSON: pass it unchanged \
+                          as project. Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -808,9 +810,10 @@ pub fn specs() -> Vec<ToolSpec> {
 fn project_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Project file content as JSON object with integer format_version (1 to 4; format 4 may carry a `simulation` section with mode analytic | switching | shooting), \
+        "description": "Project file content as JSON object with integer format_version (1 to 6; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting), \
                         name, units (si), parts, thermal and study; all numbers in SI units \
-                        (V, A, Hz, °C, K/W, s)"
+                        (V, A, H, Hz, °C, K/W, s). Pass a project from the user's message \
+                        unchanged"
     })
 }
 

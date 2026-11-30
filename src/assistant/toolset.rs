@@ -26,6 +26,9 @@ struct CompactTool {
     /// (`"core/fit_range"` = `properties.core.properties.fit_range`). Only optional
     /// properties may be removed; the tool still accepts them.
     drop: &'static [&'static str],
+    /// Enum values removed, as `(property path, value)`; only values whose use needs a dropped
+    /// property (e.g. template `coaxial_coils` needs `coils`).
+    drop_enum: &'static [(&'static str, &'static str)],
 }
 
 /// The compact set, chosen to answer the milestone's example prompts with the smallest
@@ -65,25 +68,31 @@ const COMPACT: &[CompactTool] = &[
         description: "List the library switches with their source. Units: v_ds_max and \
                       v_ces_max in V, r_ds_on_25 in Ω, i_c_nom in A, r_th_jc in K/W.",
         drop: &[],
+        drop_enum: &[],
     },
     CompactTool {
         name: "get_component",
         description: "Full library record of one component by id, with a units map. \
                       Units: SI (V, A, Ω, J, K/W, s, °C).",
         drop: &[],
+        drop_enum: &[],
     },
     CompactTool {
         name: "buck_losses",
         description: "Synchronous buck converter: conduction and switching losses (W) and \
                       junction temperatures (°C) per switch, duty, efficiency, warnings. \
-                      Give l (H) or i_ripple (A). Units: V, A, H, Hz, °C, K/W, W.",
+                      Give l (H) or i_ripple (A). For a Jouleon project JSON use \
+                      evaluate_project. Units: V, A, H, Hz, °C, K/W, W.",
         drop: &[],
+        drop_enum: &[],
     },
     CompactTool {
         name: "half_bridge_losses",
-        description: "Synchronous DC-DC half bridge (buck or boost mode): losses (W) and \
-                      junction temperatures (°C) per switch. Units: V, A, Hz, °C, K/W.",
+        description: "Synchronous DC-DC half bridge (buck or boost mode) from single \
+                      values: losses (W) and junction temperatures (°C) per switch. For a \
+                      Jouleon project JSON use evaluate_project. Units: V, A, Hz, °C, K/W.",
         drop: &[],
+        drop_enum: &[],
     },
     CompactTool {
         name: "b6_losses",
@@ -91,12 +100,14 @@ const COMPACT: &[CompactTool] = &[
                       (W) of one IGBT and one diode at junction temperature t_j (°C) and the \
                       bridge total. Library IGBT by device_id. Units: V, A, Hz, °C, W.",
         drop: &["device"],
+        drop_enum: &[],
     },
     CompactTool {
         name: "thermal_impedance",
         description: "Thermal impedance Z_th(t) in K/W of a Foster network for a power step, \
                       and R_th in K/W. Units: K/W, s.",
         drop: &[],
+        drop_enum: &[],
     },
     CompactTool {
         name: "thermal_step_response",
@@ -104,13 +115,18 @@ const COMPACT: &[CompactTool] = &[
                       network starting at ambient: T_j = T_ambient + P·Z_th(t). Units: W, °C, \
                       K/W, s.",
         drop: &["cauer"],
+        drop_enum: &[],
     },
     CompactTool {
         name: "evaluate_project",
-        description: "Evaluate a Jouleon project (JSON of a .jouleon file): losses (W) per \
-                      device, junction temperatures (°C), total loss, efficiency, inductor \
-                      losses and warnings. Units: V, A, H, Hz, °C, K/W, W.",
+        description: "Evaluate a Jouleon project: losses (W) per device, junction \
+                      temperatures (°C), total loss, efficiency, inductor losses and warnings. \
+                      The tool for every message that contains a Jouleon project (JSON with \
+                      format_version, parts, thermal, study): pass that JSON object unchanged \
+                      as project, do not retype its values into another tool. \
+                      Units: V, A, H, Hz, °C, K/W, W.",
         drop: &[],
+        drop_enum: &[],
     },
     CompactTool {
         name: "field2d_extract_rl",
@@ -120,6 +136,7 @@ const COMPACT: &[CompactTool] = &[
                       busbar (geometry width, thickness, r_return in m). Units: m, S/m, Hz, \
                       Ω/m, H/m.",
         drop: &["formulation", "coils", "fineness", "refinement"],
+        drop_enum: &[("template", "coaxial_coils")],
     },
     CompactTool {
         name: "magnetics_losses",
@@ -134,6 +151,7 @@ const COMPACT: &[CompactTool] = &[
             "core/flux/b",
             "winding/report_frequencies",
         ],
+        drop_enum: &[],
     },
     CompactTool {
         name: "propose_component",
@@ -142,6 +160,7 @@ const COMPACT: &[CompactTool] = &[
                       guess. Nothing is saved: the user confirms in the import dialog. Units: \
                       as printed (mΩ, nC, µJ, K/W); the tool converts to SI.",
         drop: &[],
+        drop_enum: &[],
     },
 ];
 
@@ -157,6 +176,9 @@ impl ToolSet {
                     spec.description = c.description;
                     for path in c.drop {
                         drop_property(&mut spec.input_schema, path);
+                    }
+                    for (path, value) in c.drop_enum {
+                        drop_enum_value(&mut spec.input_schema, path, value);
                     }
                     Some(spec)
                 })
@@ -189,6 +211,20 @@ fn drop_property(schema: &mut Value, path: &str) {
             return;
         };
         node = next;
+    }
+}
+
+/// Removes `value` from the `enum` of the property at `path` (as in [`drop_property`]).
+fn drop_enum_value(schema: &mut Value, path: &str, value: &str) {
+    let mut node = schema;
+    for part in path.split('/') {
+        let Some(next) = node.get_mut("properties").and_then(|p| p.get_mut(part)) else {
+            return;
+        };
+        node = next;
+    }
+    if let Some(Value::Array(values)) = node.get_mut("enum") {
+        values.retain(|v| v != value);
     }
 }
 
@@ -267,6 +303,16 @@ mod tests {
         // Small enough for a 4k to 8k token context next to the conversation.
         assert!(size(&compact) * 3 < size(&full), "{}", size(&compact));
         assert!(size(&compact) < 24_000, "{}", size(&compact));
+        // Templates that need a dropped property are not offered.
+        let rl = compact
+            .iter()
+            .find(|s| s.name == "field2d_extract_rl")
+            .unwrap();
+        let templates = rl.input_schema["properties"]["template"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(templates.contains(&Value::from("busbar")));
+        assert!(!templates.contains(&Value::from("coaxial_coils")));
         assert!(!ToolSet::Compact.contains("transient_simulate"));
         assert!(ToolSet::Full.contains("transient_simulate"));
         assert!(!ToolSet::Full.contains("no_such_tool"));
