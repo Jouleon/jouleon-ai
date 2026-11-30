@@ -1,0 +1,20 @@
+[package]
+name = "jouleon-llm"
+description = "Language model backends for the Jouleon assistant: local llama.cpp (GGUF) and opt-in cloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Local GGUF models through llama.cpp (llama-cpp-2, MIT). Needs cmake and a C++ compiler.
+local = []
+# Opt-in cloud backend (Anthropic Messages API) over HTTPS.
+cloud = []
+
+[dependencies]
+jouleon-ai = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
