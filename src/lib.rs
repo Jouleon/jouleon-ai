@@ -54,6 +54,10 @@ pub struct ChatMessage {
     pub tool_calls: Vec<ToolCall>,
     /// For [`Role::Tool`]: the [`ToolCall::id`] this result answers.
     pub tool_call_id: Option<String>,
+    /// Backend-specific content of an [`Role::Assistant`] message that must be sent back
+    /// unchanged on the next request (e.g. the cloud API's thinking blocks). Set by the backend
+    /// in [`ModelTurn::raw`], copied here by the caller, never interpreted elsewhere.
+    pub raw: Option<serde_json::Value>,
 }
 
 impl ChatMessage {
@@ -64,6 +68,7 @@ impl ChatMessage {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            raw: None,
         }
     }
 }
@@ -76,6 +81,8 @@ impl ChatMessage {
 pub struct ModelTurn {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
+    /// Opaque content to store in [`ChatMessage::raw`] of the assistant message for this turn.
+    pub raw: Option<serde_json::Value>,
 }
 
 /// Sampling options for one [`LlmBackend::next_turn`] call.
@@ -83,7 +90,8 @@ pub struct ModelTurn {
 pub struct GenerateOptions {
     /// Upper bound on generated tokens for this turn.
     pub max_tokens: u32,
-    /// Sampling temperature, 0 = greedy. Valid range 0..=2.
+    /// Sampling temperature for local models, 0 = greedy. Valid range 0..=2. Cloud backends
+    /// whose API no longer accepts sampling parameters ignore it.
     pub temperature: f32,
 }
 
