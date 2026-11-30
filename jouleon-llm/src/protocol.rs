@@ -24,7 +24,9 @@ use std::fmt::Write as _;
 /// Instructions appended to the system prompt: the reply format and the list of tools.
 ///
 /// Each tool is listed with its name, description (which states the units) and its input schema
-/// as compact JSON.
+/// as compact JSON, without top-level combinators ([`ToolSpec::client_input_schema`]): the
+/// template conditions they hold are long, the descriptions state them and the grammar
+/// ([`grammar_for`]) enforces them, so the prompt stays short for an 8k context.
 pub fn instructions(tools: &[ToolSpec]) -> String {
     let mut s = String::from(
         "Reply with exactly one JSON object and nothing else.\n\
@@ -45,7 +47,9 @@ pub fn instructions(tools: &[ToolSpec]) -> String {
         let _ = write!(
             s,
             "\n\n## {}\n{}\nInput schema: {}",
-            t.name, t.description, t.input_schema
+            t.name,
+            t.description,
+            t.client_input_schema()
         );
     }
     s
