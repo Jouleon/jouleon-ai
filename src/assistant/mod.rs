@@ -161,10 +161,16 @@ pub enum AssistantEvent {
         result: Result<Value, String>,
     },
     /// The final answer and its numbers that no tool result or user message supports.
+    ///
+    /// The marking is best effort: the [`guard`] compares values, units and rounding but cannot
+    /// prove a number right. Percentages and small integers (0 to 10, years) are treated
+    /// leniently, a made-up value can pass when it is close to an unrelated tool value of the
+    /// same unit, and an unusual number format can be marked although it is correct. The UI
+    /// should say so next to the marks; unmarked numbers are not verified, only not suspicious.
     Answer {
         /// Answer text of the last model turn.
         text: String,
-        /// Untraceable numbers, to be marked in the UI (see [`guard`]).
+        /// Untraceable numbers, to be marked in the UI (see [`guard`]; best effort).
         unverified_numbers: Vec<UnverifiedNumber>,
     },
     /// The turn ended without an answer.

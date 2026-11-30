@@ -4,6 +4,12 @@
 //! The guard does not judge whether an answer is right; it marks numbers that the model may have
 //! made up or computed itself, so the UI can show them as unverified.
 //!
+//! **Best effort.** The marking is a heuristic, not a proof: a made-up number can pass when it
+//! happens to lie close to an unrelated source value of the same dimension (or of a key whose
+//! dimension is unknown), percentages and small integers are treated leniently (see below), and
+//! a correct number can be marked when the model writes it in a form the scanner does not read.
+//! Unmarked numbers are therefore not verified, only not suspicious.
+//!
 //! # Rules
 //!
 //! **Extraction** (answer and sources use the same scanner):
@@ -28,12 +34,28 @@
 //! **Exemptions** (answer only): integers without unit, decimal part or exponent are not checked
 //! when they are 0 to 10 (counts, list items, "step 3") or four-digit years 1900 to 2100.
 //!
-//! **Matching:** an answer number is traceable if some reading of it lies within one unit of its
-//! last shown digit of some source number (after prefix conversion), plus a relative 1e-9.
-//! `12.3 W` matches 12.34 and 12.36 (rounded or truncated), `1.2 kW` matches 1234 W, but `1200 W`
-//! does not match 1234 W (trailing zeros of an integer count as shown digits). Units are not
-//! compared, because tool results carry the unit in the key (`"total_w"`) rather than next to
-//! the value.
+//! **Dimensions:** every number gets a dimension (or none = unknown):
+//! - in the answer and in user messages from its unit (`kW` → W, `°C` → °C, `%` → dimensionless);
+//!   a number without unit has none;
+//! - in tool results (parsed as JSON) from the key that holds it, see [`key_dimension`]:
+//!   unit suffixes (`total_w`, `t_j_c`, `i_rms_a`, `l_h_per_m`, `r_dc_ohm`, `b_peak_t`, ...) and
+//!   the established names (`r_th*`/`z_th*` K/W, `t_j*`/`t_ambient` °C, `v_*` V, `i_*` A,
+//!   `f_sw` Hz, `e_*` J, `tau` s, `duty`/`efficiency`/`m`/`cos_phi` dimensionless). Array
+//!   elements take the key of the array; text inside JSON strings (warnings, errors) is read
+//!   like prose. A tool result that is not valid JSON is read as prose.
+//!
+//! An answer number with a unit only matches source numbers of the same dimension or of
+//! unknown dimension; an answer number without unit matches any dimension. `K` (a temperature
+//! difference) does not match `°C` values: the model must not subtract temperatures itself.
+//!
+//! **Matching:** an answer number shown as `a` with last-digit unit `u` (after prefix
+//! conversion) is traceable if some source value `s` of a compatible dimension lies in
+//! `a - u/2 <= s < a + u` (the shown value is `s` rounded or truncated), widened by a few
+//! ulps against binary rounding; values are compared by magnitude. `12.3 W` matches 12.34 W
+//! (rounded) and 12.36 W (truncated) but not 12.2 W or 12.4 W; `1.2 kW` matches 1234 W, but
+//! `1200 W` does not match 1234 W (trailing zeros of an integer count as shown digits).
+//! Percentages keep both readings (`25 %` = 25 or 0.25) and small integers stay exempt, which
+//! is lenient on purpose: see "Best effort" above.
 
 /// A number in an assistant answer that no tool result or user message supports.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,36 +100,182 @@ pub fn cited(answer: &str, tool_results: &[&str]) -> usize {
         .count()
 }
 
-/// Sorted, deduplicated magnitudes of all readings of the source numbers.
-fn known_values(tool_results: &[&str], user_texts: &[&str]) -> Vec<f64> {
-    let mut known: Vec<f64> = tool_results
-        .iter()
-        .flat_map(|s| scan(s, false, false))
-        .chain(user_texts.iter().flat_map(|s| scan(s, false, true)))
-        .flat_map(|n| n.readings.into_iter().map(|r| r.value.abs()))
-        .filter(|v| v.is_finite())
-        .collect();
-    known.sort_by(f64::total_cmp);
+/// A source number: magnitude and dimension (`None` = unknown).
+type Known = (f64, Option<Dim>);
+
+/// Source numbers sorted by magnitude: tool results as JSON (dimension from the key), user
+/// texts as prose (dimension from the unit).
+fn known_values(tool_results: &[&str], user_texts: &[&str]) -> Vec<Known> {
+    let mut known: Vec<Known> = Vec::new();
+    let prose = |text: &str, commas: bool, known: &mut Vec<Known>| {
+        for n in scan(text, false, commas) {
+            known.extend(n.readings.iter().map(|r| (r.value.abs(), n.dim)));
+        }
+    };
+    for t in tool_results {
+        match serde_json::from_str::<serde_json::Value>(t) {
+            Ok(v) => walk_json(&v, None, &mut known, &mut |s, k| prose(s, true, k)),
+            Err(_) => prose(t, false, &mut known),
+        }
+    }
+    for u in user_texts {
+        prose(u, true, &mut known);
+    }
+    known.retain(|(v, _)| v.is_finite());
+    known.sort_by(|a, b| a.0.total_cmp(&b.0));
     known.dedup();
     known
 }
 
-/// True if a reading of `n` lies within its tolerance of a value in the sorted `known`.
-fn traceable(n: &Found, known: &[f64]) -> bool {
+/// Collects the numbers of a JSON value; `dim` is the dimension of the enclosing key.
+fn walk_json(
+    v: &serde_json::Value,
+    dim: Option<Dim>,
+    known: &mut Vec<Known>,
+    prose: &mut dyn FnMut(&str, &mut Vec<Known>),
+) {
+    use serde_json::Value;
+    match v {
+        Value::Number(n) => {
+            if let Some(x) = n.as_f64() {
+                known.push((x.abs(), dim));
+            }
+        }
+        Value::String(s) => prose(s, known),
+        Value::Array(a) => a.iter().for_each(|x| walk_json(x, dim, known, prose)),
+        Value::Object(o) => o
+            .iter()
+            .for_each(|(k, x)| walk_json(x, key_dimension(k), known, prose)),
+        _ => {}
+    }
+}
+
+/// Dimension of the numbers under a JSON key of a tool result, `None` if unknown.
+///
+/// Unit suffixes as used in the tool results and `jouleon-io` (`_w`, `_c`, `_k`, `_a`, `_v`,
+/// `_hz`, `_ohm`, `_h`, `_j`, `_s`, `_t`, `_m`, compound `_per_` suffixes) and the established
+/// parameter names (`r_th*`, `z_th*`, `t_j*`, `v_*`, `i_*`, `e_*`, `f_sw`, `tau`,
+/// `duty`, `efficiency`, ...). Unknown compounds (`alpha_per_k`) and unlisted names stay `None`,
+/// so they match any answer unit.
+pub fn key_dimension(key: &str) -> Option<&'static str> {
+    const SUFFIXES: &[(&str, Dim)] = &[
+        ("_w_per_m3", "W/m³"),
+        ("_k_per_w", "K/W"),
+        ("_ohm_per_m", "Ω/m"),
+        ("_h_per_m", "H/m"),
+        ("_f_per_m", "F/m"),
+        ("_ohm_m", "Ω·m"),
+        ("_ohm", "Ω"),
+        ("_hz", "Hz"),
+        ("_w", "W"),
+        ("_c", "°C"),
+        ("_k", "K"),
+        ("_a", "A"),
+        ("_v", "V"),
+        ("_h", "H"),
+        ("_j", "J"),
+        ("_s", "s"),
+        ("_t", "T"),
+        ("_m", "m"),
+        ("_m2", "m²"),
+        ("_m3", "m³"),
+    ];
+    const NAMES: &[(&str, Dim)] = &[
+        ("tau", "s"),
+        ("times", "s"),
+        ("f_sw", "Hz"),
+        ("f", "Hz"),
+        ("f_0", "Hz"),
+        ("frequencies", "Hz"),
+        ("b_peak", "T"),
+        ("delta_b", "T"),
+        ("v_e", "m³"),
+        ("a_e", "m²"),
+        ("power_w", "W"),
+        ("r_ds_on_25", "Ω"),
+        ("r_dc_20", "Ω"),
+        ("t_j", "°C"),
+        ("t_ambient", "°C"),
+        ("t_case", "°C"),
+        ("t_sink", "°C"),
+        ("t_winding", "°C"),
+        ("t_core", "°C"),
+        ("duty", "1"),
+        ("efficiency", "1"),
+        ("efficiency_switches_only", "1"),
+        ("m", "1"),
+        ("cos_phi", "1"),
+        ("k_i", "1"),
+        ("f_r", "1"),
+        ("factor", "1"),
+        ("porosity", "1"),
+        ("mu_r", "1"),
+        ("eps_r", "1"),
+        ("iterations", "1"),
+    ];
+    if let Some((_, d)) = NAMES.iter().find(|(n, _)| *n == key) {
+        return Some(d);
+    }
+    // Temperature coefficients (`alpha_t`, `alpha_20`) are 1/K whatever their suffix says.
+    if key.starts_with("alpha") {
+        return None;
+    }
+    // Compound units first; an unknown compound (`alpha_per_k`) is not its last part.
+    for (suffix, d) in SUFFIXES {
+        if key.len() > suffix.len() && key.ends_with(suffix) {
+            if suffix.contains("_per_") || !key.contains("_per_") {
+                return Some(d);
+            }
+            return None;
+        }
+    }
+    if key.contains("_per_") {
+        return None;
+    }
+    let prefixed: &[(&str, Dim)] = &[
+        ("r_th", "K/W"),
+        ("z_th", "K/W"),
+        ("t_j", "°C"),
+        ("v_", "V"),
+        ("i_", "A"),
+        ("e_", "J"),
+    ];
+    prefixed
+        .iter()
+        .find(|(p, _)| key.starts_with(p))
+        .map(|(_, d)| *d)
+}
+
+/// True if some reading of `n` (shown value `a`, last-digit unit `u`) has a source value `s` of
+/// a compatible dimension with `a - u/2 <= s < a + u` (rounded or truncated), widened by a
+/// few ulps against binary rounding (the upper bound stays open).
+fn traceable(n: &Found, known: &[Known]) -> bool {
     n.readings.iter().any(|r| {
-        let v = r.value.abs();
-        let tol = r.tol + 1e-9 * v;
-        let lo = known.partition_point(|&k| k < v - tol);
-        known.get(lo).is_some_and(|&k| k <= v + tol)
+        let a = r.value.abs();
+        // A few ulps of slack for binary rounding (JSON parsing is not always correctly
+        // rounded); the upper bound stays open (u·1e-6 below a + u).
+        let slack = 2e-15 * a;
+        let (lo, hi) = (a - 0.5 * r.tol - slack, a + r.tol * (1.0 - 1e-6) + slack);
+        let start = known.partition_point(|&(k, _)| k < lo);
+        known[start..]
+            .iter()
+            .take_while(|&&(k, _)| k < hi)
+            .any(|&(_, d)| match (n.dim, d) {
+                (Some(x), Some(y)) => x == y,
+                _ => true,
+            })
     })
 }
 
-/// One way to read a number: SI value and the tolerance of one unit in its last shown digit.
+/// One way to read a number: SI value and one unit of its last shown digit (in SI).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Reading {
     value: f64,
     tol: f64,
 }
+
+/// A physical dimension, named by its SI unit (`"W"`, `"°C"`, `"K/W"`, `"1"` = dimensionless).
+type Dim = &'static str;
 
 /// A number found by [`scan`].
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +283,8 @@ struct Found {
     start: usize,
     end: usize,
     readings: Vec<Reading>,
+    /// Dimension from the unit; `None` without unit.
+    dim: Option<Dim>,
     /// Small integer or year without unit (see the module docs).
     exempt: bool,
 }
@@ -133,43 +303,45 @@ const PREFIXES: &[(char, f64)] = &[
     ('G', 1e9),
 ];
 
-/// Units the scanner recognises, with the power the prefix is raised to (`mm²` = (1e-3)² m²).
-const UNITS: &[(&str, i32)] = &[
-    ("W", 1),
-    ("V", 1),
-    ("A", 1),
-    ("Ω", 1),
-    ("Ohm", 1),
-    ("ohm", 1),
-    ("H", 1),
-    ("F", 1),
-    ("J", 1),
-    ("s", 1),
-    ("Hz", 1),
-    ("K", 1),
-    ("K/W", 1),
-    ("J/K", 1),
-    ("S", 1),
-    ("S/m", 1),
-    ("m", 1),
-    ("m²", 2),
-    ("m³", 3),
-    ("T", 1),
-    ("Wb", 1),
-    ("Ω/m", 1),
-    ("H/m", 1),
-    ("Ω·m", 1),
-    ("W/m³", 1),
-    ("VA", 1),
-    ("Wh", 1),
+/// Units the scanner recognises: token, the power the prefix is raised to (`mm²` = (1e-3)² m²)
+/// and the dimension.
+const UNITS: &[(&str, i32, Dim)] = &[
+    ("W", 1, "W"),
+    ("V", 1, "V"),
+    ("A", 1, "A"),
+    ("Ω", 1, "Ω"),
+    ("Ohm", 1, "Ω"),
+    ("ohm", 1, "Ω"),
+    ("H", 1, "H"),
+    ("F", 1, "F"),
+    ("J", 1, "J"),
+    ("s", 1, "s"),
+    ("Hz", 1, "Hz"),
+    ("K", 1, "K"),
+    ("K/W", 1, "K/W"),
+    ("J/K", 1, "J/K"),
+    ("S", 1, "S"),
+    ("S/m", 1, "S/m"),
+    ("m", 1, "m"),
+    ("m²", 2, "m²"),
+    ("m³", 3, "m³"),
+    ("T", 1, "T"),
+    ("Wb", 1, "Wb"),
+    ("Ω/m", 1, "Ω/m"),
+    ("H/m", 1, "H/m"),
+    ("F/m", 1, "F/m"),
+    ("Ω·m", 1, "Ω·m"),
+    ("W/m³", 1, "W/m³"),
+    ("VA", 1, "VA"),
+    ("Wh", 1, "Wh"),
 ];
 
 /// How a unit token after a number scales its value.
 enum Unit {
     /// No unit token, or a word that is not a unit (`10 devices`).
     None,
-    /// A known unit; factor to the base unit (prefix included).
-    Factor(f64),
+    /// A known unit; factor to the base unit (prefix included) and dimension.
+    Factor(f64, Dim),
     /// `%`: the value as shown and the value / 100.
     Percent,
     /// `°C`: no prefix, factor 1.
@@ -183,15 +355,15 @@ fn parse_unit(token: &str) -> Option<Unit> {
         "°C" => return Some(Unit::Celsius),
         _ => {}
     }
-    if UNITS.iter().any(|(u, _)| *u == token) {
-        return Some(Unit::Factor(1.0));
+    if let Some((_, _, dim)) = UNITS.iter().find(|(u, _, _)| *u == token) {
+        return Some(Unit::Factor(1.0, dim));
     }
     let mut chars = token.chars();
     let first = chars.next()?;
     let rest = chars.as_str();
     let (_, factor) = PREFIXES.iter().find(|(p, _)| *p == first)?;
-    let (_, power) = UNITS.iter().find(|(u, _)| *u == rest)?;
-    Some(Unit::Factor(factor.powi(*power)))
+    let (_, power, dim) = UNITS.iter().find(|(u, _, _)| *u == rest)?;
+    Some(Unit::Factor(factor.powi(*power), dim))
 }
 
 /// Byte ranges of Markdown code spans and fenced blocks.
@@ -427,7 +599,7 @@ fn scan(text: &str, answer: bool, commas: bool) -> Vec<Found> {
             let base = (m * pow10, unit_digit * pow10);
             match unit {
                 Unit::None | Unit::Celsius => readings.push(base),
-                Unit::Factor(f) => readings.push((base.0 * f, base.1 * f)),
+                Unit::Factor(f, _) => readings.push((base.0 * f, base.1 * f)),
                 Unit::Percent => {
                     readings.push(base);
                     readings.push((base.0 / 100.0, base.1 / 100.0));
@@ -447,9 +619,16 @@ fn scan(text: &str, answer: bool, commas: bool) -> Vec<Found> {
             && int_digits
                 .parse::<u32>()
                 .is_ok_and(|v| v <= 10 || (int_digits.len() == 4 && (1900..=2100).contains(&v)));
+        let dim = match unit {
+            Unit::None => None,
+            Unit::Factor(_, d) => Some(d),
+            Unit::Percent => Some("1"),
+            Unit::Celsius => Some("°C"),
+        };
         out.push(Found {
             start,
             end,
+            dim,
             readings: readings
                 .into_iter()
                 .map(|(value, tol)| Reading { value, tol })
@@ -568,6 +747,91 @@ mod tests {
         let u = check(a, &[], &[tool]);
         assert_eq!(&a[u[0].start..u[0].end], "99.9 °C");
         assert_eq!(u[0].value, 99.9);
+    }
+
+    /// Physics review probe: the dimension from the JSON key and the asymmetric rounding window
+    /// keep wrong-unit quotes and model-computed sums and differences from passing.
+    #[test]
+    fn units_must_match_the_key_dimension() {
+        let tool = r#"{"hs":{"p_cond_w":1.92,"p_sw_w":3.61,"t_j_c":78.4},
+                       "ls":{"p_cond_w":2.45,"p_sw_w":0.38,"t_j_c":61.2},
+                       "duty":0.25,"i_rms_hs_a":10.1,"i_rms_ls_a":17.4}"#;
+        let flag = |a: &str| -> Vec<String> {
+            check(a, &[tool], &[]).into_iter().map(|u| u.text).collect()
+        };
+        for bad in [
+            "Junction at 61 W",
+            "Loss is 17 W",
+            "conduction 2.45 °C",
+            "the rise is 17 K",
+            "high side total 5.53 W",
+            "all switches 8.4 W",
+        ] {
+            assert_eq!(flag(bad).len(), 1, "{bad}");
+        }
+        for good in [
+            "P_cond = 1.92 W",
+            "T_j = 78 °C (78.4 °C)",
+            "I_rms = 17.4 A",
+            "D = 25 %",
+            "61.2 and 0.38 without units",
+        ] {
+            assert!(flag(good).is_empty(), "{good}: {:?}", flag(good));
+        }
+    }
+
+    #[test]
+    fn rounding_window_is_minus_half_to_plus_one_unit() {
+        let flag = |a: &str, s: &str| !check(a, &[s], &[]).is_empty();
+        // 12.3 is 12.25 .. 12.4 rounded down or truncated.
+        assert!(!flag("12.3 W", r#"{"p_w":12.25}"#));
+        assert!(!flag("12.3 W", r#"{"p_w":12.39}"#));
+        assert!(flag("12.3 W", r#"{"p_w":12.24}"#));
+        assert!(flag("12.3 W", r#"{"p_w":12.4}"#));
+        assert!(flag("12.3 W", r#"{"p_w":12.2}"#));
+    }
+
+    #[test]
+    fn key_dimensions_follow_the_tool_conventions() {
+        for (key, dim) in [
+            ("total_w", Some("W")),
+            ("p_v_w_per_m3", Some("W/m³")),
+            ("t_j_c", Some("°C")),
+            ("t_j_max_igbt_c", Some("°C")),
+            ("t_j", Some("°C")),
+            ("t_ambient", Some("°C")),
+            ("i_ripple_a", Some("A")),
+            ("i_c_nom", Some("A")),
+            ("v_ds_max", Some("V")),
+            ("v_e", Some("m³")),
+            ("f_0_hz", Some("Hz")),
+            ("f_sw", Some("Hz")),
+            ("r_dc_ohm", Some("Ω")),
+            ("r_ac_ohm", Some("Ω")),
+            ("r_ohm_per_m", Some("Ω/m")),
+            ("l_h", Some("H")),
+            ("l_h_per_m", Some("H/m")),
+            ("c_f_per_m", Some("F/m")),
+            ("r_th", Some("K/W")),
+            ("r_th_jc_diode", Some("K/W")),
+            ("z_th", Some("K/W")),
+            ("e_on_ref", Some("J")),
+            ("b_peak_t", Some("T")),
+            ("delta_skin_m", Some("m")),
+            ("tau", Some("s")),
+            ("period_s", Some("s")),
+            ("duty", Some("1")),
+            ("efficiency", Some("1")),
+            ("alpha_per_k", None),
+            ("alpha_t", None),
+            ("energy_j_per_m", None),
+            ("charge_c_per_m", None),
+            ("k", None),
+            ("r", None),
+            ("high_side", None),
+        ] {
+            assert_eq!(key_dimension(key), dim, "{key}");
+        }
     }
 
     #[test]
