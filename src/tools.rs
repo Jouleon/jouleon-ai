@@ -16,6 +16,7 @@ use jouleon_core::topology::{
 use serde_json::{json, Value};
 
 mod circuit;
+mod datasheet;
 mod field2d;
 mod magnetics;
 
@@ -770,6 +771,11 @@ pub fn specs() -> Vec<ToolSpec> {
             description: field2d::FIELD_MAP_DESCRIPTION,
             input_schema: field2d::field_map_schema(),
         },
+        ToolSpec {
+            name: "propose_component",
+            description: datasheet::DESCRIPTION,
+            input_schema: datasheet::input_schema(),
+        },
     ]
 }
 
@@ -928,6 +934,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
         "magnetics_losses" => magnetics::magnetics_losses(args),
         "field2d_rac_sweep" => field2d::field2d_rac_sweep(args),
         "field2d_field_map" => field2d::field2d_field_map(args),
+        "propose_component" => datasheet::propose_component(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
