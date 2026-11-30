@@ -1,17 +1,25 @@
 //! A small JSON Schema check for tool arguments in the eval: the subset the tool schemas use
-//! (`type`, `enum`, `properties`, `required`, `items`, `minItems`, `maxItems`, `minimum`,
-//! `maximum`, `anyOf`/`oneOf`).
+//! (`type`, `enum`, `const`, `properties`, `required`, `items`, `minItems`, `maxItems`,
+//! `minimum`, `maximum`, `anyOf`, `oneOf` (exactly one branch), `allOf`, `if`/`then`/`else`).
 //!
 //! Stricter than JSON Schema in one point: an object whose schema lists `properties` may not
 //! carry other keys (a model that invents `"inductance"` instead of `"l"` fails). Objects
-//! without `properties` (the free-form project) accept any key.
+//! without `properties` (the free-form project) accept any key. Subschemas of combinators are
+//! overlays on the object they sit in, so the unknown-key rule does not apply inside them.
 
 use serde_json::Value;
 
 /// Problems of `value` against `schema`, with JSON-pointer-like paths; empty if valid.
 pub(crate) fn validate(schema: &Value, value: &Value) -> Vec<String> {
     let mut errors = Vec::new();
-    check(schema, value, "", &mut errors);
+    check(schema, value, "", true, &mut errors);
+    errors
+}
+
+/// Like [`validate`], without the unknown-key rule at the top level (combinator branches).
+fn validate_overlay(schema: &Value, value: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    check(schema, value, "", false, &mut errors);
     errors
 }
 
@@ -28,13 +36,39 @@ fn type_matches(t: &str, v: &Value) -> bool {
     }
 }
 
-fn check(schema: &Value, v: &Value, path: &str, errors: &mut Vec<String>) {
+fn check(schema: &Value, v: &Value, path: &str, strict: bool, errors: &mut Vec<String>) {
     let at = if path.is_empty() { "/" } else { path };
-    for key in ["anyOf", "oneOf"] {
-        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
-            if !branches.iter().any(|b| validate(b, v).is_empty()) {
-                errors.push(format!("{at}: matches none of {key}"));
-            }
+    let matches = |b: &Value| validate_overlay(b, v).is_empty();
+    if let Some(branches) = schema.get("anyOf").and_then(Value::as_array) {
+        if !branches.iter().any(matches) {
+            errors.push(format!("{at}: matches none of anyOf"));
+        }
+    }
+    if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
+        match branches.iter().filter(|b| matches(b)).count() {
+            0 => errors.push(format!("{at}: matches none of oneOf")),
+            1 => {}
+            n => errors.push(format!("{at}: matches {n} branches of oneOf, expected one")),
+        }
+    }
+    for item in schema.get("allOf").and_then(Value::as_array).into_iter().flatten() {
+        for e in validate_overlay(item, v) {
+            errors.push(format!("{at}: allOf: {e}"));
+        }
+    }
+    if let Some(cond) = schema.get("if") {
+        let branch = if matches(cond) {
+            schema.get("then")
+        } else {
+            schema.get("else")
+        };
+        for e in branch.map(|b| validate_overlay(b, v)).unwrap_or_default() {
+            errors.push(format!("{at}: {e}"));
+        }
+    }
+    if let Some(c) = schema.get("const") {
+        if c != v {
+            errors.push(format!("{at}: {v} is not {c}"));
         }
     }
     let types: Vec<&str> = match schema.get("type") {
@@ -81,8 +115,10 @@ fn check(schema: &Value, v: &Value, path: &str, errors: &mut Vec<String>) {
         if let Some(props) = schema.get("properties").and_then(Value::as_object) {
             for (k, item) in obj {
                 match props.get(k) {
-                    Some(s) => check(s, item, &format!("{path}/{k}"), errors),
-                    None => errors.push(format!("{at}: unknown property {k}")),
+                    // An overlay's property schema is itself an overlay.
+                    Some(s) => check(s, item, &format!("{path}/{k}"), strict, errors),
+                    None if strict => errors.push(format!("{at}: unknown property {k}")),
+                    None => {}
                 }
             }
         }
@@ -100,7 +136,7 @@ fn check(schema: &Value, v: &Value, path: &str, errors: &mut Vec<String>) {
         }
         if let Some(items) = schema.get("items") {
             for (i, item) in arr.iter().enumerate() {
-                check(items, item, &format!("{path}/{i}"), errors);
+                check(items, item, &format!("{path}/{i}"), strict, errors);
             }
         }
     }
@@ -146,5 +182,34 @@ mod tests {
         }
         assert!(!validate(&s, &json!({"f": -1})).is_empty());
         assert!(!validate(&s, &json!({"f": 1, "xs": ["a"]})).is_empty());
+    }
+
+    #[test]
+    fn combinators() {
+        let s = json!({
+            "type": "object",
+            "properties": {
+                "t": { "type": "string", "enum": ["a", "b"] },
+                "g": { "type": "object", "properties": { "x": { "type": "number" } } },
+                "p": { "type": "string" },
+                "q": { "type": "string" }
+            },
+            "required": ["t"],
+            "oneOf": [{ "required": ["p"] }, { "required": ["q"] }],
+            "allOf": [{
+                "if": { "properties": { "t": { "const": "a" } }, "required": ["t"] },
+                "then": { "properties": { "g": { "required": ["x"] } }, "required": ["g"] }
+            }]
+        });
+        assert!(validate(&s, &json!({"t": "a", "g": {"x": 1}, "p": "1"})).is_empty());
+        assert!(validate(&s, &json!({"t": "b", "q": "1"})).is_empty());
+        let e = validate(&s, &json!({"t": "a", "g": {}, "p": "1", "q": "2"}));
+        assert!(e.iter().any(|x| x.contains("missing required x")), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("2 branches of oneOf")), "{e:?}");
+        let e = validate(&s, &json!({"t": "b"}));
+        assert!(e.iter().any(|x| x.contains("none of oneOf")), "{e:?}");
+        assert!(validate(&s, &json!({"t": "a", "p": "1"}))
+            .iter()
+            .any(|x| x.contains("missing required g")));
     }
 }

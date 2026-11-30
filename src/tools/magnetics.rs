@@ -65,7 +65,7 @@ pub(super) fn input_schema() -> Value {
         "properties": {
             "core": {
                 "type": "object",
-                "description": "Core loss (iGSE, one major loop per period, no DC-bias correction)",
+                "description": "Core loss (iGSE, one major loop per period, no DC-bias correction); exactly one of steinmetz and material",
                 "properties": {
                     "steinmetz": {
                         "type": "object",
@@ -107,7 +107,11 @@ pub(super) fn input_schema() -> Value {
                         "required": ["kind"]
                     }
                 },
-                "required": ["v_e", "flux"]
+                "required": ["v_e", "flux"],
+                "oneOf": [
+                    { "required": ["steinmetz"] },
+                    { "required": ["material"] }
+                ]
             },
             "winding": {
                 "type": "object",

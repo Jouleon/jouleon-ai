@@ -28,6 +28,29 @@ pub struct ToolSpec {
     pub input_schema: Value,
 }
 
+/// Top-level JSON Schema keywords that [`ToolSpec::client_input_schema`] removes.
+pub const TOP_LEVEL_COMBINATORS: &[&str] = &["allOf", "anyOf", "oneOf", "if", "then", "else"];
+
+impl ToolSpec {
+    /// The input schema as sent to tool-use APIs and MCP clients: [`ToolSpec::input_schema`]
+    /// without the top-level combinators [`TOP_LEVEL_COMBINATORS`].
+    ///
+    /// Some tool-use APIs reject `allOf`/`anyOf`/`oneOf` at the top level of a tool schema. The
+    /// tools that carry them (template-dependent `required` of the field tools) state the same
+    /// rules in their description, and `tools::call` checks them, so nothing is lost for a
+    /// client. Combinators below the top level (e.g. `core.oneOf` of `magnetics_losses`) stay.
+    /// The local backend's grammar uses the full [`ToolSpec::input_schema`].
+    pub fn client_input_schema(&self) -> Value {
+        let mut schema = self.input_schema.clone();
+        if let Value::Object(m) = &mut schema {
+            for k in TOP_LEVEL_COMBINATORS {
+                m.remove(*k);
+            }
+        }
+        schema
+    }
+}
+
 /// All tools that Jouleon offers.
 pub fn specs() -> Vec<ToolSpec> {
     vec![
@@ -433,7 +456,7 @@ pub fn specs() -> Vec<ToolSpec> {
                           windings with uniform current density; no geometry object; result \
                           l_matrix_h, the inductance matrix in H). Units: m, S/m, Hz, H/m, H, \
                           Ω/m.",
-            input_schema: json!({
+            input_schema: field2d::with_template_conditions(json!({
                 "type": "object",
                 "properties": {
                     "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "coaxial_coils"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric)" },
@@ -499,7 +522,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "refinement": { "type": "integer", "description": "Number of uniform refinements of the fineness mesh (count), 0 to 3; each splits every triangle into four (h halves exactly, nested meshes, boundary nodes on the true circles); for convergence studies; at most 2 000 000 triangles", "default": 0, "minimum": 0, "maximum": 3 }
                 },
                 "required": ["template"]
-            }),
+            }), &["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar"]),
         },
         ToolSpec {
             name: "get_component",

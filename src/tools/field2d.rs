@@ -82,6 +82,74 @@ fn template_properties() -> serde_json::Map<String, Value> {
     }
 }
 
+/// Geometry and material fields each planar template needs: `(template, geometry, materials)`.
+///
+/// The tools read exactly these fields (missing ones are tool errors); the schemas state them
+/// with [`template_conditions`] so a grammar-constrained model cannot leave them out (#166).
+const TEMPLATE_FIELDS: &[(&str, &[&str], &[&str])] = &[
+    (
+        "coax",
+        &["r_inner", "r_outer_inner", "r_outer_outer"],
+        &["sigma"],
+    ),
+    (
+        "toroid_top_view",
+        &[
+            "r_core_inner",
+            "r_core_outer",
+            "height",
+            "winding_thickness",
+            "turns",
+        ],
+        &["mu_r_core"],
+    ),
+    ("round_wire", &["radius", "r_return"], &["sigma"]),
+    ("tube", &["r_inner", "r_outer", "r_return"], &["sigma"]),
+    ("slot_conductor", &["height", "width"], &["sigma"]),
+    ("two_wire", &["radius", "distance"], &["sigma"]),
+    (
+        "foil_winding",
+        &["layers", "thickness", "width"],
+        &["sigma"],
+    ),
+    ("busbar", &["width", "thickness", "r_return"], &["sigma"]),
+];
+
+/// Template-dependent `required` as a JSON Schema `allOf` list of `if`/`then` pairs: for each of
+/// `templates` (in [`TEMPLATE_FIELDS`]) `geometry` and `materials` and their per-template fields
+/// become required.
+///
+/// Placed at the top level of a tool schema, where some tool-use APIs reject combinators;
+/// [`super::ToolSpec::client_input_schema`] removes it for those clients (`tools::call` checks
+/// the same fields).
+pub(super) fn template_conditions(templates: &[&str]) -> Value {
+    let items: Vec<Value> = TEMPLATE_FIELDS
+        .iter()
+        .filter(|(t, _, _)| templates.contains(t))
+        .map(|(t, geometry, materials)| {
+            json!({
+                "if": { "properties": { "template": { "const": t } }, "required": ["template"] },
+                "then": {
+                    "properties": {
+                        "geometry": { "required": geometry },
+                        "materials": { "required": materials }
+                    },
+                    "required": ["geometry", "materials"]
+                }
+            })
+        })
+        .collect();
+    Value::Array(items)
+}
+
+/// Adds [`template_conditions`] for `templates` to an object schema as `allOf`.
+pub(super) fn with_template_conditions(mut schema: Value, templates: &[&str]) -> Value {
+    if let Value::Object(m) = &mut schema {
+        m.insert("allOf".into(), template_conditions(templates));
+    }
+    schema
+}
+
 /// The eddy-current model of `template`, or `None` if `template` is not an eddy template.
 pub(super) fn eddy_model(template: &str, args: &Value) -> Result<Option<EddyCurrentModel>, String> {
     if !EDDY_TEMPLATES.contains(&template) {
@@ -197,7 +265,10 @@ pub(super) fn rac_sweep_schema() -> Value {
             "Optional loop current for the harmonic copper loss (as winding.current of magnetics_losses)",
         ),
     );
-    json!({ "type": "object", "properties": p, "required": ["template", "geometry", "materials", "frequencies"] })
+    with_template_conditions(
+        json!({ "type": "object", "properties": p, "required": ["template", "geometry", "materials", "frequencies"] }),
+        &EDDY_TEMPLATES,
+    )
 }
 
 /// `field2d_rac_sweep`.
@@ -348,7 +419,10 @@ pub(super) fn field_map_schema() -> Value {
         "contours".into(),
         json!({ "type": "integer", "description": "Number of contour lines of the nodal potential (flux lines / equipotentials) at evenly spaced levels inside [min, max] (count); 0 = none and no nodal block", "default": 0, "minimum": 0, "maximum": MAX_CONTOURS }),
     );
-    json!({ "type": "object", "properties": p, "required": ["template", "geometry", "materials"] })
+    with_template_conditions(
+        json!({ "type": "object", "properties": p, "required": ["template", "geometry", "materials"] }),
+        &EDDY_TEMPLATES,
+    )
 }
 
 /// Largest `contours` of `field2d_field_map` (count).
