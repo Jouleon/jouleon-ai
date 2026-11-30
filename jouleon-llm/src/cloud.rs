@@ -221,7 +221,10 @@ fn native_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
 fn native_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
     use std::path::Path;
     let mut certs = Vec::new();
-    for dir in ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"] {
+    for dir in [
+        "/apex/com.android.conscrypt/cacerts",
+        "/system/etc/security/cacerts",
+    ] {
         let dir = Path::new(dir);
         if dir.is_dir() {
             certs.extend(rustls_native_certs::load_certs_from_paths(None, Some(dir)).certs);
