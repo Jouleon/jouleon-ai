@@ -529,7 +529,10 @@ fn template_requirements_and_steinmetz_one_of_are_in_the_schemas() {
         .iter()
         .find(|c| c["if"]["properties"]["kind"]["const"] == "triangle")
         .unwrap();
-    assert_eq!(triangle["then"]["required"], json!(["delta_i", "duty", "f"]));
+    assert_eq!(
+        triangle["then"]["required"],
+        json!(["delta_i", "duty", "f"])
+    );
     assert!(m["properties"]["core"]["properties"]["flux"]["allOf"].is_array());
     let core = &get("magnetics_losses")["properties"]["core"];
     assert_eq!(
