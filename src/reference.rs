@@ -499,6 +499,8 @@ mod tests {
         c["expect_warnings"] = json!([]);
         assert!(matches!(check_case(&c), Outcome::Failed(_)));
         let mut ok = buck_case(0.25, "active");
+        // An explicit ripple: without l and i_ripple the tool warns that 0 A is assumed (#157).
+        ok["input"]["i_ripple"] = json!(0);
         ok["expect_warnings"] = json!([]);
         assert_eq!(check_case(&ok), Outcome::Passed);
         ok["expect_warnings"] = json!("CCM");

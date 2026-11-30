@@ -5,55 +5,162 @@
 //!   capabilities. The AI never calculates numbers itself; it calls these tools.
 //! - [`reference`]: runner for the reference cases in `tests/reference/` (used by the test suite
 //!   and `jouleon check`).
-//! - [`LlmBackend`]: abstraction over language model providers. Phase 5 adds a local backend
-//!   (llama.cpp) and an optional, opt-in cloud backend.
+//! - [`LlmBackend`]: abstraction over language model providers. The backends live in the
+//!   `jouleon-llm` crate: a local one (llama.cpp, GGUF models) and an optional, opt-in cloud one.
+//! - [`assistant`]: the conversation loop that drives a backend, executes its tool calls and
+//!   checks the numbers of its answer (Phase 6, task P6-AI-01).
 
 // The nested JSON schemas of the circuit tools need more than the default 128.
 #![recursion_limit = "256"]
 
+pub mod assistant;
 pub mod reference;
 pub mod tools;
 
 /// Display text of a core loss-model warning (re-export of `jouleon_io::loss_warning_message`).
 pub use jouleon_io::loss_warning_message;
 
+/// Who wrote a [`ChatMessage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Instructions for the model (first message only).
+    System,
+    /// The person using Jouleon.
+    User,
+    /// The model. May carry tool calls in [`ChatMessage::tool_calls`].
+    Assistant,
+    /// The result of one tool call; [`ChatMessage::tool_call_id`] names the call it answers.
+    Tool,
+}
+
+/// One tool call requested by the model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    /// Identifier that the matching [`Role::Tool`] message repeats. Cloud APIs assign it; local
+    /// backends number the calls (`"call_1"`, `"call_2"`, ...).
+    pub id: String,
+    /// Tool name from [`tools::specs`].
+    pub name: String,
+    /// JSON arguments, checked by [`tools::call`] against the tool's input schema.
+    pub arguments: serde_json::Value,
+}
+
 /// A chat message for an LLM backend.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatMessage {
     pub role: Role,
+    /// Text of the message. For [`Role::Tool`] the JSON result (or error text) of the call.
     pub content: String,
+    /// Tool calls of an [`Role::Assistant`] message; empty otherwise.
+    pub tool_calls: Vec<ToolCall>,
+    /// For [`Role::Tool`]: the [`ToolCall::id`] this result answers.
+    pub tool_call_id: Option<String>,
+    /// Backend-specific content of an [`Role::Assistant`] message that must be sent back
+    /// unchanged on the next request (e.g. the cloud API's thinking blocks). Set by the backend
+    /// in [`ModelTurn::raw`], copied here by the caller, never interpreted elsewhere.
+    pub raw: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    System,
-    User,
-    Assistant,
-    Tool,
+impl ChatMessage {
+    /// A plain text message without tool calls.
+    pub fn text(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            raw: None,
+        }
+    }
 }
 
-/// What the model wants to do next.
+/// What the model wants to do next: text for the user and/or tool calls.
+///
+/// If `tool_calls` is empty the turn ends the model's answer. Otherwise the caller executes the
+/// calls with [`tools::call`], appends one [`Role::Tool`] message per call and asks again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ModelTurn {
+    pub text: String,
+    pub tool_calls: Vec<ToolCall>,
+    /// Opaque content to store in [`ChatMessage::raw`] of the assistant message for this turn.
+    pub raw: Option<serde_json::Value>,
+}
+
+/// Sampling options for one [`LlmBackend::next_turn`] call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GenerateOptions {
+    /// Upper bound on generated tokens for this turn.
+    pub max_tokens: u32,
+    /// Sampling temperature for local models, 0 = greedy. Valid range 0..=2. Cloud backends
+    /// whose API no longer accepts sampling parameters ignore it.
+    pub temperature: f32,
+}
+
+impl Default for GenerateOptions {
+    fn default() -> Self {
+        Self {
+            max_tokens: 1024,
+            temperature: 0.2,
+        }
+    }
+}
+
+/// Errors of an [`LlmBackend`].
 #[derive(Debug, Clone, PartialEq)]
-pub enum ModelTurn {
-    /// A text answer for the user.
-    Text(String),
-    /// A tool call (name and JSON arguments), executed with [`tools::call`].
-    ToolCall {
-        name: String,
-        arguments: serde_json::Value,
-    },
+pub enum LlmError {
+    /// The `on_token` callback returned `false`.
+    Cancelled,
+    /// The model file could not be loaded (missing, not GGUF, out of memory).
+    ModelLoad(String),
+    /// The conversation does not fit into the model's context window.
+    ContextOverflow { needed_tokens: usize, n_ctx: usize },
+    /// Network or HTTP error of a cloud backend (message without the API key).
+    Network(String),
+    /// The cloud backend was used without the user's explicit opt-in or without an API key.
+    NotAuthorised(String),
+    /// Any other backend failure, including output that cannot be parsed as a turn.
+    Backend(String),
 }
+
+impl std::fmt::Display for LlmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LlmError::Cancelled => write!(f, "cancelled"),
+            LlmError::ModelLoad(m) => write!(f, "model could not be loaded: {m}"),
+            LlmError::ContextOverflow {
+                needed_tokens,
+                n_ctx,
+            } => write!(
+                f,
+                "conversation needs {needed_tokens} tokens, context window is {n_ctx}"
+            ),
+            LlmError::Network(m) => write!(f, "network error: {m}"),
+            LlmError::NotAuthorised(m) => write!(f, "not authorised: {m}"),
+            LlmError::Backend(m) => write!(f, "backend error: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for LlmError {}
 
 /// A language model provider (local or cloud).
-pub trait LlmBackend {
-    /// Name shown in the UI, e.g. "local: qwen-3b-q4" or "cloud (opt-in)".
+///
+/// Implementations live in `jouleon-llm`; tests use scripted backends. A backend only produces
+/// text and tool calls: it never executes tools and never computes physics.
+pub trait LlmBackend: Send {
+    /// Name shown in the UI, e.g. "local: qwen2.5-3b-instruct-q4_k_m" or "cloud: claude (opt-in)".
     fn name(&self) -> &str;
     /// True if no data leaves the device.
     fn is_local(&self) -> bool;
     /// Generates the next turn for the conversation, given the available tools.
+    ///
+    /// `on_token` receives the visible text as it is generated (may be called zero times by
+    /// backends that do not stream); returning `false` cancels with [`LlmError::Cancelled`].
     fn next_turn(
         &mut self,
         messages: &[ChatMessage],
         tools: &[tools::ToolSpec],
-    ) -> Result<ModelTurn, String>;
+        options: &GenerateOptions,
+        on_token: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<ModelTurn, LlmError>;
 }

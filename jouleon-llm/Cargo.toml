@@ -1,0 +1,34 @@
+[package]
+name = "jouleon-llm"
+description = "Language model backends for the Jouleon assistant: local llama.cpp (GGUF) and opt-in cloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Local GGUF models through llama.cpp (llama-cpp-2, MIT). Needs cmake and a C++ compiler.
+local = ["dep:llama-cpp-2"]
+# GPU offload for the local backend (forwarded to llama-cpp-2; needs the Vulkan SDK / Xcode).
+vulkan = ["local", "llama-cpp-2/vulkan"]
+metal = ["local", "llama-cpp-2/metal"]
+# Opt-in cloud backend (Anthropic Messages API) over HTTPS.
+cloud = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs"]
+
+[dependencies]
+jouleon-ai = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# llama.cpp bindings (MIT). Default features off: no OpenMP (ggml's own thread pool), no `common`.
+llama-cpp-2 = { version = "=0.1.161", default-features = false, optional = true }
+# Blocking HTTPS client (MIT OR Apache-2.0), no async runtime. TLS through rustls with the
+# operating system's root certificates (rustls-native-certs), so corporate TLS proxies work and
+# no Mozilla root bundle (webpki-roots / webpki-root-certs, CDLA-Permissive-2.0, not in
+# deny.toml) is linked.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"], optional = true }
+# System trust store loader (Apache-2.0 OR ISC OR MIT); honours SSL_CERT_FILE / SSL_CERT_DIR.
+rustls-native-certs = { version = "0.8", optional = true }
+# TLS (Apache-2.0 OR ISC OR MIT) with the ring crypto provider (Apache-2.0 AND ISC).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
