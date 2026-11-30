@@ -43,6 +43,9 @@
 //!   `f_sw` Hz, `e_*` J, `tau` s, `duty`/`efficiency`/`m`/`cos_phi` dimensionless). Array
 //!   elements take the key of the array; text inside JSON strings (warnings, errors) is read
 //!   like prose. A tool result that is not valid JSON is read as prose.
+//! - A key name ending in a reference temperature (`r_ds_on_25`, `r_dc_20`, `rho_20`) adds
+//!   that temperature as a °C value, so "R_DS(on) at 25 °C" is traceable (see
+//!   `key_reference_temperature`).
 //!
 //! An answer number with a unit only matches source numbers of the same dimension or of
 //! unknown dimension; an answer number without unit matches any dimension. `K` (a temperature
@@ -143,11 +146,35 @@ fn walk_json(
         }
         Value::String(s) => prose(s, known),
         Value::Array(a) => a.iter().for_each(|x| walk_json(x, dim, known, prose)),
-        Value::Object(o) => o
-            .iter()
-            .for_each(|(k, x)| walk_json(x, key_dimension(k), known, prose)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| {
+            if let Some(t) = key_reference_temperature(k) {
+                known.push((t, Some("°C")));
+            }
+            walk_json(x, key_dimension(k), known, prose)
+        }),
         _ => {}
     }
+}
+
+/// The reference temperature in °C that a key name carries in its last `_<digits>` part, as
+/// in `r_ds_on_25` (R_DS(on) at 25 °C), `r_dc_20`, `rho_20` and `alpha_20` (at 20 °C);
+/// `None` for other keys.
+///
+/// The library and the tools name reference-temperature values this way, so "R_DS(on) at
+/// 25 °C" quotes the key, not a number the model made up (#166 item 4). Only 1 to 3 digits
+/// after a name that starts with a letter count (`f_0`-like keys give 0, which is exempt in the
+/// answer anyway).
+fn key_reference_temperature(key: &str) -> Option<f64> {
+    let (name, digits) = key.rsplit_once('_')?;
+    if name.is_empty()
+        || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || digits.is_empty()
+        || digits.len() > 3
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Dimension of the numbers under a JSON key of a tool result, `None` if unknown.
@@ -726,6 +753,30 @@ mod tests {
         assert!(flagged("At 200000 Hz and 0.2 MHz, 48 V → 12 V, 20 A", &[user]).is_empty());
         // Sign is ignored.
         assert!(flagged("cos φ = -0.85", &["cos_phi 0.85"]).is_empty());
+    }
+
+    /// #166 item 4: a reference temperature that only appears in a key name (`r_ds_on_25`) may
+    /// be quoted as a temperature; it is no evidence for other dimensions or other values.
+    #[test]
+    fn reference_temperatures_in_key_names_are_traceable() {
+        let tool = r#"{"kind":"mosfet","component":{"id":"example-sic-1200v",
+                       "r_ds_on_25":0.08,"r_dc_20":0.01,"alpha_20":0.0039},
+                       "units":{"r_ds_on_25":"Ω"}}"#;
+        let flag = |a: &str| -> Vec<String> {
+            check(a, &[tool], &[]).into_iter().map(|u| u.text).collect()
+        };
+        assert!(flag("R_DS(on) at 25 °C is 0.08 Ω (80 mΩ).").is_empty());
+        assert!(flag("R_dc at 20 °C: 10 mΩ").is_empty());
+        assert!(flag("R_DS(on) bei 25 °C").is_empty());
+        // Only as a temperature, and only the value of the key.
+        assert_eq!(flag("25 W"), vec!["25 W"]);
+        assert_eq!(flag("at 26 °C"), vec!["26 °C"]);
+        assert_eq!(flag("at 150 °C"), vec!["150 °C"]);
+        assert_eq!(key_reference_temperature("r_ds_on_25"), Some(25.0));
+        assert_eq!(key_reference_temperature("rho_20"), Some(20.0));
+        for k in ["t_j_c", "_25", "1_25", "r_1234", "r_ds_on", "e_on_1x"] {
+            assert_eq!(key_reference_temperature(k), None, "{k}");
+        }
     }
 
     #[test]
