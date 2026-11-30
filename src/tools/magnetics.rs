@@ -80,7 +80,7 @@ pub(super) fn input_schema() -> Value {
                     "material": { "type": "string", "description": "Library magnetic material id (e.g. example-ferrite); alternative to steinmetz, brings its Steinmetz parameters and fit range" },
                     "fit_range": {
                         "type": "object",
-                        "description": "Range the Steinmetz parameters were fitted in (every bound optional, inclusive); outside it the loss is still returned plus a warning. Default: the library material's range, none for inline steinmetz. Checked for every flux kind: sine at (f, b_peak); triangle and piecewise_linear at the iGSE equivalent frequency of each flux ramp (rise or fall between turning points), |ΔB_k|/(2·ΔB·Δt_k) (1/(2·Δt_k) for a full-swing ramp; f for a sampled sine), and b_peak = ΔB/2",
+                        "description": "Range the Steinmetz parameters were fitted in (every bound optional, inclusive); outside it the loss is still returned plus a warning. Default: the library material's range, none for inline steinmetz. Checked for every flux kind: sine at (f, b_peak); triangle and piecewise_linear at the iGSE equivalent frequency of each flux ramp (rise or fall between turning points), |ΔB_k|/(2·ΔB·Δt_k) (1/(2·Δt_k) for a full-swing ramp; ≈ f, within +0.5 %, for a sampled sine), and b_peak = ΔB/2",
                         "properties": {
                             "f_min": { "type": "number", "description": "Lowest fitted frequency in Hz" },
                             "f_max": { "type": "number", "description": "Highest fitted frequency in Hz" },
