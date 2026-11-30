@@ -525,7 +525,12 @@ fn object_variants(s: &Map) -> Vec<Map> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let mut conditions: Vec<&Value> = Vec::new();
-    for item in s.get("allOf").and_then(Value::as_array).into_iter().flatten() {
+    for item in s
+        .get("allOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         match item {
             Value::Object(o) if o.contains_key("if") => conditions.push(item),
             Value::Object(o) => merge_schema(&mut base, o),
@@ -630,14 +635,17 @@ fn split_on_conditions(base: Map, conditions: &[&Value]) -> Vec<Map> {
         .into_iter()
         .map(|(hits, vs)| {
             let mut variant = base.clone();
-            if let Some(Value::Object(p)) = variant
-                .get_mut("properties")
-                .and_then(|p| p.get_mut(name))
+            if let Some(Value::Object(p)) =
+                variant.get_mut("properties").and_then(|p| p.get_mut(name))
             {
                 p.insert("enum".into(), Value::Array(vs));
             }
             for (cond, hit) in conditions.iter().zip(hits) {
-                let branch = if hit { cond.get("then") } else { cond.get("else") };
+                let branch = if hit {
+                    cond.get("then")
+                } else {
+                    cond.get("else")
+                };
                 if let Some(Value::Object(o)) = branch {
                     merge_schema(&mut variant, o);
                 }
@@ -1104,17 +1112,31 @@ mod tests {
         use crate::gbnf_match::Gbnf;
         let g = Gbnf::parse(&grammar_for(&[real_spec("field2d_extract_rl")], true));
         let ok = |args: &str| g.accepts(&call_json("field2d_extract_rl", args));
-        assert!(ok(r#"{"template":"busbar","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05},"materials":{"sigma":5.8e7},"frequencies":[0,1e5]}"#));
+        assert!(ok(
+            r#"{"template":"busbar","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05},"materials":{"sigma":5.8e7},"frequencies":[0,1e5]}"#
+        ));
         // Without r_return, or with the members in another order, or without materials.
-        assert!(!ok(r#"{"template":"busbar","geometry":{"width":0.02,"thickness":0.002},"materials":{"sigma":5.8e7},"frequencies":[0,1e5]}"#));
-        assert!(!ok(r#"{"template":"busbar","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05},"frequencies":[0,1e5]}"#));
+        assert!(!ok(
+            r#"{"template":"busbar","geometry":{"width":0.02,"thickness":0.002},"materials":{"sigma":5.8e7},"frequencies":[0,1e5]}"#
+        ));
+        assert!(!ok(
+            r#"{"template":"busbar","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05},"frequencies":[0,1e5]}"#
+        ));
         // Other templates keep their own fields: two_wire needs radius and distance.
-        assert!(ok(r#"{"template":"two_wire","geometry":{"radius":0.001,"distance":0.01},"materials":{"sigma":5.8e7}}"#));
-        assert!(!ok(r#"{"template":"two_wire","geometry":{"radius":0.001},"materials":{"sigma":5.8e7}}"#));
+        assert!(ok(
+            r#"{"template":"two_wire","geometry":{"radius":0.001,"distance":0.01},"materials":{"sigma":5.8e7}}"#
+        ));
+        assert!(!ok(
+            r#"{"template":"two_wire","geometry":{"radius":0.001},"materials":{"sigma":5.8e7}}"#
+        ));
         // ... and may not take another template's required field first.
-        assert!(!ok(r#"{"template":"two_wire","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05},"materials":{"sigma":5.8e7}}"#));
+        assert!(!ok(
+            r#"{"template":"two_wire","geometry":{"width":0.02,"thickness":0.002,"r_return":0.05},"materials":{"sigma":5.8e7}}"#
+        ));
         // coaxial_coils has no condition: geometry stays optional.
-        assert!(ok(r#"{"template":"coaxial_coils","coils":[{"r_min":0.01,"r_max":0.02,"z_min":0,"z_max":0.01,"turns":10}],"formulation":"axisymmetric"}"#));
+        assert!(ok(
+            r#"{"template":"coaxial_coils","coils":[{"r_min":0.01,"r_max":0.02,"z_min":0,"z_max":0.01,"turns":10}],"formulation":"axisymmetric"}"#
+        ));
     }
 
     /// #166 item 2: exactly one of `core.steinmetz` and `core.material`.
