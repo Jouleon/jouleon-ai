@@ -290,3 +290,53 @@ fn get_component_invalid_input() {
         "unknown component: example-nope"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Format 7: embedded components and the open project as context (V1-AI-01)
+// ---------------------------------------------------------------------------------------------
+
+const V7_USER_COMPONENT: &str = include_str!("../../../examples/projects/user-component.jouleon");
+
+/// A format-7 project whose high side is an embedded component evaluates as
+/// `jouleon_io::evaluate_document` does, with the project passed or taken from the context.
+#[test]
+fn evaluate_project_uses_embedded_components() {
+    let doc = jouleon_io::ProjectDocument::from_json(V7_USER_COMPONENT).unwrap();
+    assert!(!doc.components.is_empty());
+    let direct = jouleon_io::evaluate_document(&doc).unwrap();
+    let project = project_json(V7_USER_COMPONENT);
+    let passed = tools::call("evaluate_project", &json!({ "project": project.clone() })).unwrap();
+    assert_eq!(passed["total_loss_w"], json!(direct.total_loss));
+    for (d, out) in direct
+        .devices
+        .iter()
+        .zip(passed["devices"].as_array().unwrap())
+    {
+        assert_eq!(out["part"], json!(d.part));
+        assert_eq!(out["conduction_w"], json!(d.conduction));
+        assert_eq!(out["t_j_c"], json!(d.t_j));
+    }
+
+    let ctx = tools::ToolContext::with_project(project).unwrap();
+    let from_ctx = tools::call_with("evaluate_project", &json!({}), &ctx).unwrap();
+    assert_eq!(from_ctx, passed);
+    let v = tools::call_with("validate_project", &json!({}), &ctx).unwrap();
+    assert_eq!(v["format_version"], json!(jouleon_io::FORMAT_VERSION));
+
+    // The embedded record is listed and fetched like a library part, marked as the project's.
+    let id = doc.components.parts[0].id.clone();
+    let list = tools::call_with("list_components", &json!({}), &ctx).unwrap();
+    let entry = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == json!(id))
+        .unwrap();
+    assert_eq!(entry["origin"], "project");
+    let got = tools::call_with("get_component", &json!({ "id": id }), &ctx).unwrap();
+    assert_eq!(got["origin"], "project");
+    assert_eq!(
+        got["component"],
+        serde_json::to_value(&doc.components.parts[0]).unwrap()
+    );
+}

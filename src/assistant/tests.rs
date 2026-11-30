@@ -663,16 +663,13 @@ fn project_can_be_replaced_and_cleared() {
         .contains(&json!("project")));
 }
 
-/// Without an open project an omitted `project` stays a tool error with a hint; a project
+/// Without an open project an omitted `project` stays the old tool error; a project
 /// passed by the model wins over the open one.
 #[test]
 fn project_argument_rules() {
     let ctx = tools::ToolContext::with_project(open_project()).unwrap();
     let err = tools::call("evaluate_project", &json!({})).unwrap_err();
-    assert!(
-        err.starts_with("missing object: project (no project is open"),
-        "{err}"
-    );
+    assert_eq!(err, "missing object: project");
     let mut other = open_project();
     other["study"]["operating_point"]["i_l_avg"] = json!(10.0);
     let with_other = tools::call_with(
