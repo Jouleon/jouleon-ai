@@ -12,6 +12,17 @@
 //! 3. a turn without tool calls is the answer: the [`guard`] lists its untraceable numbers and
 //!    [`AssistantEvent::Answer`] reports both.
 //!
+//! Safeguards for small local models:
+//!
+//! - With [`AssistantConfig::require_first_tool_call`] the first model turn after the user
+//!   message must be a tool call ([`GenerateOptions::require_tool_call`]). If the model reports
+//!   that no tool fits ([`crate::NO_TOOL`]), the loop answers with a short hint
+//!   ([`Language::no_tool_answer`]) instead of letting the model answer from memory.
+//! - An answer that presents a tool result although no tool was called for this message
+//!   ([`looks_like_invented_tool_result`]) is discarded ([`AssistantEvent::Retry`]); the model
+//!   is asked once more with a hint, then the turn fails with
+//!   [`AssistantError::InventedToolResult`].
+//!
 //! The loop stops with an error after [`AssistantConfig::max_steps`] model turns, on a backend
 //! error, or when cancelled (observer returns `false`, or [`CancelHandle::cancel`] from another
 //! thread). The assistant is `Send`, synchronous and has no global state, so the FFI layer can
@@ -35,7 +46,7 @@ pub use scripted::{ScriptLog, ScriptedBackend, ScriptedRequest, ScriptedTurn, Tu
 pub use toolset::{ToolSet, COMPACT_TOOLS};
 
 use crate::tools::{self, ToolSpec};
-use crate::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Role, ToolCall};
+use crate::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Role, ToolCall, NO_TOOL};
 
 /// Default [`AssistantConfig::max_steps`]: model turns per user message.
 pub const DEFAULT_MAX_STEPS: usize = 8;
@@ -55,13 +66,18 @@ pub struct AssistantConfig {
     /// first, then a hard cut) and marked, so a small context window is not filled by one long
     /// result. The events and [`AssistantAnswer::tool_calls`] carry the full result.
     pub max_tool_result_chars: usize,
-    /// Sampling options for every model turn.
+    /// Sampling options for every model turn ([`GenerateOptions::require_tool_call`] is set by
+    /// the loop, see `require_first_tool_call`).
     pub generate: GenerateOptions,
+    /// If true, the first model turn after each user message must call a tool (or report that
+    /// none fits); see the [module docs](self). True for [`AssistantConfig::local`]: small models
+    /// otherwise tend to answer from memory with made-up numbers.
+    pub require_first_tool_call: bool,
 }
 
 impl AssistantConfig {
     /// For small local models: [`ToolSet::Compact`], tool results cut at 3 000 characters,
-    /// at most 1 024 tokens per turn.
+    /// at most 1 024 tokens per turn, first turn must call a tool.
     pub fn local(language: Language) -> Self {
         Self {
             language,
@@ -69,6 +85,7 @@ impl AssistantConfig {
             max_steps: DEFAULT_MAX_STEPS,
             max_tool_result_chars: 3_000,
             generate: GenerateOptions::default(),
+            require_first_tool_call: true,
         }
     }
 
@@ -84,6 +101,7 @@ impl AssistantConfig {
                 max_tokens: 4096,
                 ..GenerateOptions::default()
             },
+            require_first_tool_call: false,
         }
     }
 }
@@ -118,6 +136,8 @@ pub enum AssistantError {
         /// The configured [`AssistantConfig::max_steps`].
         max_steps: usize,
     },
+    /// The model presented a tool result without calling a tool, also after a hint.
+    InventedToolResult,
     /// The backend failed.
     Backend(LlmError),
 }
@@ -129,6 +149,10 @@ impl std::fmt::Display for AssistantError {
             AssistantError::StepLimit { max_steps } => write!(
                 f,
                 "no answer after {max_steps} model turns (step limit); ask a narrower question"
+            ),
+            AssistantError::InventedToolResult => write!(
+                f,
+                "the model wrote a tool result without calling a tool; answer discarded"
             ),
             AssistantError::Backend(e) => write!(f, "{e}"),
         }
@@ -172,6 +196,12 @@ pub enum AssistantEvent {
         text: String,
         /// Untraceable numbers, to be marked in the UI (see [`guard`]; best effort).
         unverified_numbers: Vec<UnverifiedNumber>,
+    },
+    /// The text streamed for the last model turn is discarded (it presented a tool result
+    /// without a tool call); the model is asked again. The UI should remove that text.
+    Retry {
+        /// Why the text was discarded, for logs.
+        reason: String,
     },
     /// The turn ended without an answer.
     Error(AssistantError),
@@ -321,32 +351,66 @@ impl Assistant {
         self.messages
             .push(ChatMessage::text(Role::User, user_text.to_string()));
         let mut records = Vec::new();
+        let mut require_tool = self.config.require_first_tool_call && !self.specs.is_empty();
+        let mut retried = false;
         for step in 1..=self.config.max_steps.max(1) {
             if self.cancel.is_cancelled() {
                 return Err(AssistantError::Cancelled);
             }
+            let options = GenerateOptions {
+                require_tool_call: require_tool,
+                ..self.config.generate
+            };
+            require_tool = false;
             let cancel = &self.cancel;
             let turn = self
                 .backend
-                .next_turn(
-                    &self.messages,
-                    &self.specs,
-                    &self.config.generate,
-                    &mut |t: &str| {
-                        if cancel.is_cancelled() || !observer(AssistantEvent::Token(t.to_string()))
-                        {
-                            cancel.cancel();
-                            return false;
-                        }
-                        true
-                    },
-                )
+                .next_turn(&self.messages, &self.specs, &options, &mut |t: &str| {
+                    if cancel.is_cancelled() || !observer(AssistantEvent::Token(t.to_string())) {
+                        cancel.cancel();
+                        return false;
+                    }
+                    true
+                })
                 .map_err(|e| match e {
                     LlmError::Cancelled => AssistantError::Cancelled,
                     e => AssistantError::Backend(e),
                 })?;
             if self.cancel.is_cancelled() {
                 return Err(AssistantError::Cancelled);
+            }
+            if let Some(no_tool) = turn.tool_calls.iter().find(|c| c.name == NO_TOOL) {
+                let reason = no_tool.arguments["reason"].as_str().unwrap_or_default();
+                let text = self.config.language.no_tool_answer(reason);
+                self.messages
+                    .push(ChatMessage::text(Role::Assistant, text.clone()));
+                let unverified_numbers = self.check_numbers(&text);
+                return Ok(AssistantAnswer {
+                    text,
+                    unverified_numbers,
+                    tool_calls: records,
+                    steps: step,
+                });
+            }
+            if turn.tool_calls.is_empty()
+                && records.is_empty()
+                && looks_like_invented_tool_result(&turn.text)
+            {
+                if retried {
+                    return Err(AssistantError::InventedToolResult);
+                }
+                retried = true;
+                if !observer(AssistantEvent::Retry {
+                    reason: "tool result without a tool call".into(),
+                }) {
+                    return Err(AssistantError::Cancelled);
+                }
+                self.messages.push(ChatMessage::text(
+                    Role::User,
+                    self.config.language.invented_tool_result_hint(),
+                ));
+                require_tool = self.config.require_first_tool_call && !self.specs.is_empty();
+                continue;
             }
             self.messages.push(ChatMessage {
                 role: Role::Assistant,
@@ -368,7 +432,15 @@ impl Assistant {
                 let record = self.execute(call, observer)?;
                 let content = match &record.result {
                     Ok(v) => v.clone(),
-                    Err(e) => json!({ "error": e }),
+                    Err(e) => match self
+                        .specs
+                        .iter()
+                        .find(|s| s.name == record.name)
+                        .and_then(|s| tool_error_hint(s, e))
+                    {
+                        Some(hint) => json!({ "error": e, "hint": hint }),
+                        None => json!({ "error": e }),
+                    },
                 };
                 self.messages.push(ChatMessage {
                     role: Role::Tool,
@@ -438,6 +510,113 @@ impl Assistant {
         };
         guard::check(answer, &of(Role::Tool), &of(Role::User))
     }
+}
+
+/// A hint for the model after the tool error `error` of `spec`, or `None` if there is nothing
+/// to add. The tool error stays as it is (the user sees it unchanged); the hint only helps the
+/// model to repair its call:
+///
+/// - `<path>: missing number|object|string: <key>`: what `<path>.<key>` is (its description
+///   from the input schema, with the unit) and how to add it;
+/// - `give [either] <a> or <b>, not both`: pass only one of the two.
+pub fn tool_error_hint(spec: &ToolSpec, error: &str) -> Option<String> {
+    for kind in ["missing number: ", "missing object: ", "missing string: "] {
+        let Some(at) = error.find(kind) else { continue };
+        let key: String = error[at + kind.len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if key.is_empty() {
+            return None;
+        }
+        // "geometry: missing number: r_return" -> path "geometry"; "coils[2]: ..." -> "coils".
+        let path = error[..at]
+            .trim_end_matches([' ', ':'])
+            .rsplit([' ', ':'])
+            .next()
+            .unwrap_or("")
+            .split('[')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let parent = if path.is_empty() {
+            Some(&spec.input_schema)
+        } else {
+            find_property(&spec.input_schema, &path)
+        };
+        let description = parent
+            .and_then(|p| p.get("properties"))
+            .and_then(|p| p.get(&key))
+            .or_else(|| find_property(&spec.input_schema, &key))
+            .and_then(|p| p.get("description"))
+            .and_then(Value::as_str);
+        let target = if path.is_empty() {
+            "the arguments".to_string()
+        } else {
+            format!("\"{path}\"")
+        };
+        let what = match description {
+            Some(d) => format!(" ({d})"),
+            None => String::new(),
+        };
+        let name = if path.is_empty() {
+            key.clone()
+        } else {
+            format!("{path}.{key}")
+        };
+        return Some(format!(
+            "{name} is required here{what}. Call {tool} again with all arguments and add \
+             \"{key}\": <value> to {target}; take the value from the user's message (SI units) \
+             or ask the user for it.",
+            tool = spec.name
+        ));
+    }
+    let at = error.find(", not both")?;
+    let head = error[..at].rsplit("give ").next()?;
+    let head = head.strip_prefix("either ").unwrap_or(head);
+    let (a, b) = head.split_once(" or ")?;
+    Some(format!(
+        "Pass only one of {a} and {b}: keep the one the user's message gives values for, leave \
+         the other out, and call {tool} again.",
+        tool = spec.name
+    ))
+}
+
+/// The first schema of a property named `name` anywhere in `schema` (depth first).
+fn find_property<'a>(schema: &'a Value, name: &str) -> Option<&'a Value> {
+    match schema {
+        Value::Object(o) => {
+            if let Some(p) = o.get("properties").and_then(|p| p.get(name)) {
+                return Some(p);
+            }
+            o.values().find_map(|v| find_property(v, name))
+        }
+        Value::Array(a) => a.iter().find_map(|v| find_property(v, name)),
+        _ => None,
+    }
+}
+
+/// True if an answer `text` presents itself as a tool result or as raw tool output: it mentions
+/// a "tool result" (English or German wording, any case) or starts with a JSON object or array.
+/// Only meaningful for an answer of a user message for which no tool was called.
+pub fn looks_like_invented_tool_result(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let t = lower.trim_start();
+    t.starts_with('{')
+        || t.starts_with('[')
+        || [
+            "tool result",
+            "tool-result",
+            "tool output",
+            "tool-ergebnis",
+            "toolergebnis",
+            "werkzeugergebnis",
+            "werkzeug-ergebnis",
+            "ergebnis des tools",
+            "ergebnis des werkzeugs",
+        ]
+        .iter()
+        .any(|k| lower.contains(k))
 }
 
 /// Smallest accepted [`AssistantConfig::max_tool_result_chars`].
