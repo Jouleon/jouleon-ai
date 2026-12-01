@@ -165,11 +165,16 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
                     .map_err(fem)?;
                 Ok(json!({
                     "coil": n,
+                    // The per-length values times the model depth l_z (unit conversion to
+                    // the whole model, as length_z_m states).
                     "points": c.points.iter().map(|p| json!({
                         "current_a": p.current_a,
                         "flux_linkage_wb_per_m": p.flux_linkage_wb_per_m,
                         "l_apparent_h_per_m": p.l_apparent_h_per_m,
                         "l_differential_h_per_m": p.l_differential_h_per_m,
+                        "flux_linkage_wb": p.flux_linkage_wb_per_m * length_z,
+                        "l_apparent_h": p.l_apparent_h_per_m * length_z,
+                        "l_differential_h": p.l_differential_h_per_m * length_z,
                     })).collect::<Vec<_>>(),
                     "newton_iterations": c.newton_iterations,
                 }))
@@ -325,6 +330,13 @@ mod tests {
             c["points"][1]["flux_linkage_wb_per_m"],
             json!(want.points[1].flux_linkage_wb_per_m)
         );
+        // The whole-model values are the per-length values times the depth l_z.
+        let l_z = r["length_z_m"].as_f64().unwrap();
+        for (p, w) in c["points"].as_array().unwrap().iter().zip(&want.points) {
+            assert_eq!(p["flux_linkage_wb"], json!(w.flux_linkage_wb_per_m * l_z));
+            assert_eq!(p["l_apparent_h"], json!(w.l_apparent_h_per_m * l_z));
+            assert_eq!(p["l_differential_h"], json!(w.l_differential_h_per_m * l_z));
+        }
         let e = call(
             "field2d_extract_rl",
             &json!({ "template": "custom", "model": coax(), "bh_currents": [] }),

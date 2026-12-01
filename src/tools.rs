@@ -521,7 +521,9 @@ fn base_specs() -> Vec<ToolSpec> {
                           model with bh_curve materials, [[H in A/m, B in T], ...]): \
                           bh_currents (A) adds inductance_curves [{coil, points [{current_a, \
                           flux_linkage_wb_per_m, l_apparent_h_per_m, \
-                          l_differential_h_per_m}], newton_iterations}], the saturating L(I) \
+                          l_differential_h_per_m, and the same for the model depth length_z: \
+                          flux_linkage_wb, l_apparent_h, l_differential_h}], newton_iterations}], \
+                          the saturating L(I) \
                           of every coil from the non-linear F2 (Newton). Units: m, S/m, Hz, \
                           H/m, H, Ω/m, A, Wb/m.",
             input_schema: field2d::with_template_conditions(json!({
