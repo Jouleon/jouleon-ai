@@ -6,7 +6,7 @@
 //! data; temperatures, heat flows, the energy balance, the loss density and the coupled fixed
 //! point all come from jouleon-fem2d.
 
-use jouleon_fem2d::custom::{BuiltModel, MaterialProperty};
+use jouleon_fem2d::custom::{BoundaryKind, BuiltModel, MaterialProperty};
 use jouleon_fem2d::eddy::solve_eddy_current;
 use jouleon_fem2d::gmsh::parse_msh;
 use jouleon_fem2d::templates::thermal::{
@@ -564,6 +564,26 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
     if let Some(b) = et {
         out["electro_thermal"] = b;
     }
+    let bcs = &built.model().boundary_conditions;
+    let thermal_only = bcs.iter().any(|b| {
+        matches!(
+            b.condition,
+            BoundaryKind::Convection { .. } | BoundaryKind::FixedTemperature { .. }
+        )
+    });
+    let dirichlet: Vec<&str> = bcs
+        .iter()
+        .filter(|b| matches!(b.condition, BoundaryKind::Dirichlet { .. }))
+        .map(|b| b.name.as_str())
+        .collect();
+    if !thermal_only && !dirichlet.is_empty() {
+        out["warnings"] = json!([format!(
+            "the model has no convection or fixed_temperature condition: the dirichlet \
+             condition(s) {} are used as fixed temperatures in °C (their value), e.g. an A = 0 \
+             wall becomes T = 0 °C",
+            dirichlet.join(", ")
+        )]);
+    }
     Ok(out)
 }
 
@@ -624,7 +644,7 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("template msh needs the string msh (.msh file text)")?;
     let scale = num(args, "msh_scale", Some(1.0))?;
-    let fem = |e: jouleon_core::Error| format!("msh: {e}");
+    let fem = |e: jouleon_core::Error| e.to_string();
     let imp = parse_msh(text, scale).map_err(fem)?;
     check_triangles(imp.mesh.triangles.len())?;
     let key = |r: &jouleon_fem2d::gmsh::GmshRegion| r.name.clone().unwrap_or(r.id.0.to_string());
@@ -986,7 +1006,11 @@ mod tests {
         assert!(err(&e).contains("nowhere"), "{}", err(&e));
         e = slabs();
         e["msh"] = json!("$MeshFormat\n2.2 1 8\n$EndMeshFormat\n");
-        assert!(err(&e).starts_with("msh:"), "{}", err(&e));
+        assert!(
+            err(&e).contains("msh:") && !err(&e).contains("msh: invalid parameter: msh:"),
+            "{}",
+            err(&e)
+        );
         e = slabs();
         e["current_rms"] = json!(1.0);
         assert!(err(&e).contains("not supported"), "{}", err(&e));

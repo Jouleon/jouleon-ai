@@ -61,8 +61,9 @@ pub(super) const DESCRIPTION: &str = "2D transient magnetic field solver (FEM F5
      sine, else the whole run), i_end_a, v_end_v, w_end_j, w_num_end_j (numerical \
      dissipation of backward Euler); sine with a whole number of steps per period also \
      fundamental {f_hz, steps_per_period, i_peak_a, v_peak_v, z_re_ohm, z_im_ohm, \
-     r_ohm_per_m = Re(Z)/length_z, x_ohm_per_m = Im(Z)/length_z (ωL'), l_h_per_m} of the last \
-     period; voltage_step also i_final_a (last current) and tau_63_s (time at which i first \
+     r_ohm_per_m = Re(Z)/length_z (contains the numerical damping of backward Euler, \
+     about π·x/(N·r) relative for N steps per period), r_loss_ohm_per_m = 2·p_mean_w/(i_peak²·length_z) \
+     (use this R'), x_ohm_per_m = Im(Z)/length_z (ωL'), l_h_per_m} of the last period; voltage_step also i_final_a (last current) and tau_63_s (time at which i first \
      reaches 63.2 % of i_final_a; run long enough to settle). Units: m, S/m, Hz, s, A, V, Ω, \
      W, J, Ω/m, H/m.";
 
@@ -448,11 +449,8 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
         .filter(|(tk, _)| **tk > average_from)
         .map(|(_, p)| *p)
         .collect();
-    let p_mean = if window.is_empty() {
-        Value::Null
-    } else {
-        json!(window.iter().sum::<f64>() / window.len() as f64)
-    };
+    let p_mean_num = (!window.is_empty()).then(|| window.iter().sum::<f64>() / window.len() as f64);
+    let p_mean = p_mean_num.map_or(Value::Null, |p| json!(p));
     let last = t.len() - 1;
     let length_z = problem.length_z;
     let mut out = json!({
@@ -489,6 +487,18 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
             let vp = fundamental_phasor(t, v, n, f).map_err(|e| e.to_string())?;
             let z = vp.div(&ip).map_err(|e| e.to_string())?;
             let (zr, zi) = (z.re, z.im);
+            // R' from the mean loss over the averaging window, 2·P̄/(Î²·l_z): the real part of
+            // the fundamental V/I of one backward-Euler run also contains the numerical
+            // damping Re(s_h)·L' (s_h = (1 − e^(−jωh))/h), about π·X'/(N·R') relative, while
+            // the loss itself converges at O(h) without it (review of V12-VER-01).
+            let r_loss = p_mean_num
+                .map(|p| 2.0 * p / (ip.abs().powi(2) * length_z))
+                .unwrap_or(f64::NAN);
+            let r_loss = if r_loss.is_finite() {
+                json!(r_loss)
+            } else {
+                Value::Null
+            };
             json!({
                 "f_hz": f,
                 "steps_per_period": n,
@@ -497,6 +507,7 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
                 "z_re_ohm": zr,
                 "z_im_ohm": zi,
                 "r_ohm_per_m": zr / length_z,
+                "r_loss_ohm_per_m": r_loss,
                 "x_ohm_per_m": zi / length_z,
                 "l_h_per_m": zi / (w * length_z),
             })
@@ -510,6 +521,17 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
         let tau = first_rising_crossing(t, i, target);
         out["i_final_a"] = json!(i_final);
         out["tau_63_s"] = json!(tau);
+        // τ is read relative to the last current: warn when the current still changes by more
+        // than 1 % of i_final over the last 10 % of the run (not settled).
+        let i90 = interpolate_linear(t, i, 0.9 * t[last]).unwrap_or(i[last]);
+        if (i[last] - i90).abs() > 0.01 * i_final.abs() {
+            out["warnings"] = json!([format!(
+                "the current has not settled (it changes by {:.3e} A over the last 10 % of the \
+                 run, i_final = {:.3e} A): tau_63_s is relative to the last current; run longer",
+                i[last] - i90,
+                i_final
+            )]);
+        }
     }
     Ok(out)
 }
