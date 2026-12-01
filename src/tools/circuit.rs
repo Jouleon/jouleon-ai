@@ -272,7 +272,7 @@ enum ProbeKind {
     Current(usize),
 }
 
-fn probes(args: &Value, net: &Netlist) -> Result<Vec<(String, ProbeKind)>, String> {
+fn probes_of(args: &Value, net: &Netlist) -> Result<Vec<(String, ProbeKind)>, String> {
     let Some(list) = args.get("probes") else {
         return Ok(Vec::new());
     };
@@ -345,6 +345,37 @@ fn sample_times(args: &Value, t_stop: f64) -> Result<Vec<f64>, String> {
 /// conditions, probes sampled with [`SwitchingResult::value_at`].
 pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
     let net = netlist(args)?;
+    run_transient(&net, args, Vec::new())
+}
+
+/// `transient_simulate` of a ready circuit (node names from [`Circuit::nodes`]) with the
+/// options of `args` (everything but `circuit`); `node_probes` are voltage probes
+/// `(name, node)` to ground reported before the probes of `args` (schematic probe symbols).
+pub(super) fn transient_of_circuit(
+    circuit: Circuit,
+    args: &Value,
+    node_probes: Vec<(String, NodeId)>,
+) -> Result<Value, String> {
+    circuit.validate().map_err(|e| core_error(e, &[]))?;
+    let nodes = circuit
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(k, n)| (n.clone(), NodeId(k + 1)))
+        .collect();
+    let net = Netlist { circuit, nodes };
+    let probes = node_probes
+        .into_iter()
+        .map(|(name, n)| (name, ProbeKind::Voltage(n, NodeId::GROUND)))
+        .collect();
+    run_transient(&net, args, probes)
+}
+
+fn run_transient(
+    net: &Netlist,
+    args: &Value,
+    mut probes: Vec<(String, ProbeKind)>,
+) -> Result<Value, String> {
     let dc_start = match args.get("initial_state").map(|v| v.as_str()) {
         None | Some(Some("element_ic")) => false,
         Some(Some("dc_operating_point")) => true,
@@ -360,7 +391,12 @@ pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
     let mut opts = SwitchingOptions::new(t_stop, dt_max);
     opts.rel_tol = opt_num(args, "rel_tol", opts.rel_tol)?;
     opts.abs_tol = opt_num(args, "abs_tol", opts.abs_tol)?;
-    let probes = probes(args, &net)?;
+    for (name, kind) in probes_of(args, net)? {
+        if probes.iter().any(|(n, _)| *n == name) {
+            return Err(format!("probe name {name:?} used twice"));
+        }
+        probes.push((name, kind));
+    }
     let times = sample_times(args, t_stop)?;
     let max_points = opt_count(args, "max_points", 0, MAX_POINTS)?;
     if (1..4).contains(&max_points) {
@@ -413,7 +449,7 @@ pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
 
     let values: Vec<Vec<f64>> = probes
         .iter()
-        .map(|(_, p)| probe_values(&res, &net, p))
+        .map(|(_, p)| probe_values(&res, net, p))
         .collect();
     let mut samples = Map::new();
     let mut waveforms = Map::new();
