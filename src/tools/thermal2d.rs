@@ -1,0 +1,1062 @@
+//! `field2d_thermal`: JSON ↔ the steady-state heat conduction of jouleon-fem2d (F6,
+//! [`jouleon_fem2d::thermal`]) on a template, a custom model or a Gmsh mesh, optionally heated
+//! by the ohmic loss of a current (F3 / DC) with σ(T) coupling (V12-AI-01).
+//!
+//! Only mapping: the problem structs are filled from the arguments and the models' public
+//! data; temperatures, heat flows, the energy balance, the loss density and the coupled fixed
+//! point all come from jouleon-fem2d.
+
+use jouleon_fem2d::custom::{BoundaryKind, BuiltModel, MaterialProperty};
+use jouleon_fem2d::eddy::solve_eddy_current;
+use jouleon_fem2d::gmsh::parse_msh;
+use jouleon_fem2d::templates::thermal::{
+    busbar_on_plate, insulated_round_wire, BusbarOnPlate, ThermalModel, CONDUCTOR,
+    MAX_THERMAL_REFINEMENT,
+};
+use jouleon_fem2d::thermal::{
+    eddy_heat_source, solve_electro_thermal, solve_thermal, thermal_field_maps, BoundarySelection,
+    ConductorMaterial, ElectroThermalOptions, ElectroThermalProblem, ElectroThermalSolution,
+    ThermalBoundary, ThermalCondition, ThermalProblem, ThermalSolution,
+};
+use jouleon_fem2d::{MaterialId, Mesh, Point2, RegionId};
+use serde_json::{json, Value};
+
+use super::fem_input::{
+    check_triangles, custom_model, model_schema, points, points_schema, shape_name,
+};
+use super::field2d::{map_option_properties, map_options, maps_json};
+use super::num;
+
+/// Templates and input forms of `field2d_thermal`.
+const TEMPLATES: [&str; 4] = ["insulated_round_wire", "busbar_on_plate", "custom", "msh"];
+
+/// Description of `field2d_thermal`.
+pub(super) const DESCRIPTION: &str = "2D steady-state heat conduction (FEM F6, planar \
+     cross-section, per unit length): -div(lambda grad T) = q with fixed-temperature and \
+     convection boundaries (adiabatic elsewhere). Input forms (template): \
+     insulated_round_wire (geometry r_wire, r_insulation; materials lambda_wire, \
+     lambda_insulation; boundary h, t_amb on the outer surface; regions wire, insulation), \
+     busbar_on_plate (geometry width, thickness, insulation_thickness, plate_width, \
+     plate_thickness; materials lambda_bar, lambda_insulation, lambda_plate; boundary h, t_amb \
+     on all free surfaces and t_sink on the plate bottom; regions busbar, insulation, plate; \
+     busbar centred at x = 0 on y in [insulation_thickness, insulation_thickness + \
+     thickness]), custom (model: free geometry with materials lambda and q, boundary \
+     conditions convection / fixed_temperature, or dirichlet = temperature in °C when there \
+     is no thermal-only condition), msh (msh: Gmsh .msh text, msh_scale, msh_materials per \
+     physical surface name, msh_boundaries by region name or segment). Heat source: q \
+     (templates: uniform in the conductor) or current_rms (ohmic loss of the current: \
+     templates DC with sigma_20; custom through coil at frequency, F3 eddy-current loss \
+     density for f > 0). With alpha the conductivity follows the mean conductor temperature, \
+     sigma(T) = sigma_20/(1 + alpha·(T - 20 °C)), solved as a damped fixed point (custom: \
+     sigma_20 is each conducting material's sigma). Returns t_max_c, t_min_c, \
+     region_mean_t_c [{region, name, t_c}], boundaries [{name, kind, heat_w_per_m (leaving \
+     the domain)}], source_w_per_m (total heat), energy_balance_error_w_per_m, points \
+     [{x_m, y_m, t_c}], vertices, triangles; with a current electro_thermal {current_rms_a, \
+     frequency_hz, r_ohm_per_m, loss_w_per_m or l_h_per_m, conductors [{material, \
+     sigma_s_per_m, t_mean_c}], iterations}; with field_map the temperature map (layout of \
+     field2d_field_map). Meshes above 100 000 triangles are refused. Units: m, W/m/K, W/m³, \
+     W/m²/K, °C, A, Hz, S/m, K^-1, W/m, Ω/m.";
+
+fn object(v: Value) -> serde_json::Map<String, Value> {
+    match v {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// Input schema of `field2d_thermal`.
+pub(super) fn input_schema() -> Value {
+    let (max_triangles, contours) = map_option_properties();
+    let mut p = object(json!({
+        "template": { "type": "string", "enum": TEMPLATES, "description": "Input form (see the tool description)" },
+        "geometry": {
+            "type": "object",
+            "description": "Template dimensions in m",
+            "properties": {
+                "r_wire": { "type": "number", "description": "insulated_round_wire: wire radius in m" },
+                "r_insulation": { "type": "number", "description": "insulated_round_wire: outer radius of the insulation in m (> r_wire)" },
+                "width": { "type": "number", "description": "busbar_on_plate: busbar width in m" },
+                "thickness": { "type": "number", "description": "busbar_on_plate: busbar thickness in m" },
+                "insulation_thickness": { "type": "number", "description": "busbar_on_plate: thickness of the insulation layer under the busbar in m" },
+                "plate_width": { "type": "number", "description": "busbar_on_plate: plate width in m (> width)" },
+                "plate_thickness": { "type": "number", "description": "busbar_on_plate: plate thickness in m" }
+            }
+        },
+        "materials": {
+            "type": "object",
+            "description": "Template thermal conductivities in W/m/K",
+            "properties": {
+                "lambda_wire": { "type": "number", "description": "insulated_round_wire: wire conductivity in W/m/K" },
+                "lambda_insulation": { "type": "number", "description": "Insulation conductivity in W/m/K" },
+                "lambda_bar": { "type": "number", "description": "busbar_on_plate: busbar conductivity in W/m/K" },
+                "lambda_plate": { "type": "number", "description": "busbar_on_plate: plate conductivity in W/m/K" }
+            }
+        },
+        "boundary": {
+            "type": "object",
+            "description": "Template boundary data",
+            "properties": {
+                "h": { "type": "number", "description": "Heat transfer coefficient of the convective surfaces in W/m²/K, > 0" },
+                "t_amb": { "type": "number", "description": "Ambient temperature of the convective surfaces in °C" },
+                "t_sink": { "type": "number", "description": "busbar_on_plate: temperature of the plate bottom (heat sink) in °C" }
+            }
+        },
+        "q": { "type": "number", "description": "Templates: uniform heat source density in the conductor (wire, busbar) in W/m³" },
+        "current_rms": { "type": "number", "description": "RMS current of the conductor (templates, DC) or coil (custom) in A; its ohmic loss is the heat source" },
+        "frequency": { "type": "number", "description": "custom with current_rms: frequency in Hz, >= 0 (0 = DC; templates only 0)", "default": 0.0 },
+        "coil": { "type": "string", "description": "custom with current_rms: coil name of the model (default: the first coil)" },
+        "sigma_20": { "type": "number", "description": "Templates with current_rms: conductor conductivity at 20 °C in S/m" },
+        "alpha": { "type": "number", "description": "Temperature coefficient of the resistivity in K^-1 (e.g. 0.00393 for copper); given: sigma(T) coupling; templates default 0" },
+        "iteration": {
+            "type": "object",
+            "description": "Fixed-point options of the current-heated solve",
+            "properties": {
+                "tol": { "type": "number", "description": "Stop when every conductor mean temperature changes by less than tol in K", "default": 1e-3 },
+                "max_iter": { "type": "integer", "description": "Maximum fixed-point iterations (count)", "default": 50, "minimum": 1, "maximum": 200 },
+                "damping": { "type": "number", "description": "Damping of the update in 1, (0, 1]", "default": 1.0 },
+                "t_max": { "type": "number", "description": "Runaway limit of a rising conductor temperature in °C", "default": 1000.0 }
+            }
+        },
+        "msh": { "type": "string", "description": "template msh: text of a Gmsh .msh file (ASCII 4.1 or 2.2, 3-node triangles)" },
+        "msh_scale": { "type": "number", "description": "template msh: factor from file units to m (dimensionless), e.g. 0.001 for a model drawn in mm", "default": 1.0 },
+        "msh_materials": {
+            "type": "object",
+            "description": "template msh: per physical surface name (or tag as text) {lambda, q}",
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "lambda": { "type": "number", "description": "Thermal conductivity in W/m/K, > 0" },
+                    "q": { "type": "number", "description": "Heat source density in W/m³", "default": 0.0 }
+                },
+                "required": ["lambda"]
+            }
+        },
+        "msh_boundaries": {
+            "type": "array",
+            "description": "template msh: thermal boundaries, each on the domain-boundary edges of a physical surface (region) or on a straight segment",
+            "maxItems": 32,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Label of the boundary in the result" },
+                    "region": { "type": "string", "description": "Physical surface name (or tag as text)" },
+                    "from": { "type": "array", "description": "Segment start [x, y] in m", "minItems": 2, "maxItems": 2, "items": { "type": "number", "description": "Coordinate in m" } },
+                    "to": { "type": "array", "description": "Segment end [x, y] in m", "minItems": 2, "maxItems": 2, "items": { "type": "number", "description": "Coordinate in m" } },
+                    "type": { "type": "string", "enum": ["fixed_temperature", "convection"], "description": "Condition" },
+                    "t": { "type": "number", "description": "fixed_temperature: temperature in °C" },
+                    "h": { "type": "number", "description": "convection: heat transfer coefficient in W/m²/K" },
+                    "t_amb": { "type": "number", "description": "convection: ambient temperature in °C" }
+                },
+                "required": ["type"]
+            }
+        },
+        "points": points_schema("temperatures there are returned in points"),
+        "field_map": { "type": "boolean", "description": "Also return the temperature field map (triangle means, nodal values, isotherms with contours)", "default": false },
+        "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]; custom: replaces the model's fineness", "default": 1.0 },
+        "refinement": { "type": "integer", "description": "Uniform refinements of the mesh (count), templates 0 to 4, custom 0 to 3 (added to the model's)", "default": 0, "minimum": 0, "maximum": MAX_THERMAL_REFINEMENT }
+    }));
+    p.insert(
+        "model".into(),
+        model_schema("F6 needs lambda for every meshed material."),
+    );
+    p.insert("max_triangles".into(), max_triangles);
+    p.insert("contours".into(), contours);
+    let cond = |t: &str, then: Value| json!({ "if": { "properties": { "template": { "const": t } }, "required": ["template"] }, "then": then });
+    json!({
+        "type": "object",
+        "properties": p,
+        "required": ["template"],
+        "allOf": [
+            cond("insulated_round_wire", json!({
+                "properties": {
+                    "geometry": { "required": ["r_wire", "r_insulation"] },
+                    "materials": { "required": ["lambda_wire", "lambda_insulation"] },
+                    "boundary": { "required": ["h", "t_amb"] }
+                },
+                "required": ["geometry", "materials", "boundary"]
+            })),
+            cond("busbar_on_plate", json!({
+                "properties": {
+                    "geometry": { "required": ["width", "thickness", "insulation_thickness", "plate_width", "plate_thickness"] },
+                    "materials": { "required": ["lambda_bar", "lambda_insulation", "lambda_plate"] },
+                    "boundary": { "required": ["h", "t_amb", "t_sink"] }
+                },
+                "required": ["geometry", "materials", "boundary"]
+            })),
+            cond("custom", json!({ "required": ["model"] })),
+            cond("msh", json!({ "required": ["msh", "msh_materials", "msh_boundaries"] }))
+        ]
+    })
+}
+
+/// The heat source of a template run.
+enum Source {
+    Q(f64),
+    Current { i_rms: f64 },
+}
+
+fn source(args: &Value) -> Result<Option<Source>, String> {
+    match (args.get("q"), args.get("current_rms")) {
+        (Some(_), Some(_)) => Err("give either q (W/m³) or current_rms (A), not both".into()),
+        (Some(_), None) => {
+            let q = num(args, "q", None)?;
+            if !q.is_finite() {
+                return Err(format!("q must be finite W/m³, got {q}"));
+            }
+            Ok(Some(Source::Q(q)))
+        }
+        (None, Some(_)) => {
+            let i = num(args, "current_rms", None)?;
+            if !i.is_finite() {
+                return Err(format!("current_rms must be finite A, got {i}"));
+            }
+            Ok(Some(Source::Current { i_rms: i }))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+fn options(args: &Value) -> Result<ElectroThermalOptions, String> {
+    let d = ElectroThermalOptions::default();
+    let Some(it) = args.get("iteration") else {
+        return Ok(d);
+    };
+    let max_iter = match it.get("max_iter") {
+        None => d.max_iter,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=200).contains(n))
+            .ok_or_else(|| {
+                format!("iteration.max_iter must be an integer 1 to 200 (count), got {v}")
+            })? as usize,
+    };
+    Ok(ElectroThermalOptions {
+        tol: num(it, "tol", Some(d.tol))?,
+        max_iter,
+        damping: num(it, "damping", Some(d.damping))?,
+        t_max_c: num(it, "t_max", Some(d.t_max_c))?,
+    })
+}
+
+/// The frequency argument (Hz, finite, ≥ 0; default 0).
+fn frequency(args: &Value) -> Result<f64, String> {
+    let f = num(args, "frequency", Some(0.0))?;
+    if f >= 0.0 && f.is_finite() {
+        Ok(f)
+    } else {
+        Err(format!("frequency must be finite and >= 0 Hz, got {f}"))
+    }
+}
+
+/// Everything the result writer needs: mesh, solution, names.
+struct Solved<'a> {
+    mesh: &'a Mesh,
+    solution: &'a ThermalSolution,
+    boundaries: &'a [ThermalBoundary],
+    boundary_names: Vec<String>,
+    region_name: &'a dyn Fn(RegionId) -> Option<String>,
+    refinement_levels: u32,
+}
+
+fn result_json(s: &Solved<'_>, args: &Value, pts: &[Point2]) -> Result<Value, String> {
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let sol = s.solution;
+    let regions: Vec<Value> = sol
+        .region_mean_t_c
+        .iter()
+        .map(|&(r, t)| json!({ "region": r.0, "name": (s.region_name)(r), "t_c": t }))
+        .collect();
+    let boundaries: Vec<Value> = s
+        .boundaries
+        .iter()
+        .zip(&sol.boundary_heat_w_per_m)
+        .enumerate()
+        .map(|(k, (b, heat))| {
+            let mut v = match b.condition {
+                ThermalCondition::FixedTemperature { t_c } => {
+                    json!({ "kind": "fixed_temperature", "t_c": t_c })
+                }
+                ThermalCondition::Convection { h, t_amb_c } => {
+                    json!({ "kind": "convection", "h_w_per_m2_k": h, "t_amb_c": t_amb_c })
+                }
+            };
+            v["name"] = json!(s.boundary_names.get(k));
+            v["heat_w_per_m"] = json!(heat);
+            v
+        })
+        .collect();
+    let points = pts
+        .iter()
+        .map(|&p| {
+            let t = sol.temperature_at(s.mesh, p).map_err(fem)?;
+            Ok(json!({ "x_m": p.x, "y_m": p.y, "t_c": t }))
+        })
+        .collect::<Result<Vec<Value>, String>>()?;
+    let mut out = json!({
+        "t_max_c": sol.t_max_c,
+        "t_min_c": sol.t_min_c,
+        "region_mean_t_c": regions,
+        "boundaries": boundaries,
+        "source_w_per_m": sol.source_w_per_m,
+        "energy_balance_error_w_per_m": sol.energy_balance_error_w_per_m,
+        "points": points,
+        "vertices": s.mesh.vertices.len(),
+        "triangles": s.mesh.triangles.len(),
+    });
+    if args
+        .get("field_map")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let (max_triangles, contours) = map_options(args)?;
+        let maps = thermal_field_maps(s.mesh, sol, s.refinement_levels).map_err(fem)?;
+        out["field_map"] = maps_json(maps, max_triangles, contours)?;
+    }
+    Ok(out)
+}
+
+fn electro_thermal_json(
+    e: &ElectroThermalSolution,
+    materials: &[(String, ConductorMaterial)],
+    i_rms: f64,
+    f: f64,
+) -> Value {
+    let conductors: Vec<Value> = materials
+        .iter()
+        .zip(e.conductor_t_c.iter().zip(&e.sigma_s_per_m))
+        .map(|((name, m), (t, s))| {
+            json!({ "material": name, "sigma_20_s_per_m": m.sigma_20, "alpha_per_k": m.alpha,
+                    "t_mean_c": t, "sigma_s_per_m": s })
+        })
+        .collect();
+    json!({
+        "current_rms_a": i_rms,
+        "frequency_hz": f,
+        "r_ohm_per_m": e.r_ohm_per_m,
+        "loss_w_per_m": e.loss_w_per_m,
+        "conductors": conductors,
+        "iterations": e.iterations,
+    })
+}
+
+/// `field2d_thermal`.
+pub(super) fn field2d_thermal(args: &Value) -> Result<Value, String> {
+    let template = args
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or("missing string: template")?;
+    let pts = points(args)?;
+    map_options(args)?;
+    let mut out = match template {
+        "insulated_round_wire" | "busbar_on_plate" => template_run(template, args, &pts)?,
+        "custom" => custom_run(args, &pts)?,
+        "msh" => msh_run(args, &pts)?,
+        other => {
+            return Err(format!(
+                "unknown template: {other} (supported: {})",
+                TEMPLATES.join(", ")
+            ))
+        }
+    };
+    out["template"] = json!(template);
+    Ok(out)
+}
+
+fn template_model(template: &str, args: &Value) -> Result<ThermalModel, String> {
+    let empty = json!({});
+    let g = args.get("geometry").ok_or("missing object: geometry")?;
+    let m = args.get("materials").ok_or("missing object: materials")?;
+    let b = args.get("boundary").unwrap_or(&empty);
+    let n = |o: &Value, what: &str, key: &str| {
+        num(o, key, None).map_err(|_| format!("{what}: missing number: {key}"))
+    };
+    let fineness = num(args, "fineness", Some(1.0))?;
+    let fem = |e: jouleon_core::Error| e.to_string();
+    if template == "insulated_round_wire" {
+        insulated_round_wire(
+            n(g, "geometry", "r_wire")?,
+            n(g, "geometry", "r_insulation")?,
+            n(m, "materials", "lambda_wire")?,
+            n(m, "materials", "lambda_insulation")?,
+            n(b, "boundary", "h")?,
+            n(b, "boundary", "t_amb")?,
+            fineness,
+        )
+        .map_err(fem)
+    } else {
+        busbar_on_plate(
+            &BusbarOnPlate {
+                width: n(g, "geometry", "width")?,
+                thickness: n(g, "geometry", "thickness")?,
+                insulation_thickness: n(g, "geometry", "insulation_thickness")?,
+                plate_width: n(g, "geometry", "plate_width")?,
+                plate_thickness: n(g, "geometry", "plate_thickness")?,
+                lambda_bar: n(m, "materials", "lambda_bar")?,
+                lambda_insulation: n(m, "materials", "lambda_insulation")?,
+                lambda_plate: n(m, "materials", "lambda_plate")?,
+                h: n(b, "boundary", "h")?,
+                t_amb_c: n(b, "boundary", "t_amb")?,
+                t_sink_c: n(b, "boundary", "t_sink")?,
+            },
+            fineness,
+        )
+        .map_err(fem)
+    }
+}
+
+fn template_run(template: &str, args: &Value, pts: &[Point2]) -> Result<Value, String> {
+    let refinement = match args.get("refinement") {
+        None => 0,
+        Some(v) => v
+            .as_u64()
+            .filter(|&k| k <= u64::from(MAX_THERMAL_REFINEMENT))
+            .ok_or_else(|| {
+                format!(
+                    "refinement must be an integer 0 to {MAX_THERMAL_REFINEMENT} (count), got {v}"
+                )
+            })? as u32,
+    };
+    let src = source(args)?.ok_or("give a heat source: q (W/m³) or current_rms (A)")?;
+    let model = template_model(template, args)?;
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let mesh = model.mesh(refinement).map_err(fem)?;
+    check_triangles(mesh.triangles.len())?;
+    let names: &[&str] = if template == "insulated_round_wire" {
+        &["wire", "insulation"]
+    } else {
+        &["busbar", "insulation", "plate"]
+    };
+    let boundary_names: Vec<String> = if template == "insulated_round_wire" {
+        vec!["surface".into()]
+    } else {
+        vec!["sink".into(), "surface".into()]
+    };
+    let region_name = |r: RegionId| names.get(r.0 as usize).map(|s| (*s).to_string());
+    let (solution, et) = match src {
+        Source::Q(q) => {
+            let qt = [(CONDUCTOR, q)];
+            let s = solve_thermal(&ThermalProblem {
+                mesh: &mesh,
+                lambda: &model.lambda,
+                q: &qt,
+                q_triangle: None,
+                boundaries: &model.boundaries,
+            })
+            .map_err(fem)?;
+            (s, None)
+        }
+        Source::Current { i_rms } => {
+            let f = frequency(args)?;
+            if f != 0.0 {
+                return Err(format!(
+                    "frequency {f} Hz: the thermal templates support DC only (frequency 0); use \
+                     template custom for an AC loss"
+                ));
+            }
+            let sigma_20 = num(args, "sigma_20", None)
+                .map_err(|_| "current_rms needs sigma_20 in S/m (conductor at 20 °C)")?;
+            let alpha = num(args, "alpha", Some(0.0))?;
+            let e = model
+                .solve_electro_thermal_dc(i_rms, sigma_20, alpha, refinement, &options(args)?)
+                .map_err(fem)?;
+            let mat = ConductorMaterial {
+                material: CONDUCTOR,
+                sigma_20,
+                alpha,
+            };
+            let block = electro_thermal_json(&e, &[(names[0].to_string(), mat)], i_rms, f);
+            (e.thermal, Some(block))
+        }
+    };
+    let mut out = result_json(
+        &Solved {
+            mesh: &mesh,
+            solution: &solution,
+            boundaries: &model.boundaries,
+            boundary_names,
+            region_name: &region_name,
+            refinement_levels: refinement,
+        },
+        args,
+        pts,
+    )?;
+    out["refinement"] = json!(refinement);
+    if let Some(b) = et {
+        out["electro_thermal"] = b;
+    }
+    Ok(out)
+}
+
+fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
+    if args.get("q").is_some() || args.get("sigma_20").is_some() {
+        return Err(
+            "template custom takes q and sigma from the model's materials (no q or sigma_20 \
+             argument)"
+                .into(),
+        );
+    }
+    let i_rms = match source(args)? {
+        Some(Source::Current { i_rms }) => Some(i_rms),
+        _ => None,
+    };
+    let f = frequency(args)?;
+    let built = custom_model(args)?;
+    let fem = |e: jouleon_core::Error| format!("model: {e}");
+    let th = built.thermal().map_err(fem)?;
+    let mesh = built.mesh();
+    let region_name = |r: RegionId| shape_name(&built, r.0);
+    let levels = built.model().mesh.refinements;
+    let (solution, et) = match i_rms {
+        None => (solve_thermal(&th.problem(mesh, None)).map_err(fem)?, None),
+        Some(i_rms) => {
+            let coil = coil_name(&built, args)?;
+            let eddy = built.eddy_problem(&coil, f).map_err(fem)?;
+            if args.get("alpha").is_some() {
+                let alpha = num(args, "alpha", None)?;
+                let materials = conducting_materials(&built, alpha)?;
+                let cm: Vec<ConductorMaterial> = materials.iter().map(|(_, m)| *m).collect();
+                let e = solve_electro_thermal(
+                    &ElectroThermalProblem {
+                        mesh,
+                        lambda: &th.lambda,
+                        q: &th.q,
+                        boundaries: &th.boundaries,
+                        mu_r: eddy.mu_r,
+                        conductor_materials: &cm,
+                        conductors: eddy.conductors,
+                        dirichlet: eddy.dirichlet,
+                        frequency: f,
+                        current_rms: i_rms,
+                    },
+                    &options(args)?,
+                )
+                .map_err(fem)?;
+                let mut block = electro_thermal_json(&e, &materials, i_rms, f);
+                block["coil"] = json!(coil);
+                (e.thermal, Some(block))
+            } else {
+                let sol = solve_eddy_current(&eddy).map_err(fem)?;
+                let q = eddy_heat_source(&eddy, &sol, i_rms).map_err(fem)?;
+                let s = solve_thermal(&th.problem(mesh, Some(&q))).map_err(fem)?;
+                let block = json!({
+                    "coil": coil,
+                    "current_rms_a": i_rms,
+                    "frequency_hz": f,
+                    "r_ohm_per_m": sol.r_ohm_per_m,
+                    "l_h_per_m": sol.l_h_per_m,
+                });
+                (s, Some(block))
+            }
+        }
+    };
+    let mut out = result_json(
+        &Solved {
+            mesh,
+            solution: &solution,
+            boundaries: &th.boundaries,
+            boundary_names: th.boundary_names.clone(),
+            region_name: &region_name,
+            refinement_levels: levels,
+        },
+        args,
+        pts,
+    )?;
+    if let Some(b) = et {
+        out["electro_thermal"] = b;
+    }
+    let bcs = &built.model().boundary_conditions;
+    let thermal_only = bcs.iter().any(|b| {
+        matches!(
+            b.condition,
+            BoundaryKind::Convection { .. } | BoundaryKind::FixedTemperature { .. }
+        )
+    });
+    let dirichlet: Vec<&str> = bcs
+        .iter()
+        .filter(|b| matches!(b.condition, BoundaryKind::Dirichlet { .. }))
+        .map(|b| b.name.as_str())
+        .collect();
+    if !thermal_only && !dirichlet.is_empty() {
+        out["warnings"] = json!([format!(
+            "the model has no convection or fixed_temperature condition: the dirichlet \
+             condition(s) {} are used as fixed temperatures in °C (their value), e.g. an A = 0 \
+             wall becomes T = 0 °C",
+            dirichlet.join(", ")
+        )]);
+    }
+    Ok(out)
+}
+
+/// The `coil` argument or the model's first coil.
+fn coil_name(built: &BuiltModel, args: &Value) -> Result<String, String> {
+    match args.get("coil") {
+        Some(c) => c
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "coil must be a string (coil name of the model)".into()),
+        None => built
+            .coil_names()
+            .first()
+            .cloned()
+            .ok_or_else(|| "model: the model has no conductors (a current needs a coil)".into()),
+    }
+}
+
+/// Every conducting (σ > 0) meshed material with σ_20 = its σ and the given α.
+fn conducting_materials(
+    built: &BuiltModel,
+    alpha: f64,
+) -> Result<Vec<(String, ConductorMaterial)>, String> {
+    let sigma = built
+        .material_table(MaterialProperty::Sigma)
+        .map_err(|e| format!("model: {e}"))?;
+    let out: Vec<(String, ConductorMaterial)> = sigma
+        .iter()
+        .filter(|&&(_, s)| s > 0.0)
+        .map(|&(m, s)| {
+            let name = built.model().materials[m.0 as usize].name.clone();
+            (
+                name,
+                ConductorMaterial {
+                    material: m,
+                    sigma_20: s,
+                    alpha,
+                },
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        return Err("model: no material with sigma > 0 S/m (nothing carries the current)".into());
+    }
+    Ok(out)
+}
+
+fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
+    if args.get("current_rms").is_some() || args.get("q").is_some() {
+        return Err(
+            "template msh takes the heat source from msh_materials (q per region); \
+             current_rms and q are not supported"
+                .into(),
+        );
+    }
+    let text = args
+        .get("msh")
+        .and_then(Value::as_str)
+        .ok_or("template msh needs the string msh (.msh file text)")?;
+    let scale = num(args, "msh_scale", Some(1.0))?;
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let imp = parse_msh(text, scale).map_err(fem)?;
+    check_triangles(imp.mesh.triangles.len())?;
+    let key = |r: &jouleon_fem2d::gmsh::GmshRegion| r.name.clone().unwrap_or(r.id.0.to_string());
+    let region_by = |name: &str| {
+        imp.regions
+            .iter()
+            .find(|r| key(r) == name)
+            .map(|r| r.id)
+            .ok_or_else(|| {
+                let known: Vec<String> = imp.regions.iter().map(key).collect();
+                format!(
+                    "msh: no physical surface '{name}' (known: {})",
+                    known.join(", ")
+                )
+            })
+    };
+    let mats = args
+        .get("msh_materials")
+        .and_then(Value::as_object)
+        .ok_or("template msh needs the object msh_materials")?;
+    for name in mats.keys() {
+        region_by(name)?;
+    }
+    let mut lambda = Vec::new();
+    let mut q = Vec::new();
+    for r in &imp.regions {
+        let k = key(r);
+        let m = mats
+            .get(&k)
+            .ok_or_else(|| format!("msh_materials: missing entry for physical surface '{k}'"))?;
+        let l = num(m, "lambda", None)
+            .map_err(|_| format!("msh_materials.{k}: missing number: lambda"))?;
+        lambda.push((MaterialId(r.id.0), l));
+        q.push((MaterialId(r.id.0), num(m, "q", Some(0.0))?));
+    }
+    let list = args
+        .get("msh_boundaries")
+        .and_then(Value::as_array)
+        .ok_or("template msh needs the array msh_boundaries")?;
+    if list.len() > 32 {
+        return Err(format!(
+            "msh_boundaries: at most 32 entries, got {}",
+            list.len()
+        ));
+    }
+    let mut boundaries = Vec::new();
+    let mut names = Vec::new();
+    for (k, b) in list.iter().enumerate() {
+        let what = format!("msh_boundaries[{k}]");
+        let n = |key: &str| num(b, key, None).map_err(|_| format!("{what}: missing number: {key}"));
+        let condition = match b.get("type").and_then(Value::as_str) {
+            Some("fixed_temperature") => ThermalCondition::FixedTemperature { t_c: n("t")? },
+            Some("convection") => ThermalCondition::Convection {
+                h: n("h")?,
+                t_amb_c: n("t_amb")?,
+            },
+            other => {
+                return Err(format!(
+                    "{what}: type must be fixed_temperature or convection, got {other:?}"
+                ))
+            }
+        };
+        let point = |key: &str| {
+            b.get(key)
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 2)
+                .and_then(|a| Some(Point2::new(a[0].as_f64()?, a[1].as_f64()?)))
+                .ok_or_else(|| format!("{what}: {key} must be [x, y] in m"))
+        };
+        let selection = match (b.get("region"), b.get("from")) {
+            (Some(r), None) => {
+                let r = r
+                    .as_str()
+                    .ok_or_else(|| format!("{what}: region must be a string"))?;
+                BoundarySelection::Regions(vec![region_by(r)?])
+            }
+            (None, Some(_)) => BoundarySelection::Segment {
+                from: point("from")?,
+                to: point("to")?,
+            },
+            _ => return Err(format!("{what}: give either region or from and to")),
+        };
+        let name = b
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("boundary {k}"));
+        boundaries.push(ThermalBoundary {
+            selection,
+            condition,
+        });
+        names.push(name);
+    }
+    let solution = solve_thermal(&ThermalProblem {
+        mesh: &imp.mesh,
+        lambda: &lambda,
+        q: &q,
+        q_triangle: None,
+        boundaries: &boundaries,
+    })
+    .map_err(fem)?;
+    let region_name = |r: RegionId| {
+        imp.regions
+            .iter()
+            .find(|g| g.id == r)
+            .and_then(|g| g.name.clone())
+    };
+    result_json(
+        &Solved {
+            mesh: &imp.mesh,
+            solution: &solution,
+            boundaries: &boundaries,
+            boundary_names: names,
+            region_name: &region_name,
+            refinement_levels: 0,
+        },
+        args,
+        pts,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::call;
+    use jouleon_fem2d::custom::CustomModel;
+
+    fn wire() -> Value {
+        json!({
+            "template": "insulated_round_wire",
+            "geometry": { "r_wire": 1e-3, "r_insulation": 2e-3 },
+            "materials": { "lambda_wire": 400.0, "lambda_insulation": 0.2 },
+            "boundary": { "h": 10.0, "t_amb": 25.0 },
+            "fineness": 0.25,
+            "q": 1e7,
+            "points": [[0.0, 0.0]]
+        })
+    }
+
+    #[test]
+    fn insulated_round_wire_passes_fem2d_values_through() {
+        let r = call("field2d_thermal", &wire()).unwrap();
+        let model = insulated_round_wire(1e-3, 2e-3, 400.0, 0.2, 10.0, 25.0, 0.25).unwrap();
+        let s = model.solve(1e7, 0).unwrap();
+        let mesh = model.mesh(0).unwrap();
+        assert_eq!(r["t_max_c"], json!(s.t_max_c));
+        assert_eq!(r["t_min_c"], json!(s.t_min_c));
+        assert_eq!(
+            r["points"][0]["t_c"],
+            json!(s.temperature_at(&mesh, Point2::new(0.0, 0.0)).unwrap())
+        );
+        assert_eq!(r["region_mean_t_c"][0]["name"], json!("wire"));
+        assert_eq!(
+            r["region_mean_t_c"][1]["t_c"],
+            json!(s.region_mean_t_c[1].1)
+        );
+        assert_eq!(r["boundaries"][0]["kind"], json!("convection"));
+        assert_eq!(
+            r["boundaries"][0]["heat_w_per_m"],
+            json!(s.boundary_heat_w_per_m[0])
+        );
+        assert_eq!(r["source_w_per_m"], json!(s.source_w_per_m));
+        assert_eq!(r["triangles"], json!(mesh.triangles.len()));
+        assert!(r.get("field_map").is_none());
+        // With a field map: the temperature map of the same solve.
+        let mut a = wire();
+        a["field_map"] = json!(true);
+        a["contours"] = json!(3);
+        let r = call("field2d_thermal", &a).unwrap();
+        assert_eq!(r["field_map"]["quantity"], json!("temperature"));
+        assert_eq!(r["field_map"]["nodal"]["max"], json!(s.t_max_c));
+        assert_eq!(r["field_map"]["contours"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn current_heated_templates_pass_the_coupled_solution_through() {
+        let mut a = wire();
+        a.as_object_mut().unwrap().remove("q");
+        a["current_rms"] = json!(20.0);
+        a["sigma_20"] = json!(5.8e7);
+        a["alpha"] = json!(3.93e-3);
+        let r = call("field2d_thermal", &a).unwrap();
+        let model = insulated_round_wire(1e-3, 2e-3, 400.0, 0.2, 10.0, 25.0, 0.25).unwrap();
+        let e = model
+            .solve_electro_thermal_dc(20.0, 5.8e7, 3.93e-3, 0, &ElectroThermalOptions::default())
+            .unwrap();
+        assert_eq!(r["t_max_c"], json!(e.thermal.t_max_c));
+        let et = &r["electro_thermal"];
+        assert_eq!(et["r_ohm_per_m"], json!(e.r_ohm_per_m));
+        assert_eq!(et["loss_w_per_m"], json!(e.loss_w_per_m));
+        assert_eq!(et["iterations"], json!(e.iterations));
+        assert_eq!(et["conductors"][0]["t_mean_c"], json!(e.conductor_t_c[0]));
+        assert_eq!(
+            et["conductors"][0]["sigma_s_per_m"],
+            json!(e.sigma_s_per_m[0])
+        );
+        // busbar_on_plate with q.
+        let b = json!({
+            "template": "busbar_on_plate",
+            "geometry": { "width": 1e-2, "thickness": 2e-3, "insulation_thickness": 2e-4,
+                          "plate_width": 3e-2, "plate_thickness": 3e-3 },
+            "materials": { "lambda_bar": 390.0, "lambda_insulation": 1.0, "lambda_plate": 200.0 },
+            "boundary": { "h": 10.0, "t_amb": 25.0, "t_sink": 40.0 },
+            "q": 1e6, "fineness": 0.5
+        });
+        let r = call("field2d_thermal", &b).unwrap();
+        let m = template_model("busbar_on_plate", &b).unwrap();
+        let s = m.solve(1e6, 0).unwrap();
+        assert_eq!(r["t_max_c"], json!(s.t_max_c));
+        assert_eq!(r["boundaries"][0]["name"], json!("sink"));
+        assert_eq!(r["boundaries"][0]["kind"], json!("fixed_temperature"));
+        assert_eq!(
+            r["boundaries"][1]["heat_w_per_m"],
+            json!(s.boundary_heat_w_per_m[1])
+        );
+    }
+
+    /// Copper wire (r = 1 mm, λ = 400, σ = 5.8e7) in PVC (λ = 0.2) up to 2 mm with convection,
+    /// inside an air box with the A = 0 wall for F3.
+    fn custom_wire() -> Value {
+        json!({
+            "version": 1,
+            "model_kind": { "kind": "planar", "length_z": 1.0 },
+            "materials": [
+                { "name": "cu", "sigma": 5.8e7, "lambda": 400.0 },
+                { "name": "pvc", "lambda": 0.2 }
+            ],
+            "shapes": [
+                { "name": "wire", "material": "cu", "type": "circle", "center": [0.0, 0.0], "radius": 1e-3 },
+                { "name": "jacket", "material": "pvc", "type": "circle", "center": [0.0, 0.0], "radius": 2e-3 }
+            ],
+            "boundary_conditions": [
+                { "name": "wall", "on": { "shape": "jacket" }, "condition": { "type": "dirichlet", "value": 0.0 } },
+                { "name": "air", "on": { "shape": "jacket" }, "condition": { "type": "convection", "h": 10.0, "t_amb": 25.0 } }
+            ],
+            "conductors": [ { "name": "go", "shapes": ["wire"], "direction": "positive", "kind": "solid" } ],
+            "mesh": { "fineness": 0.25 }
+        })
+    }
+
+    #[test]
+    fn custom_models_pass_fem2d_values_through() {
+        let a = json!({ "template": "custom", "model": custom_wire(), "current_rms": 10.0,
+                        "frequency": 1e4, "points": [[0.0, 0.0]] });
+        let r = call("field2d_thermal", &a).unwrap();
+        let model: CustomModel = serde_json::from_value(custom_wire()).unwrap();
+        let built = model.build().unwrap();
+        let th = built.thermal().unwrap();
+        let eddy = built.eddy_problem("go", 1e4).unwrap();
+        let sol = solve_eddy_current(&eddy).unwrap();
+        let q = eddy_heat_source(&eddy, &sol, 10.0).unwrap();
+        let s = solve_thermal(&th.problem(built.mesh(), Some(&q))).unwrap();
+        assert_eq!(r["t_max_c"], json!(s.t_max_c));
+        assert_eq!(r["source_w_per_m"], json!(s.source_w_per_m));
+        assert_eq!(r["boundaries"].as_array().unwrap().len(), 1);
+        assert_eq!(r["boundaries"][0]["name"], json!("air"));
+        assert_eq!(r["region_mean_t_c"][0]["name"], json!("wire"));
+        assert_eq!(r["electro_thermal"]["r_ohm_per_m"], json!(sol.r_ohm_per_m));
+        assert_eq!(r["electro_thermal"]["coil"], json!("go"));
+        // σ(T) coupling.
+        let mut c = a.clone();
+        c["alpha"] = json!(3.93e-3);
+        let r = call("field2d_thermal", &c).unwrap();
+        let cm = [ConductorMaterial {
+            material: MaterialId(0),
+            sigma_20: 5.8e7,
+            alpha: 3.93e-3,
+        }];
+        let e = solve_electro_thermal(
+            &ElectroThermalProblem {
+                mesh: built.mesh(),
+                lambda: &th.lambda,
+                q: &th.q,
+                boundaries: &th.boundaries,
+                mu_r: eddy.mu_r,
+                conductor_materials: &cm,
+                conductors: eddy.conductors,
+                dirichlet: eddy.dirichlet,
+                frequency: 1e4,
+                current_rms: 10.0,
+            },
+            &ElectroThermalOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(r["t_max_c"], json!(e.thermal.t_max_c));
+        assert_eq!(r["electro_thermal"]["loss_w_per_m"], json!(e.loss_w_per_m));
+        assert_eq!(
+            r["electro_thermal"]["conductors"][0]["material"],
+            json!("cu")
+        );
+        // Heat source from the model's materials only.
+        let mut m = custom_wire();
+        m["materials"][0]["q"] = json!(1e6);
+        let r = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": m }),
+        )
+        .unwrap();
+        let built = serde_json::from_value::<CustomModel>(m)
+            .unwrap()
+            .build()
+            .unwrap();
+        let th = built.thermal().unwrap();
+        let s = solve_thermal(&th.problem(built.mesh(), None)).unwrap();
+        assert_eq!(r["t_max_c"], json!(s.t_max_c));
+        assert!(r.get("electro_thermal").is_none());
+    }
+
+    /// Unit square split at x = 0.5 into "left" and "right" (MSH 2.2, from the gmsh import
+    /// tests).
+    const SQUARE: &str =
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$PhysicalNames\n3\n1 3 \"bottom\"\n\
+        2 1 \"left\"\n2 2 \"right\"\n$EndPhysicalNames\n$Nodes\n6\n1 0 0 0\n2 500 0 0\n\
+        3 1000 0 0\n4 0 1000 0\n5 500 1000 0\n6 1000 1000 0\n$EndNodes\n$Elements\n7\n\
+        1 1 2 3 1 1 2\n2 1 2 3 1 2 3\n3 2 2 1 1 1 2 5\n4 2 2 1 1 1 5 4\n5 2 2 2 2 2 3 6\n\
+        6 2 2 2 2 2 6 5\n7 15 2 0 1 1\n$EndElements\n";
+
+    fn slabs() -> Value {
+        json!({
+            "template": "msh", "msh": SQUARE, "msh_scale": 1e-3,
+            "msh_materials": { "left": { "lambda": 1.0 }, "right": { "lambda": 2.0 } },
+            "msh_boundaries": [
+                { "name": "cold", "from": [0.0, 0.0], "to": [0.0, 1.0], "type": "fixed_temperature", "t": 0.0 },
+                { "name": "hot", "from": [1.0, 0.0], "to": [1.0, 1.0], "type": "fixed_temperature", "t": 100.0 }
+            ],
+            "points": [[0.5, 0.5]]
+        })
+    }
+
+    #[test]
+    fn msh_two_slabs_match_the_series_conduction_closed_form() {
+        // Two slabs of 0.5 m in series (λ = 1 and 2 W/(m·K), 1 m high), 0 °C and 100 °C on the
+        // outer faces: q'' = 100/(0.5/1 + 0.5/2) = 133.33 W/m², interface 66.667 °C. The field
+        // is linear in each slab, so P1 is exact up to the solver tolerance.
+        let r = call("field2d_thermal", &slabs()).unwrap();
+        let t = r["points"][0]["t_c"].as_f64().unwrap();
+        assert!((t - 200.0 / 3.0).abs() < 1e-6, "{t}");
+        let heat = r["boundaries"][1]["heat_w_per_m"].as_f64().unwrap();
+        assert!((heat + 400.0 / 3.0).abs() < 1e-6, "{heat}");
+        assert_eq!(r["region_mean_t_c"][1]["name"], json!("right"));
+        assert_eq!(r["boundaries"][0]["name"], json!("cold"));
+        // Region selection: every domain-boundary edge of "right" convects.
+        let mut a = slabs();
+        a["msh_boundaries"][1] =
+            json!({ "region": "right", "type": "convection", "h": 5.0, "t_amb": 50.0 });
+        let r = call("field2d_thermal", &a).unwrap();
+        assert_eq!(r["boundaries"][1]["kind"], json!("convection"));
+        // Errors.
+        let err = |a: &Value| call("field2d_thermal", a).unwrap_err();
+        let mut e = slabs();
+        e["msh_materials"] = json!({ "left": { "lambda": 1.0 } });
+        assert!(err(&e).contains("right"), "{}", err(&e));
+        e = slabs();
+        e["msh_boundaries"][0]["region"] = json!("nowhere");
+        assert!(err(&e).contains("either region"), "{}", err(&e));
+        e = slabs();
+        e["msh_boundaries"][0] =
+            json!({ "region": "nowhere", "type": "convection", "h": 1.0, "t_amb": 0.0 });
+        assert!(err(&e).contains("nowhere"), "{}", err(&e));
+        e = slabs();
+        e["msh"] = json!("$MeshFormat\n2.2 1 8\n$EndMeshFormat\n");
+        assert!(
+            err(&e).contains("msh:") && !err(&e).contains("msh: invalid parameter: msh:"),
+            "{}",
+            err(&e)
+        );
+        e = slabs();
+        e["current_rms"] = json!(1.0);
+        assert!(err(&e).contains("not supported"), "{}", err(&e));
+    }
+
+    #[test]
+    fn field2d_thermal_rejects_bad_input() {
+        let err = |a: &Value| call("field2d_thermal", a).unwrap_err();
+        assert!(err(&json!({})).contains("template"));
+        let mut a = wire();
+        a["template"] = json!("teapot");
+        assert!(err(&a).contains("unknown template"));
+        a = wire();
+        a["current_rms"] = json!(1.0);
+        assert!(err(&a).contains("not both"));
+        a = wire();
+        a.as_object_mut().unwrap().remove("q");
+        assert!(err(&a).contains("heat source"));
+        a["current_rms"] = json!(1.0);
+        assert!(err(&a).contains("sigma_20"));
+        a["sigma_20"] = json!(5.8e7);
+        a["frequency"] = json!(50.0);
+        assert!(err(&a).contains("DC only"));
+        a = wire();
+        a["geometry"]["r_insulation"] = json!(5e-4);
+        assert!(err(&a).contains("r_wire"));
+        a = wire();
+        a["refinement"] = json!(5);
+        assert!(err(&a).contains("refinement"));
+        a = wire();
+        a["points"] = json!([[1.0, 1.0]]);
+        assert!(err(&a).contains("outside"));
+        a = wire();
+        a["points"] = json!([[1.0]]);
+        assert!(err(&a).contains("points[0]"));
+        a = wire();
+        a["max_triangles"] = json!(0);
+        assert!(err(&a).contains("max_triangles"));
+        let c = json!({ "template": "custom" });
+        assert!(err(&c).contains("model"));
+        let c = json!({ "template": "custom", "model": { "version": 7 } });
+        assert!(err(&c).starts_with("model:"));
+        let c = json!({ "template": "custom", "model": custom_wire(), "q": 1.0 });
+        assert!(err(&c).contains("materials"));
+        assert!(super::super::fem_input::check_triangles(100_001)
+            .unwrap_err()
+            .contains("too large"));
+    }
+}

@@ -138,8 +138,8 @@ const COMPACT: &[CompactTool] = &[
                       round conductor (r_inner, r_outer, r_return), two_wire (radius, distance), \
                       coax, toroid_top_view, slot_conductor, foil_winding. Units: m, S/m, Hz, \
                       Ω/m, H/m.",
-        drop: &["formulation", "coils", "fineness", "refinement"],
-        drop_enum: &[("template", "coaxial_coils")],
+        drop: &["formulation", "coils", "fineness", "refinement", "model"],
+        drop_enum: &[("template", "coaxial_coils"), ("template", "custom")],
     },
     CompactTool {
         name: "magnetics_losses",

@@ -441,21 +441,7 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
             ))
         }
     };
-    let max_triangles = match args.get("max_triangles") {
-        None => DEFAULT_MAX_TRIANGLES,
-        Some(v) => v
-            .as_u64()
-            .filter(|&n| (1..=MAX_TRIANGLES as u64).contains(&n))
-            .ok_or_else(|| {
-                format!("max_triangles must be an integer 1 to {MAX_TRIANGLES} (count), got {v}")
-            })? as usize,
-    };
-    let contours = match args.get("contours") {
-        None => 0,
-        Some(v) => v.as_u64().filter(|&n| n <= MAX_CONTOURS).ok_or_else(|| {
-            format!("contours must be an integer 0 to {MAX_CONTOURS} (count), got {v}")
-        })? as usize,
-    };
+    let (max_triangles, contours) = map_options(args)?;
     let refinement = refinement(args)?;
     let fem = |e: jouleon_core::Error| e.to_string();
     let quantity_arg = args.get("quantity").map(|q| q.as_str().ok_or(q));
@@ -542,8 +528,27 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
                 "half_model": true, "gauss": gauss }),
         )
     };
+    let display = maps_json(maps, max_triangles, contours)?;
+    if let (Value::Object(o), Value::Object(d)) = (&mut out, display) {
+        o.extend(d);
+    }
+    out["refinement"] = json!(refinement);
+    Ok(out)
+}
+
+/// Display JSON of field maps (layout of `field2d_field_map`): the maps decimated to at most
+/// `max_triangles` triangles by jouleon-fem2d, with `contours` contour lines of the nodal
+/// field (0 = none and no `nodal` block). Keys: quantity, symbol, unit, min, max, nodes,
+/// triangles, values, regions, refinement_levels, triangles_solved, contours, nodal.
+pub(super) fn maps_json(
+    maps: FieldMaps,
+    max_triangles: usize,
+    contours: usize,
+) -> Result<Value, String> {
+    let fem = |e: jouleon_core::Error| e.to_string();
     let solved = maps.map.triangles.len();
     let FieldMaps { map, nodal } = maps.decimated(Some(max_triangles)).map_err(fem)?;
+    let mut out = json!({});
     out["quantity"] = json!(quantity_name(map.quantity));
     out["symbol"] = json!(map.quantity.symbol());
     out["unit"] = json!(map.unit);
@@ -557,7 +562,6 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
         .iter()
         .map(|r| r.0)
         .collect::<Vec<_>>());
-    out["refinement"] = json!(refinement);
     out["refinement_levels"] = json!(map.refinement_levels);
     out["triangles_solved"] = json!(solved);
     if contours > 0 {
@@ -580,6 +584,34 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// `max_triangles` and `contours` of a field-map request: (max_triangles, contours), counts.
+pub(super) fn map_options(args: &Value) -> Result<(usize, usize), String> {
+    let max_triangles = match args.get("max_triangles") {
+        None => DEFAULT_MAX_TRIANGLES,
+        Some(v) => v
+            .as_u64()
+            .filter(|&n| (1..=MAX_TRIANGLES as u64).contains(&n))
+            .ok_or_else(|| {
+                format!("max_triangles must be an integer 1 to {MAX_TRIANGLES} (count), got {v}")
+            })? as usize,
+    };
+    let contours = match args.get("contours") {
+        None => 0,
+        Some(v) => v.as_u64().filter(|&n| n <= MAX_CONTOURS).ok_or_else(|| {
+            format!("contours must be an integer 0 to {MAX_CONTOURS} (count), got {v}")
+        })? as usize,
+    };
+    Ok((max_triangles, contours))
+}
+
+/// Schema properties `max_triangles` and `contours` of a field map (see [`map_options`]).
+pub(super) fn map_option_properties() -> (Value, Value) {
+    (
+        json!({ "type": "integer", "description": "Largest number of returned triangles (count); the map is decimated onto coarser refinement levels (always within the cap; a cap below 64 is an error)", "default": DEFAULT_MAX_TRIANGLES, "minimum": 1, "maximum": MAX_TRIANGLES }),
+        json!({ "type": "integer", "description": "Number of contour lines of the nodal field at evenly spaced levels inside [min, max] (count); 0 = none and no nodal block", "default": 0, "minimum": 0, "maximum": MAX_CONTOURS }),
+    )
+}
+
 fn quantity_name(q: FieldQuantity) -> &'static str {
     match q {
         FieldQuantity::CurrentDensity => "current_density",
@@ -588,6 +620,7 @@ fn quantity_name(q: FieldQuantity) -> &'static str {
         FieldQuantity::VectorPotential => "vector_potential",
         FieldQuantity::ElectricField => "electric_field",
         FieldQuantity::Potential => "potential",
+        FieldQuantity::Temperature => "temperature",
     }
 }
 

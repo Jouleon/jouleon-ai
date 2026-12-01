@@ -16,9 +16,13 @@ use jouleon_core::topology::{
 use serde_json::{json, Value};
 
 mod circuit;
+mod custom2d;
 mod datasheet;
+mod fem_input;
 mod field2d;
 mod magnetics;
+mod thermal2d;
+mod transient2d;
 
 /// Description of a tool with a JSON schema for its input.
 #[derive(Debug, Clone, PartialEq)]
@@ -342,11 +346,13 @@ pub fn specs() -> Vec<ToolSpec> {
                           and materials.eps_r over an infinite ground plane, air above, open \
                           domain with an asymptotic boundary; also returns c_air_f_per_m (substrate \
                           replaced by air), eps_eff = C/C_air and the quasi-TEM z0_ohm = \
-                          1/(c0·sqrt(C·C_air))). Units: m, F/m, ohm.",
+                          1/(c0·sqrt(C·C_air))), custom (free geometry in model with electrodes; result \
+                          also electrodes, the names in matrix order). Units: m, F/m, ohm.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["coax", "concentric_shells", "parallel_plate", "microstrip"], "description": "Geometry template" },
+                    "template": { "type": "string", "enum": ["coax", "concentric_shells", "parallel_plate", "microstrip", "custom"], "description": "Geometry template; custom = free geometry in model (geometry is then not used, pass {})" },
+                    "model": fem_input::model_schema("Capacitance: the non-ground electrodes are the matrix conductors (order of the model), ground electrodes the 0 V reference; eps_r per material."),
                     "geometry": {
                         "type": "object",
                         "description": "Template dimensions in m (fields per template, see the tool description)",
@@ -454,12 +460,17 @@ pub fn specs() -> Vec<ToolSpec> {
                           f = 0 only): template coaxial_coils (air coils on one axis in open \
                           space; coils list of r_min, r_max, z_min, z_max, turns, stranded \
                           windings with uniform current density; no geometry object; result \
-                          l_matrix_h, the inductance matrix in H). Units: m, S/m, Hz, H/m, H, \
-                          Ω/m.",
+                          l_matrix_h, the inductance matrix in H). Template custom: free \
+                          geometry in model (conductors grouped into coils; planar: per entry \
+                          f = 0 l_matrix_h_per_m and per coil r_ohm_per_m (DC), l_h_per_m; f > 0 \
+                          the F3 R', L', Z' of every coil in coils, the first coil also at the \
+                          entry's top level; axisymmetric: l_matrix_h, f = 0 only); result also \
+                          coils (names in matrix order). Units: m, S/m, Hz, H/m, H, Ω/m.",
             input_schema: field2d::with_template_conditions(json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "coaxial_coils"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric)" },
+                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "coaxial_coils", "custom"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric); custom = free geometry in model (planar or axisymmetric by its model_kind)" },
+                    "model": fem_input::model_schema("Inductance: every coil of the conductors is one row of the matrix; needs a dirichlet A = 0 boundary; sigma and mu_r per material."),
                     "formulation": { "type": "string", "enum": ["planar", "axisymmetric"], "description": "planar: cross-section, per unit length (all templates except coaxial_coils); axisymmetric: r-z half plane of a body of revolution (coaxial_coils)", "default": "planar" },
                     "coils": {
                         "type": "array",
@@ -800,6 +811,16 @@ pub fn specs() -> Vec<ToolSpec> {
             input_schema: field2d::field_map_schema(),
         },
         ToolSpec {
+            name: "field2d_thermal",
+            description: thermal2d::DESCRIPTION,
+            input_schema: thermal2d::input_schema(),
+        },
+        ToolSpec {
+            name: "field2d_transient",
+            description: transient2d::DESCRIPTION,
+            input_schema: transient2d::input_schema(),
+        },
+        ToolSpec {
             name: "propose_component",
             description: datasheet::DESCRIPTION,
             input_schema: datasheet::input_schema(),
@@ -1061,6 +1082,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "magnetics_losses" => magnetics::magnetics_losses(args),
         "field2d_rac_sweep" => field2d::field2d_rac_sweep(args),
         "field2d_field_map" => field2d::field2d_field_map(args),
+        "field2d_thermal" => thermal2d::field2d_thermal(args),
+        "field2d_transient" => transient2d::field2d_transient(args),
         "propose_component" => datasheet::propose_component(args),
         other => Err(format!("unknown tool: {other}")),
     }
@@ -1815,6 +1838,9 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
         .get("template")
         .and_then(Value::as_str)
         .ok_or("missing string: template")?;
+    if template == "custom" {
+        return custom2d::capacitance(args);
+    }
     let empty = json!({});
     let g = args.get("geometry").ok_or("missing object: geometry")?;
     let m = args.get("materials").unwrap_or(&empty);
@@ -1890,7 +1916,7 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
         other => {
             return Err(format!(
                 "unknown template: {other} (supported: coax, concentric_shells, parallel_plate, \
-                 microstrip)"
+                 microstrip, custom)"
             ))
         }
     };
@@ -2009,6 +2035,9 @@ fn field2d_extract_rl_axisymmetric(args: &Value) -> Result<Value, String> {
 
 fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
     use jouleon_fem2d::templates;
+    if args.get("template").and_then(Value::as_str) == Some("custom") {
+        return custom2d::extract_rl(args);
+    }
     match args
         .get("formulation")
         .map_or(Some("planar"), Value::as_str)
@@ -2106,7 +2135,7 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
         other => {
             return Err(format!(
                 "unknown template: {other} (supported: coax, toroid_top_view, round_wire, \
-                 tube, slot_conductor, two_wire, foil_winding, busbar)"
+                 tube, slot_conductor, two_wire, foil_winding, busbar, custom)"
             ))
         }
     };
