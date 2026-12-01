@@ -12,7 +12,9 @@
 
 use std::f64::consts::PI;
 
-use jouleon_core::circuit::waveform::decimate_min_max;
+use jouleon_core::circuit::waveform::{
+    decimate_min_max, first_rising_crossing, fundamental_phasor, interpolate_linear,
+};
 use jouleon_core::circuit::{
     Circuit, CoupledDevice, InitialCondition, IntegrationMethod, NodeId, TransientOptions, Waveform,
 };
@@ -285,35 +287,6 @@ fn build(template: &str, args: &Value, f_default: f64) -> Result<Model, String> 
     Ok(Model::Template(Box::new((model, mesh))))
 }
 
-/// Linear interpolation of the samples (`t` non-decreasing) at `x` (s); `None` outside.
-fn interpolate(t: &[f64], y: &[f64], x: f64) -> Option<f64> {
-    let k = t.partition_point(|&v| v < x);
-    if k == t.len() {
-        return None;
-    }
-    if t[k] == x {
-        return Some(y[k]);
-    }
-    if k == 0 {
-        return None;
-    }
-    let s = (x - t[k - 1]) / (t[k] - t[k - 1]);
-    Some(y[k - 1] + s * (y[k] - y[k - 1]))
-}
-
-/// Fundamental phasors (peak, complex as (re, im)) of the last `n` samples of `x` at the
-/// angular frequency `w` (rad/s): X = 2/n·Σ x_k·e^(−jω t_k).
-fn phasor(t: &[f64], x: &[f64], n: usize, w: f64) -> (f64, f64) {
-    let k0 = t.len() - n;
-    let (mut re, mut im) = (0.0, 0.0);
-    for k in k0..t.len() {
-        let (s, c) = (-w * t[k]).sin_cos();
-        re += x[k] * c;
-        im += x[k] * s;
-    }
-    (2.0 * re / n as f64, 2.0 * im / n as f64)
-}
-
 /// `field2d_transient`.
 pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
     let template = args
@@ -458,13 +431,15 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
     let pick = |y: &[f64]| keep.iter().map(|&k| y[k]).collect::<Vec<f64>>();
     let samples = sample_times
         .iter()
-        .map(|&x| match (interpolate(t, i, x), interpolate(t, v, x)) {
-            (Some(ia), Some(vv)) => Ok(json!({ "t_s": x, "i_a": ia, "v_v": vv })),
-            _ => Err(format!(
-                "sample time {x} s lies outside the run [0, {}] s",
-                t[t.len() - 1]
-            )),
-        })
+        .map(
+            |&x| match (interpolate_linear(t, i, x), interpolate_linear(t, v, x)) {
+                (Some(ia), Some(vv)) => Ok(json!({ "t_s": x, "i_a": ia, "v_v": vv })),
+                _ => Err(format!(
+                    "sample time {x} s lies outside the run [0, {}] s",
+                    t[t.len() - 1]
+                )),
+            },
+        )
         .collect::<Result<Vec<Value>, String>>()?;
     let window: Vec<f64> = t
         .iter()
@@ -510,15 +485,15 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
         out["fundamental"] = if n >= 4.0 && (per - n).abs() <= 1e-6 * n && n as usize <= steps {
             let n = n as usize;
             let w = 2.0 * PI * f;
-            let (ir, ii) = phasor(t, i, n, w);
-            let (vr, vi) = phasor(t, v, n, w);
-            let d = ir * ir + ii * ii;
-            let (zr, zi) = ((vr * ir + vi * ii) / d, (vi * ir - vr * ii) / d);
+            let ip = fundamental_phasor(t, i, n, f).map_err(|e| e.to_string())?;
+            let vp = fundamental_phasor(t, v, n, f).map_err(|e| e.to_string())?;
+            let z = vp.div(&ip).map_err(|e| e.to_string())?;
+            let (zr, zi) = (z.re, z.im);
             json!({
                 "f_hz": f,
                 "steps_per_period": n,
-                "i_peak_a": ir.hypot(ii),
-                "v_peak_v": vr.hypot(vi),
+                "i_peak_a": ip.abs(),
+                "v_peak_v": vp.abs(),
                 "z_re_ohm": zr,
                 "z_im_ohm": zi,
                 "r_ohm_per_m": zr / length_z,
@@ -532,11 +507,7 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
     if mode == "voltage_step" {
         let i_final = i[last];
         let target = (1.0 - (-1.0f64).exp()) * i_final;
-        let tau = (1..t.len()).find_map(|k| {
-            let (a, b) = (i[k - 1] * i_final.signum(), i[k] * i_final.signum());
-            let g = target.abs();
-            (a < g && b >= g).then(|| t[k - 1] + (g - a) / (b - a) * (t[k] - t[k - 1]))
-        });
+        let tau = first_rising_crossing(t, i, target);
         out["i_final_a"] = json!(i_final);
         out["tau_63_s"] = json!(tau);
     }
