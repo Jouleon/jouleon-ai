@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "description": "Example prompts of the 2.0 tools (V20-AI-01), format of tests/assistant/prompts.json plus project_file: the project open in the app while the prompt is asked (examples/projects or this folder). They need the full tool set.",
+  "prompts": [
+    {
+      "id": "optimise-f-sw",
+      "language": "en",
+      "topic": "optimizer",
+      "project_file": "buck-optimizer.jouleon",
+      "prompt": "Optimise f_sw for minimal loss between 16 kHz and 200 kHz.",
+      "expected_calls": [
+        { "any_of": ["optimize_design"], "required_args": [] }
+      ],
+      "example_calls": [
+        {
+          "name": "optimize_design",
+          "arguments": {
+            "optimizer": {
+              "parameters": [
+                { "parameter": "switching_frequency", "lower": 16000.0, "upper": 200000.0 }
+              ],
+              "objective": "total_loss"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "inductor-design",
+      "language": "en",
+      "topic": "magnetics designer",
+      "prompt": "Design an inductor for 22 µH at 20 A: buck 48 V to 12 V, 200 kHz, 4 A ripple, 40 °C ambient, core example-ee-core with example-ferrite, round wire 1 mm (1.1 mm with insulation).",
+      "expected_calls": [
+        { "any_of": ["magnetics_design"], "required_args": ["action", "target"] }
+      ],
+      "example_calls": [
+        {
+          "name": "magnetics_design",
+          "arguments": {
+            "action": "propose",
+            "core": "example-ee-core",
+            "material": "example-ferrite",
+            "conductor": { "type": "round", "d": 0.001, "d_outer": 0.0011 },
+            "excitation": { "type": "buck", "v_in": 48.0, "v_out": 12.0, "i_out": 20.0, "f_sw": 200000.0, "i_ripple": 4.0 },
+            "t_ambient": 40.0,
+            "target": { "l_target": 0.000022 }
+          }
+        }
+      ]
+    },
+    {
+      "id": "igbt-drive-cycle",
+      "language": "en",
+      "topic": "mission profile (mode 4)",
+      "project_file": "b6-drive-cycle.jouleon",
+      "prompt": "How hot does the IGBT get over this drive cycle?",
+      "expected_calls": [
+        { "any_of": ["load_profile_simulate"], "required_args": [] }
+      ],
+      "example_calls": [
+        {
+          "name": "load_profile_simulate",
+          "arguments": { "max_points": 50 }
+        }
+      ]
+    }
+  ]
+}

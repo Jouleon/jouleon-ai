@@ -19,7 +19,13 @@ pub const PROJECT_SUMMARY_MAX_CHARS: usize = 1_200;
 const ITEM_MAX_CHARS: usize = 300;
 
 /// Tools that take the open project when their `project` argument is omitted.
-pub const PROJECT_TOOLS: [&str; 2] = ["validate_project", "evaluate_project"];
+pub const PROJECT_TOOLS: [&str; 5] = [
+    "validate_project",
+    "evaluate_project",
+    "load_profile_simulate",
+    "magnetics_design",
+    "optimize_design",
+];
 
 /// `specs` for a session with an open project: `project` of [`PROJECT_TOOLS`] becomes
 /// optional and its description says that omitting it uses the open project. Other tools are
@@ -148,14 +154,37 @@ pub fn project_summary(ctx: &ToolContext, language: Language) -> Option<String> 
             clip(&components.join(", "), ITEM_MAX_CHARS)
         ));
     }
+    // Sections of format version 8 and the tool that uses each (names only, no values).
+    let sections: Vec<&str> = [
+        (
+            p.get("load_profile"),
+            "load_profile (mode 4: load_profile_simulate)",
+        ),
+        (p.get("optimizer"), "optimizer (optimize_design)"),
+        (
+            p.get("study")
+                .and_then(|s| s.get("inductor"))
+                .and_then(|i| i.get("design")),
+            "study.inductor.design (magnetics_design)",
+        ),
+    ]
+    .into_iter()
+    .filter(|(v, _)| v.is_some_and(|v| !v.is_null()))
+    .map(|(_, s)| s)
+    .collect();
+    if !sections.is_empty() {
+        lines.push(format!("sections: {}", sections.join(", ")));
+    }
     let how = match language {
         Language::English => {
             "To evaluate or check this project, call evaluate_project or validate_project \
-             without the project argument."
+             without the project argument (also load_profile_simulate, magnetics_design, \
+             optimize_design)."
         }
         Language::German => {
             "Um dieses Projekt auszuwerten oder zu prüfen, rufe evaluate_project oder \
-             validate_project ohne das Argument project auf."
+             validate_project ohne das Argument project auf (ebenso load_profile_simulate, \
+             magnetics_design, optimize_design)."
         }
     };
     // The instruction line always survives the cut.
@@ -220,7 +249,21 @@ mod tests {
             "{}",
             s.len()
         );
-        assert!(s.ends_with("ohne das Argument project auf."));
+        assert!(s.ends_with("optimize_design)."));
+    }
+
+    #[test]
+    fn summary_names_the_version_8_sections() {
+        let mut p = project();
+        p["format_version"] = json!(8);
+        p["load_profile"] =
+            json!({ "channels": ["load_current"], "time": [0.0, 1.0], "values": [[1.0], [2.0]] });
+        let s = project_summary(&ToolContext::with_project(p).unwrap(), Language::English).unwrap();
+        assert!(
+            s.contains("load_profile (mode 4: load_profile_simulate)"),
+            "{s}"
+        );
+        assert!(!s.contains("optimizer (optimize_design)"), "{s}");
     }
 
     #[test]
@@ -230,8 +273,7 @@ mod tests {
             let s = specs.iter().find(|s| s.name == name).unwrap();
             assert!(!s.input_schema["required"]
                 .as_array()
-                .unwrap()
-                .contains(&json!("project")));
+                .is_some_and(|r| r.contains(&json!("project"))));
             assert!(s.input_schema["properties"]["project"]["description"]
                 .as_str()
                 .unwrap()

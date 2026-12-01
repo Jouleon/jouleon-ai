@@ -44,7 +44,9 @@ struct CompactTool {
 /// - `field2d_extract_rl`, `magnetics_losses`: one field and one magnetics tool, without the
 ///   axisymmetric, convergence-study and fit-range options.
 ///
-/// Left out: circuit simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas
+/// Left out: the 2.0 project tools (`load_profile_simulate`, `magnetics_design`,
+/// `optimize_design`; together about 7 000 characters, beyond the compact budget) and the
+/// schematic tools, which need [`ToolSet::Full`]; circuit simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas
 /// of 6 000+ characters), the other field tools (capacitance, current flow, R_ac sweep, field
 /// map, convergence), `foster_to_cauer`, `shared_heatsink_temperatures`, `validate_project`,
 /// `buck_thermal` and `b6_thermal`.
@@ -138,7 +140,14 @@ const COMPACT: &[CompactTool] = &[
                       round conductor (r_inner, r_outer, r_return), two_wire (radius, distance), \
                       coax, toroid_top_view, slot_conductor, foil_winding. Units: m, S/m, Hz, \
                       Ω/m, H/m.",
-        drop: &["formulation", "coils", "fineness", "refinement", "model"],
+        drop: &[
+            "formulation",
+            "coils",
+            "fineness",
+            "refinement",
+            "model",
+            "bh_currents",
+        ],
         drop_enum: &[("template", "coaxial_coils"), ("template", "custom")],
     },
     CompactTool {

@@ -46,7 +46,8 @@ pub(super) const DESCRIPTION: &str = "Magnetics designer for an inductor (gapped
      project; excitation = the buck operating point: triangle with I_dc = i_out, ripple \
      i_ripple, D = v_out/v_in, ambient = thermal.t_ambient) or standalone (core and material: \
      magnetic library ids, e.g. example-ee-core / example-toroid and example-ferrite; \
-     conductor; turns and gap for evaluate; excitation; t_ambient). Returns for evaluate \
+     conductor; turns and gap for evaluate; excitation: buck {v_in, v_out, i_out, f_sw, \
+     i_ripple or l}, triangle or sine; t_ambient). Returns for evaluate \
      result {reluctance {r_core, r_gap, fringing_factor, l, a_l}, layout {layers, \
      turns_per_layer, porosity, a_cu, r_dc_20, fill_cu, fill_outer}, i_peak, i_rms, b_peak, \
      b_dc, b_ac, b_sat, saturation_margin, p_v_core, p_core, p_winding, p_total, r_dc, \
@@ -104,14 +105,20 @@ pub(super) fn input_schema() -> Value {
                 "type": "object",
                 "description": "Standalone: winding current",
                 "properties": {
-                    "type": { "type": "string", "enum": ["triangle", "sine"], "description": "triangle {f, i_dc, delta_i, duty} (buck inductor in CCM); sine {f, i_dc, i_peak_ac}" },
+                    "type": { "type": "string", "enum": ["buck", "triangle", "sine"], "description": "buck {v_in, v_out, i_out, f_sw, i_ripple or l} (the buck inductor current in CCM, as a project's operating point); triangle {f, i_dc, delta_i, duty}; sine {f, i_dc, i_peak_ac}" },
+                    "v_in": { "type": "number", "description": "buck: input voltage in V" },
+                    "v_out": { "type": "number", "description": "buck: output voltage in V" },
+                    "i_out": { "type": "number", "description": "buck: output (inductor DC) current in A" },
+                    "f_sw": { "type": "number", "description": "buck: switching frequency in Hz" },
+                    "i_ripple": { "type": "number", "description": "buck: peak-to-peak ripple in A (alternative: l)" },
+                    "l": { "type": "number", "description": "buck: inductance in H for the ripple (alternative: i_ripple)" },
                     "f": { "type": "number", "description": "Frequency in Hz, > 0" },
                     "i_dc": { "type": "number", "description": "DC (mean) current in A" },
                     "delta_i": { "type": "number", "description": "triangle: peak-to-peak ripple in A, >= 0" },
                     "duty": { "type": "number", "description": "triangle: rise fraction D in 1, 0 < D < 1 (buck: v_out/v_in)" },
                     "i_peak_ac": { "type": "number", "description": "sine: AC peak current in A, >= 0" }
                 },
-                "required": ["type", "f", "i_dc"]
+                "required": ["type"]
             },
             "t_ambient": { "type": "number", "description": "Standalone: ambient temperature in °C" },
             "max_candidates": { "type": "integer", "description": "propose: largest number of candidates returned (count)", "default": DEFAULT_MAX_CANDIDATES, "minimum": 0, "maximum": MAX_CANDIDATES }
@@ -260,13 +267,41 @@ fn standalone(args: &Value, propose: bool) -> Result<(MagneticDesign, Excitation
         },
         overrides: FieldSolverOverrides::default(),
     };
-    let excitation: Excitation = from_arg(args, "excitation")?;
+    let excitation = excitation(args)?;
     let t_ambient = match (args.get("t_ambient"), propose) {
         (Some(_), _) => num(args, "t_ambient", None)?,
         (None, true) => f64::NAN, // taken from target.t_ambient (required then)
         (None, false) => return Err("standalone form needs t_ambient in °C".into()),
     };
     Ok((design, excitation, t_ambient))
+}
+
+/// The standalone excitation: `triangle` / `sine` as the core's `Excitation`, or `buck`, the
+/// triangle of a buck operating point exactly as `jouleon_io::magnetics_design_inputs` maps a
+/// project (`BuckOperatingPoint::from_ripple_or_inductance`, I_dc = i_out, ΔI = its ripple,
+/// D = `BuckOperatingPoint::duty`).
+fn excitation(args: &Value) -> Result<Excitation, String> {
+    let e = args.get("excitation").ok_or("missing object: excitation")?;
+    if e.get("type").and_then(Value::as_str) != Some("buck") {
+        return from_arg(args, "excitation");
+    }
+    let n = |k: &str| num(e, k, None).map_err(|err| format!("excitation: {err}"));
+    let opt = |k: &str| e.get(k).map(|_| n(k)).transpose();
+    let op = jouleon_core::topology::BuckOperatingPoint::from_ripple_or_inductance(
+        n("v_in")?,
+        n("v_out")?,
+        n("i_out")?,
+        n("f_sw")?,
+        opt("i_ripple")?,
+        opt("l")?,
+    )
+    .map_err(|e| format!("excitation: {e}"))?;
+    Ok(Excitation::Triangle {
+        f: op.f_sw,
+        i_dc: op.i_out,
+        delta_i: op.i_ripple,
+        duty: op.duty(),
+    })
 }
 
 /// `magnetics_design`.
@@ -383,6 +418,21 @@ mod tests {
         let want = d.evaluate(&ex, 40.0).unwrap();
         assert_eq!(r["result"], serde_json::to_value(&want).unwrap());
         assert_eq!(r["units"]["b_peak"], json!("T"));
+    }
+
+    #[test]
+    fn buck_excitation_maps_like_the_project_form() {
+        // The project buck-inductor-design.jouleon (48 V → 12 V, 20 A, 4 A, 200 kHz, 40 °C)
+        // gives the same design result as the standalone form with its buck operating point.
+        let mut a = standalone("evaluate");
+        a["excitation"] = json!({ "type": "buck", "v_in": 48.0, "v_out": 12.0, "i_out": 20.0, "f_sw": 200000.0, "i_ripple": 4.0 });
+        let r = call("magnetics_design", &a).unwrap();
+        let p = call(
+            "magnetics_design",
+            &json!({ "project": example("buck-inductor-design.jouleon") }),
+        )
+        .unwrap();
+        assert_eq!(r["result"], p["result"]);
     }
 
     #[test]

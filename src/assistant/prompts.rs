@@ -107,7 +107,11 @@ may round to fewer significant digits.
 (list_components, get_component) or ask the user for the values.
 7. A Jouleon project (JSON with format_version, parts, thermal and study) in the user's message \
 is evaluated with evaluate_project: pass the JSON object unchanged as project.
-8. Answer briefly and in English.";
+8. Drive cycles and load profiles: load_profile_simulate. Inductor design (turns, air gap, \
+saturation): magnetics_design. Optimising a parameter such as f_sw: optimize_design. Its \
+result is only a proposal: say that the project is not changed and that the user applies it \
+in Jouleon after confirming; never claim you changed the project.
+9. Answer briefly and in English.";
 
 /// German system prompt.
 pub const SYSTEM_PROMPT_DE: &str = "\
@@ -130,7 +134,11 @@ Schätzung.
 (list_components, get_component) oder frage den Benutzer nach den Werten.
 7. Ein Jouleon-Projekt (JSON mit format_version, parts, thermal und study) in der Nachricht des \
 Benutzers wertest du mit evaluate_project aus: übergib das JSON-Objekt unverändert als project.
-8. Antworte kurz und auf Deutsch.";
+8. Fahrzyklen und Lastprofile: load_profile_simulate. Drosselauslegung (Windungen, Luftspalt, \
+Sättigung): magnetics_design. Optimieren eines Parameters wie f_sw: optimize_design. Sein \
+Ergebnis ist nur ein Vorschlag: sage, dass das Projekt nicht geändert wurde und der Benutzer \
+ihn in Jouleon nach Bestätigung übernimmt; behaupte nie, du hättest das Projekt geändert.
+9. Antworte kurz und auf Deutsch.";
 
 #[cfg(test)]
 mod tests {
@@ -156,6 +164,9 @@ mod tests {
                 "°C",
                 "K/W",
                 "200 kHz",
+                "load_profile_simulate",
+                "magnetics_design",
+                "optimize_design",
             ] {
                 assert!(p.contains(key), "{key}");
             }

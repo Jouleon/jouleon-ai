@@ -61,6 +61,53 @@ pub fn builtin_prompts() -> Result<Vec<EvalPrompt>, String> {
     parse_prompts(BUILTIN_PROMPTS)
 }
 
+/// The example prompts of the 2.0 tools (`crates/jouleon-ai/tests/assistant/prompts_v2.json`):
+/// drive cycle, inductor design and f_sw optimisation. They need [`super::ToolSet::Full`];
+/// a prompt's `project_file` key (not read by [`parse_prompts`]) names the project that is open
+/// in the app while it is asked, see [`builtin_prompts_v2_projects`].
+pub fn builtin_prompts_v2() -> Result<Vec<EvalPrompt>, String> {
+    parse_prompts(BUILTIN_PROMPTS_V2)
+}
+
+/// Per prompt of [`builtin_prompts_v2`] (same order): the open project as JSON, `None` when the
+/// prompt is asked without a project. The files are compiled in.
+pub fn builtin_prompts_v2_projects() -> Result<Vec<Option<Value>>, String> {
+    let doc: Value =
+        serde_json::from_str(BUILTIN_PROMPTS_V2).map_err(|e| format!("invalid JSON: {e}"))?;
+    doc["prompts"]
+        .as_array()
+        .ok_or("prompts must be an array")?
+        .iter()
+        .map(|p| match p.get("project_file").and_then(Value::as_str) {
+            None => Ok(None),
+            Some(name) => V2_PROJECTS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .ok_or_else(|| format!("unknown project_file {name}"))
+                .and_then(|(_, text)| {
+                    serde_json::from_str(text)
+                        .map(Some)
+                        .map_err(|e| format!("{name}: {e}"))
+                }),
+        })
+        .collect()
+}
+
+/// The 2.0 example prompts file, compiled in.
+const BUILTIN_PROMPTS_V2: &str = include_str!("../../tests/assistant/prompts_v2.json");
+
+/// Projects named by `project_file` in the 2.0 prompts.
+const V2_PROJECTS: &[(&str, &str)] = &[
+    (
+        "buck-optimizer.jouleon",
+        include_str!("../../../../examples/projects/buck-optimizer.jouleon"),
+    ),
+    (
+        "b6-drive-cycle.jouleon",
+        include_str!("../../tests/assistant/b6-drive-cycle.jouleon"),
+    ),
+];
+
 /// Parses a prompts file (format in `docs/assistant/example-prompts.md`).
 pub fn parse_prompts(json_text: &str) -> Result<Vec<EvalPrompt>, String> {
     let doc: Value = serde_json::from_str(json_text).map_err(|e| format!("invalid JSON: {e}"))?;
@@ -278,7 +325,12 @@ pub fn run_in(
     language: Option<Language>,
     observer: &mut dyn FnMut(&str, AssistantEvent) -> bool,
 ) -> EvalReport {
-    let full = tools::specs();
+    // The full schemas, with `project` optional for the project tools when a project is open
+    // (as the assistant offers them).
+    let full = match assistant.project() {
+        Some(_) => super::context::specs_with_project(tools::specs()),
+        None => tools::specs(),
+    };
     let mut results = Vec::new();
     for p in prompts {
         assistant.set_language(language.unwrap_or(p.language));
