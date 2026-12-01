@@ -201,8 +201,15 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
     };
     let predicted = jouleon_io::evaluate_document(&predicted_doc).map_err(|e| e.to_string())?;
     let skip = r.history.len().saturating_sub(max_history);
+    // The whole proposed project file (format version 8), so the app can show the change as a
+    // diff and apply it only after the user confirms.
+    let project: Value = predicted_doc
+        .to_json()
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))?;
     Ok(json!({
         "mode": "optimize",
+        "project": project,
         "proposal": {
             "parameters": parameters,
             "objective": name(&settings.objective),
@@ -254,6 +261,8 @@ mod tests {
         assert_eq!(p["objective"], json!("total_loss"));
         assert_eq!(p["constraints"][0]["name"], json!("t_j_max"));
         assert_eq!(p["feasible"], json!(o.result.feasible));
+        let proposed = doc(&r["project"]);
+        assert_eq!(proposed.project, o.project);
         let predicted = jouleon_io::evaluate_document(&jouleon_io::ProjectDocument {
             project: o.project,
             components: d.components,
