@@ -8,10 +8,16 @@
 //! range. The cycle count per device is the sum of the core's cycle weights (bookkeeping).
 
 use jouleon_core::circuit::waveform::decimate_min_max;
-use jouleon_core::mission::RainflowCycle;
+use jouleon_core::mission::{
+    rainflow, simulate_mission, Ambient, Interpolation, LoadProfile, MissionOptions, RainflowCycle,
+};
+use jouleon_core::thermal::{ThermalScheme, ThermalTransient};
 use serde_json::{json, Value};
 
-use super::{project_arg, project_schema};
+use super::{
+    array, cauer_arg, cauer_schema, core_error, foster_arg, foster_schema, num, project_arg,
+    project_schema,
+};
 
 /// Default number of returned points per time series (count).
 const DEFAULT_MAX_POINTS: usize = 400;
@@ -182,6 +188,210 @@ pub(super) fn load_profile_simulate(args: &Value) -> Result<Value, String> {
         });
     }
     Ok(out)
+}
+
+/// Largest number of recorded samples of `simulate_mission` (count); bounds the result size.
+const MAX_MISSION_SAMPLES: usize = 200_000;
+/// Largest number of time steps of `simulate_mission` (count); bounds the run time.
+const MAX_MISSION_STEPS: usize = 10_000_000;
+/// Largest number of samples of a `rainflow` series (count).
+const MAX_RAINFLOW_SAMPLES: usize = 1_000_000;
+
+/// Description of `simulate_mission`.
+pub(super) const SIMULATE_MISSION_DESCRIPTION: &str = "Thermal mission (simulation mode 4) of \
+     one heat source with a PRESCRIBED loss profile (no device or loss model; for a Jouleon \
+     project use load_profile_simulate). The thermal path is a Foster chain (foster, exact \
+     update) or a Cauer ladder (cauer, scheme exponential (exact) | trapezoidal | \
+     backward_euler) from junction to ambient; the loss in W is read from the profile channel \
+     loss_channel, the ambient from t_ambient (°C) or the channel t_ambient_channel. Every \
+     profile segment is split into ceil(dt/h_max) equal steps; losses are held over a step at \
+     the value at its midpoint (step profiles exactly). Returns the core result unchanged: \
+     names, time (s, sample 0 = initial state at ambient), t_j [source][sample] (°C), losses \
+     [source][sample] (W), t_ambient [sample] (°C), node_temperatures [node][sample] (°C, \
+     with record_nodes and a Cauer ladder; node 0 = junction), t_j_max, t_j_min (°C), energy \
+     (J, ∫P dt), cycles [source][k] {range (K), mean (°C), count (1 or 0.5)} of the rainflow \
+     count (ASTM E1049-85) of T_j in counting order, steps; plus units. At most 200000 \
+     recorded samples (raise record_every for long missions). Units: s, °C, K, W, J, K/W, J/K.";
+
+/// Input schema of `simulate_mission`.
+pub(super) fn simulate_mission_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "foster": foster_schema(),
+            "cauer": cauer_schema(),
+            "scheme": { "type": "string", "enum": ["exponential", "trapezoidal", "backward_euler"], "description": "cauer: time integration (exponential = exact for piecewise-constant loss)", "default": "exponential" },
+            "profile": {
+                "type": "object",
+                "description": "Loss (and optional ambient) profile",
+                "properties": {
+                    "channels": { "type": "array", "description": "Channel names, one per value column (e.g. p_w for the loss in W, t_amb_c for an ambient in °C)", "items": { "type": "string", "description": "Channel name" } },
+                    "time": { "type": "array", "description": "Sample times in s, finite, strictly increasing, at least 2", "items": { "type": "number", "description": "Time in s" } },
+                    "values": { "type": "array", "description": "One row per sample time with one value per channel (loss in W, ambient in °C)", "items": { "type": "array", "items": { "type": "number", "description": "Channel value in W or °C" } } },
+                    "interpolation": { "type": "string", "enum": ["step", "linear"], "description": "Between rows: step (row i holds until the next time) or linear", "default": "step" },
+                    "repeat": { "type": "integer", "description": "Repetitions of the profile (count), >= 1", "default": 1, "minimum": 1 }
+                },
+                "required": ["channels", "time", "values"]
+            },
+            "loss_channel": { "type": "string", "description": "Profile channel with the loss of the heat source in W (default: the first channel)" },
+            "t_ambient": { "type": "number", "description": "Constant ambient temperature in °C", "default": 25.0 },
+            "t_ambient_channel": { "type": "string", "description": "Profile channel with the ambient temperature in °C (instead of t_ambient)" },
+            "h_max": { "type": "number", "description": "Largest time step in s, > 0", "default": 0.1 },
+            "record_every": { "type": "integer", "description": "Record every n-th step (count), >= 1; the initial state and the last step are always recorded", "default": 1, "minimum": 1 },
+            "record_nodes": { "type": "boolean", "description": "Also record every node temperature of a Cauer ladder", "default": false }
+        },
+        "required": ["profile"]
+    })
+}
+
+/// Description of `rainflow`.
+pub(super) const RAINFLOW_DESCRIPTION: &str = "Rainflow cycle counting (ASTM E1049-85, \
+     §5.4.4, history not repetitive) of a sampled series, e.g. a junction temperature in °C: \
+     the reversals are extracted, then every range is counted as a full (count 1) or half \
+     (count 0.5) cycle. Returns cycles [{range, mean, count}] in counting order (range in the \
+     unit of the series, K for a temperature; mean in the unit of the series, °C), \
+     cycles_total (sum of the counts) and reversals (count).";
+
+/// Input schema of `rainflow`.
+pub(super) fn rainflow_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "series": { "type": "array", "description": "Samples in time order (finite; any unit, e.g. °C), at most 1000000", "items": { "type": "number", "description": "Sample value in the series' unit (e.g. °C)" } }
+        },
+        "required": ["series"]
+    })
+}
+
+/// `simulate_mission`.
+pub(super) fn simulate_mission_tool(args: &Value) -> Result<Value, String> {
+    let mut thermal = match (args.get("foster"), args.get("cauer")) {
+        (Some(_), Some(_)) => return Err("give either foster or cauer, not both".into()),
+        (Some(_), None) => {
+            if args.get("scheme").is_some() {
+                return Err(
+                    "scheme applies to cauer only (a Foster chain is updated exactly)".into(),
+                );
+            }
+            ThermalTransient::foster(&foster_arg(args, "foster")?)
+        }
+        (None, Some(_)) => {
+            let scheme = match args.get("scheme").and_then(Value::as_str) {
+                None | Some("exponential") => ThermalScheme::Exponential,
+                Some("trapezoidal") => ThermalScheme::Trapezoidal,
+                Some("backward_euler") => ThermalScheme::BackwardEuler,
+                Some(other) => {
+                    return Err(format!(
+                        "scheme must be exponential, trapezoidal or backward_euler, got {other:?}"
+                    ))
+                }
+            };
+            ThermalTransient::cauer(&cauer_arg(args, "cauer")?, scheme)
+        }
+        (None, None) => return Err("give the thermal path: foster or cauer".into()),
+    }
+    .map_err(|e| core_error(e, &[]))?;
+    let p = args.get("profile").ok_or("missing object: profile")?;
+    let names: Vec<String> = array(p, "channels")
+        .map_err(|e| format!("profile: {e}"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or("profile.channels: every entry must be a string")
+        })
+        .collect::<Result<_, _>>()?;
+    let time: Vec<f64> = serde_json::from_value(p.get("time").cloned().unwrap_or(Value::Null))
+        .map_err(|e| format!("profile.time: {e}"))?;
+    let values: Vec<Vec<f64>> =
+        serde_json::from_value(p.get("values").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("profile.values: {e}"))?;
+    let interpolation = match p.get("interpolation").and_then(Value::as_str) {
+        None | Some("step") => Interpolation::Step,
+        Some("linear") => Interpolation::Linear,
+        Some(other) => {
+            return Err(format!(
+                "profile.interpolation must be step or linear, got {other:?}"
+            ))
+        }
+    };
+    let repeat = count(p, "repeat", 1, usize::MAX).map_err(|e| format!("profile: {e}"))?;
+    let profile = LoadProfile::new(names, time, values, interpolation, repeat)
+        .map_err(|e| format!("profile: {}", core_error(e, &[])))?;
+    let channel = |key: &str| -> Result<Option<usize>, String> {
+        match args.get(key) {
+            None => Ok(None),
+            Some(v) => {
+                let name = v
+                    .as_str()
+                    .ok_or_else(|| format!("{key} must be a channel name"))?;
+                profile.channel(name).map(Some).ok_or_else(|| {
+                    format!(
+                        "{key}: no profile channel \"{name}\" (channels: {})",
+                        profile.names.join(", ")
+                    )
+                })
+            }
+        }
+    };
+    let loss = channel("loss_channel")?.unwrap_or(0);
+    let t_ambient = match (channel("t_ambient_channel")?, args.get("t_ambient")) {
+        (Some(_), Some(_)) => {
+            return Err("give either t_ambient or t_ambient_channel, not both".into())
+        }
+        (Some(c), None) => Ambient::Channel(c),
+        (None, _) => Ambient::Constant(num(args, "t_ambient", Some(25.0))?),
+    };
+    let record_every = count(args, "record_every", 1, MAX_MISSION_STEPS)?.max(1);
+    let options = MissionOptions {
+        h_max: num(args, "h_max", Some(MissionOptions::default().h_max))?,
+        t_ambient,
+        record_every,
+        record_nodes: args
+            .get("record_nodes")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        max_steps: MAX_MISSION_SAMPLES
+            .saturating_mul(record_every)
+            .min(MAX_MISSION_STEPS),
+        ..MissionOptions::default()
+    };
+    // The loss is passed through from the profile: no loss model here.
+    let r = simulate_mission(
+        &profile,
+        &mut thermal,
+        |_, op, _| Ok(vec![op[loss]]),
+        &options,
+    )
+    .map_err(|e| core_error(e, &[]))?;
+    let mut out = serde_json::to_value(&r).map_err(|e| format!("result: {e}"))?;
+    out["units"] = json!({
+        "time": "s", "t_j": "°C", "losses": "W", "t_ambient": "°C", "node_temperatures": "°C",
+        "t_j_max": "°C", "t_j_min": "°C", "energy": "J", "range": "K", "mean": "°C",
+        "count": "1", "steps": "1"
+    });
+    Ok(out)
+}
+
+/// `rainflow`.
+pub(super) fn rainflow_tool(args: &Value) -> Result<Value, String> {
+    let series = array(args, "series")?;
+    if series.len() > MAX_RAINFLOW_SAMPLES {
+        return Err(format!(
+            "series: at most {MAX_RAINFLOW_SAMPLES} samples, got {}",
+            series.len()
+        ));
+    }
+    let x: Vec<f64> = series
+        .iter()
+        .map(|v| v.as_f64().ok_or("series: every entry must be a number"))
+        .collect::<Result<_, _>>()?;
+    let cycles = rainflow(&x).map_err(|e| core_error(e, &[]))?;
+    Ok(json!({
+        "cycles": cycles,
+        "cycles_total": cycles.iter().map(|c| c.count).sum::<f64>(),
+        "reversals": jouleon_core::mission::reversals(&x).len(),
+    }))
 }
 
 #[cfg(test)]

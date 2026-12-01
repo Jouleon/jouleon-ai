@@ -93,6 +93,16 @@ pub fn specs() -> Vec<ToolSpec> {
             description: schematic::SIMULATE_DESCRIPTION,
             input_schema: schematic::simulate_schema(&transient),
         },
+        ToolSpec {
+            name: "simulate_mission",
+            description: mission::SIMULATE_MISSION_DESCRIPTION,
+            input_schema: mission::simulate_mission_schema(),
+        },
+        ToolSpec {
+            name: "rainflow",
+            description: mission::RAINFLOW_DESCRIPTION,
+            input_schema: mission::rainflow_schema(),
+        },
     ]);
     specs
 }
@@ -1144,6 +1154,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "optimize_design" => optimizer::optimize_design(args),
         "schematic_to_netlist" => schematic::schematic_to_netlist(args),
         "schematic_simulate" => schematic::schematic_simulate(args),
+        "simulate_mission" => mission::simulate_mission_tool(args),
+        "rainflow" => mission::rainflow_tool(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }
