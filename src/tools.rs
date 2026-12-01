@@ -93,6 +93,16 @@ pub fn specs() -> Vec<ToolSpec> {
             description: schematic::SIMULATE_DESCRIPTION,
             input_schema: schematic::simulate_schema(&transient),
         },
+        ToolSpec {
+            name: "simulate_mission",
+            description: mission::SIMULATE_MISSION_DESCRIPTION,
+            input_schema: mission::simulate_mission_schema(),
+        },
+        ToolSpec {
+            name: "rainflow",
+            description: mission::RAINFLOW_DESCRIPTION,
+            input_schema: mission::rainflow_schema(),
+        },
     ]);
     specs
 }
@@ -511,7 +521,9 @@ fn base_specs() -> Vec<ToolSpec> {
                           model with bh_curve materials, [[H in A/m, B in T], ...]): \
                           bh_currents (A) adds inductance_curves [{coil, points [{current_a, \
                           flux_linkage_wb_per_m, l_apparent_h_per_m, \
-                          l_differential_h_per_m}], newton_iterations}], the saturating L(I) \
+                          l_differential_h_per_m, and the same for the model depth length_z: \
+                          flux_linkage_wb, l_apparent_h, l_differential_h}], newton_iterations}], \
+                          the saturating L(I) \
                           of every coil from the non-linear F2 (Newton). Units: m, S/m, Hz, \
                           H/m, H, Ω/m, A, Wb/m.",
             input_schema: field2d::with_template_conditions(json!({
@@ -1144,6 +1156,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "optimize_design" => optimizer::optimize_design(args),
         "schematic_to_netlist" => schematic::schematic_to_netlist(args),
         "schematic_simulate" => schematic::schematic_simulate(args),
+        "simulate_mission" => mission::simulate_mission_tool(args),
+        "rainflow" => mission::rainflow_tool(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }

@@ -23,7 +23,7 @@ use jouleon_fem2d::thermal_transient::{
     solve_thermal_transient, InitialTemperature, ThermalIntegration, TransientThermalOptions,
     TransientThermalProblem,
 };
-use jouleon_fem2d::{MaterialId, Mesh, Point2, RegionId};
+use jouleon_fem2d::{MaterialId, Mesh, ModelKind, Point2, RegionId};
 use serde_json::{json, Value};
 
 use super::fem_input::{
@@ -68,11 +68,13 @@ pub(super) const DESCRIPTION: &str = "2D steady-state heat conduction (FEM F6, p
      field2d_field_map). Custom models: a material's own alpha (model JSON) is used for it, alpha (argument) \
      is the default of the others; the coupling runs when either is given. heat_flux: true adds \
      heat_flux {max_w_per_m2, x_m, y_m} (largest |q| = |-lambda grad T| of a triangle and its \
-     centroid). Template msh only: axisymmetric: true reads the mesh as a body of revolution \
-     (x = r >= 0, y = z; heat flows and sources in W of the whole body, not W/m); transient \
+     centroid). Templates msh and custom: axisymmetric: true reads the mesh as a body of \
+     revolution (x = r >= 0, y = z; heat flows and sources in W of the whole body, not W/m, \
+     also given as boundaries[k].heat_w and source_w; custom: the model's model_kind \
+     axisymmetric decides, the argument may repeat it); transient \
      {dt, steps, method backward_euler | crank_nicolson, t_initial, max_points} solves \
      rho_c·dT/dt - div(lambda grad T) = q from a uniform start temperature (rho_c in J/m³/K \
-     per msh_materials entry required) and returns transient {times_s, t_max_c, \
+     required per msh_materials entry or custom model material) and returns transient {times_s, t_max_c, \
      region_mean_t_c [{region, name, t_c[k]}], boundary_heat [{name, heat[k]}], source[k], \
      stored_energy[k] (J/m or J), energy_balance_error_max}, min/max-decimated to about \
      max_points, plus the final field as t_max_c, t_min_c and points. Meshes above 100 000 \
@@ -175,10 +177,10 @@ pub(super) fn input_schema() -> Value {
         },
         "points": points_schema("temperatures there are returned in points"),
         "heat_flux": { "type": "boolean", "description": "Also return the largest heat flux density |q| in W/m² and where it occurs", "default": false },
-        "axisymmetric": { "type": "boolean", "description": "template msh: the mesh is a body of revolution (x = r >= 0 in m, y = z in m); heat flows in W of the whole body", "default": false },
+        "axisymmetric": { "type": "boolean", "description": "template msh: the mesh is a body of revolution (x = r >= 0 in m, y = z in m); heat flows in W of the whole body. template custom: must agree with the model's model_kind (which decides)", "default": false },
         "transient": {
             "type": "object",
-            "description": "template msh: transient heat conduction instead of the steady state (needs rho_c in every msh_materials entry)",
+            "description": "template msh or custom: transient heat conduction instead of the steady state (needs rho_c in every msh_materials entry or meshed custom-model material)",
             "properties": {
                 "dt": { "type": "number", "description": "Time step in s, > 0" },
                 "steps": { "type": "integer", "description": "Number of time steps (count), 1 to 100000", "minimum": 1, "maximum": MAX_TRANSIENT_STEPS },
@@ -294,6 +296,8 @@ struct Solved<'a> {
     boundary_names: Vec<String>,
     region_name: &'a dyn Fn(RegionId) -> Option<String>,
     refinement_levels: u32,
+    /// Body of revolution: the heat flows are W of the whole body (also as `heat_w`).
+    axisymmetric: bool,
 }
 
 fn result_json(s: &Solved<'_>, args: &Value, pts: &[Point2]) -> Result<Value, String> {
@@ -320,6 +324,9 @@ fn result_json(s: &Solved<'_>, args: &Value, pts: &[Point2]) -> Result<Value, St
             };
             v["name"] = json!(s.boundary_names.get(k));
             v["heat_w_per_m"] = json!(heat);
+            if s.axisymmetric {
+                v["heat_w"] = json!(heat);
+            }
             v
         })
         .collect();
@@ -341,6 +348,9 @@ fn result_json(s: &Solved<'_>, args: &Value, pts: &[Point2]) -> Result<Value, St
         "vertices": s.mesh.vertices.len(),
         "triangles": s.mesh.triangles.len(),
     });
+    if s.axisymmetric {
+        out["source_w"] = json!(sol.source_w_per_m);
+    }
     if args
         .get("heat_flux")
         .and_then(Value::as_bool)
@@ -545,6 +555,7 @@ fn template_run(template: &str, args: &Value, pts: &[Point2]) -> Result<Value, S
             boundary_names,
             region_name: &region_name,
             refinement_levels: refinement,
+            axisymmetric: false,
         },
         args,
         pts,
@@ -571,11 +582,81 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
     let f = frequency(args)?;
     let built = custom_model(args)?;
     let fem = |e: jouleon_core::Error| format!("model: {e}");
-    let th = built.thermal().map_err(fem)?;
+    let axisymmetric = matches!(built.kind(), ModelKind::Axisymmetric);
+    if let Some(v) = args.get("axisymmetric") {
+        let want = v.as_bool().ok_or("axisymmetric must be true or false")?;
+        if want != axisymmetric {
+            return Err(format!(
+                "axisymmetric = {want} disagrees with the model's model_kind ({}); the model \
+                 decides",
+                if axisymmetric {
+                    "axisymmetric"
+                } else {
+                    "planar"
+                }
+            ));
+        }
+    }
+    let transient = args.get("transient");
+    if i_rms.is_some() && (axisymmetric || transient.is_some()) {
+        return Err(
+            "current_rms (ohmic heating) needs a planar steady-state run; give the heat \
+             source as the materials' q"
+                .into(),
+        );
+    }
+    let th = if axisymmetric {
+        built.thermal_axisymmetric()
+    } else {
+        built.thermal()
+    }
+    .map_err(fem)?;
     let mesh = built.mesh();
     let region_name = |r: RegionId| shape_name(&built, r.0);
     let levels = built.model().mesh.refinements;
+    if let Some(tr) = transient {
+        let rho_c = built.rho_c_table().map_err(fem)?;
+        let mut out = msh_transient(
+            &TransientThermalProblem {
+                mesh,
+                geometry: if axisymmetric {
+                    ThermalGeometry::Axisymmetric
+                } else {
+                    ThermalGeometry::Planar
+                },
+                lambda: &th.lambda,
+                rho_c: &rho_c,
+                q: &th.q,
+                q_steps: None,
+                boundaries: &th.boundaries,
+                initial: InitialTemperature::Uniform(
+                    num(tr, "t_initial", None)
+                        .map_err(|_| "transient: missing number: t_initial (°C)".to_string())?,
+                ),
+            },
+            tr,
+            &th.boundary_names,
+            &region_name,
+            pts,
+        )?;
+        if args.get("heat_flux").and_then(Value::as_bool) == Some(true) {
+            let t_c: Vec<f64> = out["final_t_c"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            out["heat_flux"] = heat_flux_json(mesh, &th.lambda, &t_c)?;
+        }
+        if let Some(o) = out.as_object_mut() {
+            o.remove("final_t_c");
+        }
+        out["axisymmetric"] = json!(axisymmetric);
+        return Ok(out);
+    }
     let (solution, et) = match i_rms {
+        None if axisymmetric => (
+            solve_thermal_axisymmetric(&th.problem(mesh, None)).map_err(fem)?,
+            None,
+        ),
         None => (solve_thermal(&th.problem(mesh, None)).map_err(fem)?, None),
         Some(i_rms) => {
             let coil = coil_name(&built, args)?;
@@ -628,6 +709,7 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
             boundary_names: th.boundary_names.clone(),
             region_name: &region_name,
             refinement_levels: levels,
+            axisymmetric,
         },
         args,
         pts,
@@ -635,6 +717,7 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
     if let Some(b) = et {
         out["electro_thermal"] = b;
     }
+    out["axisymmetric"] = json!(axisymmetric);
     let bcs = &built.model().boundary_conditions;
     let thermal_only = bcs.iter().any(|b| {
         matches!(
@@ -883,6 +966,7 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
             boundary_names: names,
             region_name: &region_name,
             refinement_levels: 0,
+            axisymmetric,
         },
         args,
         pts,
@@ -891,7 +975,7 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
     Ok(out)
 }
 
-/// Transient F6 of a Gmsh mesh (`transient` options `tr`): the fem2d result with its series
+/// Transient F6 of a Gmsh mesh or custom model (`transient` options `tr`): the fem2d result with its series
 /// min/max-decimated (over the largest temperature and every region mean) and the final field
 /// (`final_t_c`, removed by the caller after use).
 fn msh_transient(
@@ -1014,6 +1098,99 @@ mod tests {
     use super::*;
     use crate::tools::call;
     use jouleon_fem2d::custom::CustomModel;
+
+    /// Custom model of a wall between two fixed temperatures (planar slab x in [0, 10 mm] or
+    /// axisymmetric hollow cylinder r in [10, 30 mm]), coarse mesh.
+    fn wall(axisymmetric: bool) -> Value {
+        let (kind, x0, x1) = if axisymmetric {
+            (json!({ "kind": "axisymmetric" }), 0.01, 0.03)
+        } else {
+            (json!({ "kind": "planar", "length_z": 1.0 }), 0.0, 0.01)
+        };
+        json!({
+            "version": 1,
+            "model_kind": kind,
+            "materials": [{ "name": "steel", "lambda": 50.0, "rho_c": 4e6 }],
+            "shapes": [{ "name": "wall", "material": "steel", "type": "rectangle",
+                         "x0": x0, "y0": 0.0, "x1": x1, "y1": 0.002 }],
+            "boundary_conditions": [
+                { "name": "a", "on": { "segment": { "from": [x0, 0.0], "to": [x0, 0.002] } },
+                  "condition": { "type": "fixed_temperature", "t": 100.0 } },
+                { "name": "b", "on": { "segment": { "from": [x1, 0.0], "to": [x1, 0.002] } },
+                  "condition": { "type": "fixed_temperature", "t": 20.0 } }
+            ],
+            "mesh": { "max_element_size": 0.001 }
+        })
+    }
+
+    #[test]
+    fn custom_axisymmetric_wall_carries_the_heat_of_the_whole_body() {
+        // Q = 2π·λ·H·ΔT/ln(r_o/r_i) = 2π·50·0.002·80/ln 3 W (Incropera §3.3.1), leaving
+        // through the cold face; the result keys of a body of revolution are in W.
+        let r = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": wall(true) }),
+        )
+        .unwrap();
+        let q = 2.0 * std::f64::consts::PI * 50.0 * 0.002 * 80.0 / 3.0_f64.ln();
+        let b = &r["boundaries"];
+        let out = b[1]["heat_w"].as_f64().unwrap();
+        assert!((out / q - 1.0).abs() < 0.01, "{out} vs {q}");
+        assert_eq!(b[0]["heat_w"], b[0]["heat_w_per_m"]);
+        assert_eq!(r["source_w"], json!(0.0));
+        assert_eq!(r["axisymmetric"], json!(true));
+        // The argument must agree with the model.
+        let e = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": wall(true), "axisymmetric": false }),
+        )
+        .unwrap_err();
+        assert!(e.contains("model_kind"), "{e}");
+        let e = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": wall(true), "current_rms": 1.0 }),
+        )
+        .unwrap_err();
+        assert!(e.contains("planar steady-state"), "{e}");
+        // A planar result has no whole-body keys.
+        let r = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": wall(false) }),
+        )
+        .unwrap();
+        assert!(r.get("source_w").is_none() && r["boundaries"][0].get("heat_w").is_none());
+    }
+
+    #[test]
+    fn custom_transient_returns_every_step_and_needs_rho_c() {
+        let dt = 0.01;
+        let r = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": wall(false),
+                     "transient": { "dt": dt, "steps": 20, "t_initial": 20.0, "max_points": 100 } }),
+        )
+        .unwrap();
+        let t = r["transient"]["times_s"].as_array().unwrap();
+        assert_eq!(t.len(), 21);
+        for (k, v) in t.iter().enumerate() {
+            assert!(
+                (v.as_f64().unwrap() - k as f64 * dt).abs() < 1e-12,
+                "{k}: {v}"
+            );
+        }
+        // Heated from one side: the largest temperature is the fixed 100 °C face.
+        let t_max = r["transient"]["t_max_c"].as_array().unwrap();
+        assert!((t_max[20].as_f64().unwrap() - 100.0).abs() < 1e-9);
+        let mut m = wall(false);
+        m["materials"][0].as_object_mut().unwrap().remove("rho_c");
+        let e = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": m,
+                     "transient": { "dt": dt, "steps": 2, "t_initial": 20.0 } }),
+        )
+        .unwrap_err();
+        assert!(e.contains("rho_c"), "{e}");
+    }
 
     fn wire() -> Value {
         json!({
