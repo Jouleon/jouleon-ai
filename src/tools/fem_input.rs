@@ -39,7 +39,9 @@ pub(super) fn model_schema(use_for: &str) -> Value {
         "description": format!(
             "template custom: free 2D model (JSON layout of jouleon-fem2d custom models, version \
              1, all lengths in m): version, model_kind {{kind: planar, length_z}} or \
-             {{kind: axisymmetric}}, materials [{{name, sigma, mu_r, eps_r, lambda, q}}], shapes \
+             {{kind: axisymmetric}}, materials [{{name, sigma, mu_r, eps_r, lambda, q, alpha \
+             (K^-1), rho_c (J/m³/K, transient heat conduction), bh_curve ([[H in A/m, B in \
+             T], ...])}}], shapes \
              [{{name, material, type rectangle (x0, y0, x1, y1) | circle (center [x, y], \
              radius) | polygon (vertices [[x, y], ...])}}] (nested shapes become holes filled \
              by the inner shape), outer_boundary {{kind: outermost_shape}} or {{kind: air_box, \
@@ -49,7 +51,7 @@ pub(super) fn model_schema(use_for: &str) -> Value {
              coil, shapes, direction positive|negative, kind solid | stranded with turns}}], \
              electrodes [{{name, shapes, voltage, ground}}], mesh {{fineness, \
              max_element_size, min_angle_deg, refinements}}. Units: m, S/m, W/m/K, W/m³, \
-             W/m²/K, °C, V. {use_for}"
+             J/m³/K, W/m²/K, °C, V, K^-1, A/m, T. {use_for}"
         )
     })
 }
