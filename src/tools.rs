@@ -893,7 +893,7 @@ fn base_specs() -> Vec<ToolSpec> {
 fn project_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Project file content as JSON object with integer format_version (1 to 8; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design), \
+        "description": "Project file content as JSON object with integer format_version (1 to 9; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design, format 9 a study of type `circuit` with an embedded schematic, which runs with schematic_simulate instead), \
                         name, units (si), parts, thermal and study; all numbers in SI units \
                         (V, A, H, Hz, °C, K/W, s). Pass a project from the user's message \
                         unchanged"
