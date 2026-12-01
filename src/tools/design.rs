@@ -367,7 +367,7 @@ mod tests {
             "action": action,
             "core": "example-ee-core",
             "material": "example-ferrite",
-            "conductor": { "type": "round", "d": 0.001, "d_outer": 0.0011 },
+            "conductor": { "type": "round", "d": 0.0021, "d_outer": 0.0022 },
             "turns": 10, "gap": 0.00133,
             "excitation": { "type": "triangle", "f": 200000.0, "i_dc": 20.0, "delta_i": 4.0, "duty": 0.25 },
             "t_ambient": 40.0,
@@ -392,8 +392,8 @@ mod tests {
             winding: WindingDesign {
                 turns,
                 conductor: Conductor::Round {
-                    d: 0.001,
-                    d_outer: 0.0011,
+                    d: 0.0021,
+                    d_outer: 0.0022,
                 },
                 layers: None,
                 porosity: None,
