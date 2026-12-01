@@ -257,7 +257,7 @@ pub(super) fn rainflow_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "series": { "type": "array", "description": "Samples in time order (finite; any unit, e.g. °C), at most 1000000", "items": { "type": "number", "description": "Sample value in the series' unit (e.g. °C)" } }
+            "series": { "type": "array", "description": "Samples in time order (finite), e.g. a junction temperature in °C; at most 1000000", "items": { "type": "number", "description": "Sample value in °C for a temperature series (any unit works; ranges and means are in the same unit)" } }
         },
         "required": ["series"]
     })
@@ -404,6 +404,109 @@ pub(super) mod tests {
             .join("../../examples/projects")
             .join(name);
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn step_profile() -> Value {
+        json!({ "channels": ["p_w", "t_amb"], "time": [0.0, 1.0, 2.0],
+                "values": [[10.0, 30.0], [0.0, 35.0], [0.0, 35.0]] })
+    }
+
+    #[test]
+    fn simulate_mission_passes_the_core_result_through() {
+        use jouleon_core::mission::{simulate_mission, Ambient, LoadProfile, MissionOptions};
+        use jouleon_core::thermal::{Cauer, CauerElement, ThermalScheme, ThermalTransient};
+        let r = call(
+            "simulate_mission",
+            &json!({ "cauer": [{ "r_th": 0.5, "c_th": 2.0 }, { "r_th": 1.0, "c_th": 20.0 }],
+                     "scheme": "trapezoidal", "profile": step_profile(), "loss_channel": "p_w",
+                     "t_ambient_channel": "t_amb", "h_max": 0.1, "record_every": 2,
+                     "record_nodes": true }),
+        )
+        .unwrap();
+        let profile: LoadProfile = LoadProfile::new(
+            vec!["p_w".into(), "t_amb".into()],
+            vec![0.0, 1.0, 2.0],
+            vec![vec![10.0, 30.0], vec![0.0, 35.0], vec![0.0, 35.0]],
+            jouleon_core::mission::Interpolation::Step,
+            1,
+        )
+        .unwrap();
+        let cauer = Cauer::new(vec![
+            CauerElement { r: 0.5, c: 2.0 },
+            CauerElement { r: 1.0, c: 20.0 },
+        ])
+        .unwrap();
+        let mut th = ThermalTransient::cauer(&cauer, ThermalScheme::Trapezoidal).unwrap();
+        let want = simulate_mission(
+            &profile,
+            &mut th,
+            |_, op, _| Ok(vec![op[0]]),
+            &MissionOptions {
+                h_max: 0.1,
+                t_ambient: Ambient::Channel(1),
+                record_every: 2,
+                record_nodes: true,
+                ..MissionOptions::default()
+            },
+        )
+        .unwrap();
+        let mut want = serde_json::to_value(&want).unwrap();
+        want["units"] = r["units"].clone();
+        assert_eq!(r, want);
+        assert_eq!(r["node_temperatures"].as_array().unwrap().len(), 2);
+        assert_eq!(r["units"]["energy"], json!("J"));
+    }
+
+    #[test]
+    fn simulate_mission_rejects_bad_input() {
+        let err = |a: Value| call("simulate_mission", &a).unwrap_err();
+        let foster = json!([{ "r_th": 1.0, "tau": 1.0 }]);
+        let e = err(json!({ "profile": step_profile() }));
+        assert!(e.contains("foster or cauer"), "{e}");
+        let e = err(
+            json!({ "foster": foster, "cauer": [{ "r_th": 1.0, "c_th": 1.0 }],
+                            "profile": step_profile() }),
+        );
+        assert!(e.contains("not both"), "{e}");
+        let e =
+            err(json!({ "foster": foster, "scheme": "trapezoidal", "profile": step_profile() }));
+        assert!(e.contains("cauer only"), "{e}");
+        let e = err(json!({ "foster": foster }));
+        assert!(e.contains("profile"), "{e}");
+        let e = err(json!({ "foster": foster, "profile": step_profile(), "loss_channel": "p" }));
+        assert!(e.contains("no profile channel"), "{e}");
+        let e = err(
+            json!({ "foster": foster, "profile": step_profile(), "t_ambient": 25.0,
+                            "t_ambient_channel": "t_amb" }),
+        );
+        assert!(e.contains("not both"), "{e}");
+        let mut p = step_profile();
+        p["time"] = json!([0.0, 2.0, 1.0]);
+        let e = err(json!({ "foster": foster, "profile": p }));
+        assert!(e.contains("profile"), "{e}");
+        // The recorded samples are bounded: 2 s at 1 µs needs 2e6 steps.
+        let e = err(json!({ "foster": foster, "profile": step_profile(), "h_max": 1e-6 }));
+        assert!(e.contains("max_steps"), "{e}");
+    }
+
+    #[test]
+    fn rainflow_passes_the_core_count_through() {
+        let x = [0.0, 3.0, 1.0, 4.0, -2.0, 2.0];
+        let r = call("rainflow", &json!({ "series": x })).unwrap();
+        let want = jouleon_core::mission::rainflow(&x).unwrap();
+        assert_eq!(r["cycles"], serde_json::to_value(&want).unwrap());
+        assert_eq!(
+            r["cycles_total"],
+            json!(want.iter().map(|c| c.count).sum::<f64>())
+        );
+        assert_eq!(
+            r["reversals"],
+            json!(jouleon_core::mission::reversals(&x).len())
+        );
+        let e = call("rainflow", &json!({ "series": [1.0, "a"] })).unwrap_err();
+        assert!(e.contains("number"), "{e}");
+        let e = call("rainflow", &json!({})).unwrap_err();
+        assert!(e.contains("series"), "{e}");
     }
 
     /// A short two-row profile on the drive-cycle project (fast in debug builds).

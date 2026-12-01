@@ -728,3 +728,30 @@ fn embedded_components_are_listed_and_fetched() {
     let e = tools::ToolContext::with_project(bad).unwrap_err();
     assert!(e.starts_with("project components:"), "{e}");
 }
+
+/// The inputs of the reference cases of the tools added for the v2.0 cases (V20-REF) satisfy
+/// the tools' input schemas, including the unknown-key rule of the eval check.
+#[test]
+fn v20_reference_case_inputs_satisfy_the_tool_schemas() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/reference");
+    let cases = [
+        "mission/rc-step",
+        "mission/rc-step-trapezoidal",
+        "mission/periodic-square",
+        "mission/energy-balance",
+        "mission/rainflow-astm-e1049",
+        "field2d/f6-transient-slab-first-mode",
+        "field2d/f6-axisym-hollow-cylinder",
+        "field2d/f2-saturated-gapped-ring",
+        "magnetics/design-buck-proposal",
+        "optimize/buck-f-sw-isothermal",
+        "examples/buck-drive-cycle-mission",
+    ];
+    for id in cases {
+        let text = std::fs::read_to_string(dir.join(id).join("case.json")).unwrap();
+        let case: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let spec = spec(case["tool"].as_str().unwrap());
+        let errors = super::schema::validate(&spec.input_schema, &case["input"]);
+        assert!(errors.is_empty(), "{id}: {errors:?}");
+    }
+}
