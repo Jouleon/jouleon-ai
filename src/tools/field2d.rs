@@ -588,6 +588,7 @@ fn quantity_name(q: FieldQuantity) -> &'static str {
         FieldQuantity::VectorPotential => "vector_potential",
         FieldQuantity::ElectricField => "electric_field",
         FieldQuantity::Potential => "potential",
+        FieldQuantity::Temperature => "temperature",
     }
 }
 
