@@ -507,10 +507,17 @@ fn base_specs() -> Vec<ToolSpec> {
                           f = 0 l_matrix_h_per_m and per coil r_ohm_per_m (DC), l_h_per_m; f > 0 \
                           the F3 R', L', Z' of every coil in coils, the first coil also at the \
                           entry's top level; axisymmetric: l_matrix_h, f = 0 only); result also \
-                          coils (names in matrix order). Units: m, S/m, Hz, H/m, H, Ω/m.",
+                          coils (names in matrix order). Non-linear materials (custom planar \
+                          model with bh_curve materials, [[H in A/m, B in T], ...]): \
+                          bh_currents (A) adds inductance_curves [{coil, points [{current_a, \
+                          flux_linkage_wb_per_m, l_apparent_h_per_m, \
+                          l_differential_h_per_m}], newton_iterations}], the saturating L(I) \
+                          of every coil from the non-linear F2 (Newton). Units: m, S/m, Hz, \
+                          H/m, H, Ω/m, A, Wb/m.",
             input_schema: field2d::with_template_conditions(json!({
                 "type": "object",
                 "properties": {
+                    "bh_currents": { "type": "array", "description": "template custom, planar: coil currents in A for the non-linear L(I) table of every coil (B-H curves of the model's materials); 1 to 64 entries", "maxItems": 64, "items": { "type": "number", "description": "Coil current in A" } },
                     "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "coaxial_coils", "custom"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric); custom = free geometry in model (planar or axisymmetric by its model_kind)" },
                     "model": fem_input::model_schema("Inductance: every coil of the conductors is one row of the matrix; needs a dirichlet A = 0 boundary; sigma and mu_r per material."),
                     "formulation": { "type": "string", "enum": ["planar", "axisymmetric"], "description": "planar: cross-section, per unit length (all templates except coaxial_coils); axisymmetric: r-z half plane of a body of revolution (coaxial_coils)", "default": "planar" },

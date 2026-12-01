@@ -237,7 +237,7 @@ pub(super) mod tests {
         .unwrap();
         let s = &r["series"];
         let n = s["time_s"].as_array().unwrap().len();
-        assert!(n <= 20 && n >= 4, "{n}");
+        assert!((4..=20).contains(&n), "{n}");
         let t_j: Vec<f64> = s["t_j_c"][0]
             .as_array()
             .unwrap()

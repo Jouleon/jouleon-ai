@@ -18,12 +18,14 @@ use jouleon_core::circuit::waveform::{
 use jouleon_core::circuit::{
     Circuit, CoupledDevice, InitialCondition, IntegrationMethod, NodeId, TransientOptions, Waveform,
 };
+use jouleon_fem2d::bh::BhCurve;
 use jouleon_fem2d::custom::BuiltModel;
 use jouleon_fem2d::templates::transient::TransientModel;
 use jouleon_fem2d::templates::{solid_round_wire, stranded_coax_loop};
 use jouleon_fem2d::transient::{
-    run_current_driven, FieldCircuitDevice, TransientFieldResult, TransientProblem,
+    drive, run_current_driven, FieldCircuitDevice, TransientFieldResult, TransientProblem,
 };
+use jouleon_fem2d::MaterialId;
 use jouleon_fem2d::Mesh;
 use serde_json::{json, Value};
 
@@ -49,7 +51,8 @@ pub(super) const DESCRIPTION: &str = "2D transient magnetic field solver (FEM F5
      coaxial return with A = 0; materials sigma, mu_r; mesh graded for the skin depth at \
      f_mesh), stranded_coax_loop (geometry r_inner, r_outer_inner, r_outer_outer, turns; \
      uniform current density, winding resistance r_dc), custom (model with conductors; coil \
-     selects the winding, its stranded parts use r_dc). length_z is the model depth (custom: \
+     selects the winding, its stranded parts use r_dc; materials with a bh_curve [[H in A/m, B \
+     in T], ...] are non-linear, each step solved by Newton; result nonlinear true). length_z is the model depth (custom: \
      the model's). Modes: current_driven (default; the winding current follows waveform: \
      sine {amplitude, f, offset, phase}, step {value, t0} or pwl {points [[t, i]]}) and \
      voltage_step (DC source v_step switched on at t = 0 in series with r_series and the \
@@ -156,6 +159,14 @@ impl Model {
         match self {
             Model::Template(t) => &t.1,
             Model::Custom(c) => c.0.mesh(),
+        }
+    }
+
+    /// B-H curves of the model's materials (custom models only; empty: linear).
+    fn bh(&self) -> &[(MaterialId, BhCurve)] {
+        match self {
+            Model::Template(_) => &[],
+            Model::Custom(c) => &c.1.bh,
         }
     }
 
@@ -394,10 +405,17 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
         Some(wf) => {
             let currents: Vec<Vec<f64>> =
                 (1..=steps).map(|k| vec![wf.value(k as f64 * h)]).collect();
-            run_current_driven(&problem, h, &currents, average_from).map_err(fem)?
+            if model.bh().is_empty() {
+                run_current_driven(&problem, h, &currents, average_from).map_err(fem)?
+            } else {
+                let mut dev = FieldCircuitDevice::new_nonlinear(&problem, model.bh(), average_from)
+                    .map_err(fem)?;
+                drive(&mut dev, h, &currents).map_err(fem)?
+            }
         }
         None => {
-            let mut dev = FieldCircuitDevice::new(&problem, average_from).map_err(fem)?;
+            let mut dev = FieldCircuitDevice::new_nonlinear(&problem, model.bh(), average_from)
+                .map_err(fem)?;
             let mut circuit = Circuit::new();
             let n_in = circuit.add_node("in");
             circuit.voltage_source("V1", n_in, NodeId::GROUND, Waveform::Dc { value: v_step });
@@ -455,6 +473,7 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
     let length_z = problem.length_z;
     let mut out = json!({
         "template": template,
+        "nonlinear": !model.bh().is_empty(),
         "mode": mode,
         "h_s": h,
         "steps": steps,
@@ -699,6 +718,16 @@ mod tests {
         let mut b = a.clone();
         b["coil"] = json!("nope");
         assert!(call("field2d_transient", &b).unwrap_err().contains("nope"));
+        assert_eq!(r["nonlinear"], json!(false));
+        // A vacuum-line B-H curve on the air: the Newton path gives the linear energy.
+        let mu0 = 4e-7 * std::f64::consts::PI;
+        let mut c = a.clone();
+        c["model"]["materials"][1]["bh_curve"] =
+            json!([[0.0, 0.0], [1e6, mu0 * 1e6], [2e6, mu0 * 2e6]]);
+        let rn = call("field2d_transient", &c).unwrap();
+        assert_eq!(rn["nonlinear"], json!(true));
+        let (wn, wl) = (rn["w_end_j"].as_f64().unwrap(), rec.w_mag_j[3]);
+        assert!((wn - wl).abs() <= 1e-6 * wl, "{wn} vs {wl}");
     }
 
     #[test]

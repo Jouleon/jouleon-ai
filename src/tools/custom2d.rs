@@ -7,6 +7,7 @@ use jouleon_fem2d::custom::MaterialProperty;
 use jouleon_fem2d::eddy::solve_eddy_current;
 use jouleon_fem2d::electrostatics::capacitance_matrix;
 use jouleon_fem2d::magnetostatics::{coil_dc_resistance, inductance_matrix};
+use jouleon_fem2d::nonlinear::{inductance_curve, NewtonOptions};
 use jouleon_fem2d::ModelKind;
 use serde_json::{json, Value};
 
@@ -72,6 +73,9 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
             return Err(format!(
                 "frequency {f} Hz: axisymmetric models support only f = 0 (static)"
             ));
+        }
+        if args.get("bh_currents").is_some() {
+            return Err("bh_currents: the non-linear L(I) needs a planar model".into());
         }
         let r = axisymmetric_inductance_matrix(&built.axisymmetric_problem().map_err(fem)?)
             .map_err(fem)?;
@@ -144,13 +148,60 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
             "coils": coils,
         }));
     }
-    Ok(json!({
+    let mut out = json!({
         "results": results,
         "coils": names,
         "length_z_m": length_z,
         "vertices": built.mesh().vertices.len(),
         "triangles": built.mesh().triangles.len(),
-    }))
+    });
+    if let Some(currents) = bh_currents(args)? {
+        let problem = built.nonlinear_magnetostatic_problem().map_err(fem)?;
+        let curves = names
+            .iter()
+            .enumerate()
+            .map(|(k, n)| {
+                let c = inductance_curve(&problem, k, &currents, &NewtonOptions::default())
+                    .map_err(fem)?;
+                Ok(json!({
+                    "coil": n,
+                    "points": c.points.iter().map(|p| json!({
+                        "current_a": p.current_a,
+                        "flux_linkage_wb_per_m": p.flux_linkage_wb_per_m,
+                        "l_apparent_h_per_m": p.l_apparent_h_per_m,
+                        "l_differential_h_per_m": p.l_differential_h_per_m,
+                    })).collect::<Vec<_>>(),
+                    "newton_iterations": c.newton_iterations,
+                }))
+            })
+            .collect::<Result<Vec<Value>, String>>()?;
+        out["inductance_curves"] = json!(curves);
+        out["nonlinear_materials"] = json!(built
+            .bh_curves()
+            .iter()
+            .map(|(m, _)| built.model().materials[m.0 as usize].name.clone())
+            .collect::<Vec<_>>());
+    }
+    Ok(out)
+}
+
+/// The `bh_currents` argument (A, 1 to 64 finite values), `None` when absent.
+fn bh_currents(args: &Value) -> Result<Option<Vec<f64>>, String> {
+    if args.get("bh_currents").is_none() {
+        return Ok(None);
+    }
+    let list = array(args, "bh_currents")?
+        .iter()
+        .map(|v| {
+            v.as_f64()
+                .filter(|x| x.is_finite())
+                .ok_or("bh_currents: every entry must be a finite current in A")
+        })
+        .collect::<Result<Vec<f64>, _>>()?;
+    if list.is_empty() || list.len() > 64 {
+        return Err(format!("bh_currents: 1 to 64 entries, got {}", list.len()));
+    }
+    Ok(Some(list))
 }
 
 #[cfg(test)]
@@ -235,6 +286,51 @@ mod tests {
         );
         assert_eq!(r["coils"], json!(["coax"]));
         assert_eq!(r["length_z_m"], json!(1.0));
+    }
+
+    #[test]
+    fn custom_bh_currents_give_the_nonlinear_inductance_curve() {
+        // A B-H curve that is the vacuum line B = mu0·H on the dielectric: the non-linear L(I)
+        // must equal the linear inductance (independent solver path) at every current.
+        let mu0 = 4e-7 * std::f64::consts::PI;
+        let mut m = coax();
+        m["materials"][1]["bh_curve"] = json!([[0.0, 0.0], [1e6, mu0 * 1e6], [2e6, mu0 * 2e6]]);
+        let r = call(
+            "field2d_extract_rl",
+            &json!({ "template": "custom", "model": m.clone(), "bh_currents": [1.0, 100.0] }),
+        )
+        .unwrap();
+        let b = built(m);
+        let l = inductance_matrix(&b.magnetostatic_problem().unwrap()).unwrap();
+        let c = &r["inductance_curves"][0];
+        assert_eq!(c["coil"], json!("coax"));
+        for p in c["points"].as_array().unwrap() {
+            let ld = p["l_differential_h_per_m"].as_f64().unwrap();
+            assert!(
+                (ld - l.l[0][0]).abs() <= 1e-6 * l.l[0][0],
+                "{ld} vs {}",
+                l.l[0][0]
+            );
+        }
+        assert_eq!(r["nonlinear_materials"], json!(["ptfe"]));
+        // Pass-through of the fem2d table.
+        let want = jouleon_fem2d::nonlinear::inductance_curve(
+            &b.nonlinear_magnetostatic_problem().unwrap(),
+            0,
+            &[1.0, 100.0],
+            &jouleon_fem2d::nonlinear::NewtonOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            c["points"][1]["flux_linkage_wb_per_m"],
+            json!(want.points[1].flux_linkage_wb_per_m)
+        );
+        let e = call(
+            "field2d_extract_rl",
+            &json!({ "template": "custom", "model": coax(), "bh_currents": [] }),
+        )
+        .unwrap_err();
+        assert!(e.contains("bh_currents"), "{e}");
     }
 
     #[test]

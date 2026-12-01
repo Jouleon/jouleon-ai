@@ -6,7 +6,7 @@
 //! data; temperatures, heat flows, the energy balance, the loss density and the coupled fixed
 //! point all come from jouleon-fem2d.
 
-use jouleon_fem2d::custom::{BoundaryKind, BuiltModel, MaterialProperty};
+use jouleon_fem2d::custom::{BoundaryKind, BuiltModel};
 use jouleon_fem2d::eddy::solve_eddy_current;
 use jouleon_fem2d::gmsh::parse_msh;
 use jouleon_fem2d::templates::thermal::{
@@ -14,9 +14,14 @@ use jouleon_fem2d::templates::thermal::{
     MAX_THERMAL_REFINEMENT,
 };
 use jouleon_fem2d::thermal::{
-    eddy_heat_source, solve_electro_thermal, solve_thermal, thermal_field_maps, BoundarySelection,
-    ConductorMaterial, ElectroThermalOptions, ElectroThermalProblem, ElectroThermalSolution,
-    ThermalBoundary, ThermalCondition, ThermalProblem, ThermalSolution,
+    eddy_heat_source, heat_flux_density, solve_electro_thermal, solve_thermal,
+    solve_thermal_axisymmetric, thermal_field_maps, BoundarySelection, ConductorMaterial,
+    ElectroThermalOptions, ElectroThermalProblem, ElectroThermalSolution, ThermalBoundary,
+    ThermalCondition, ThermalGeometry, ThermalProblem, ThermalSolution,
+};
+use jouleon_fem2d::thermal_transient::{
+    solve_thermal_transient, InitialTemperature, ThermalIntegration, TransientThermalOptions,
+    TransientThermalProblem,
 };
 use jouleon_fem2d::{MaterialId, Mesh, Point2, RegionId};
 use serde_json::{json, Value};
@@ -25,7 +30,13 @@ use super::fem_input::{
     check_triangles, custom_model, model_schema, points, points_schema, shape_name,
 };
 use super::field2d::{map_option_properties, map_options, maps_json};
+use super::mission::decimated_indices;
 use super::num;
+
+/// Largest number of transient F6 steps (count).
+const MAX_TRANSIENT_STEPS: usize = 100_000;
+/// Largest steps × triangles of a transient F6 run (count), as the F5 tool limits its runs.
+const MAX_TRANSIENT_WORK: usize = 50_000_000;
 
 /// Templates and input forms of `field2d_thermal`.
 const TEMPLATES: [&str; 4] = ["insulated_round_wire", "busbar_on_plate", "custom", "msh"];
@@ -54,8 +65,19 @@ pub(super) const DESCRIPTION: &str = "2D steady-state heat conduction (FEM F6, p
      [{x_m, y_m, t_c}], vertices, triangles; with a current electro_thermal {current_rms_a, \
      frequency_hz, r_ohm_per_m, loss_w_per_m or l_h_per_m, conductors [{material, \
      sigma_s_per_m, t_mean_c}], iterations}; with field_map the temperature map (layout of \
-     field2d_field_map). Meshes above 100 000 triangles are refused. Units: m, W/m/K, W/m³, \
-     W/m²/K, °C, A, Hz, S/m, K^-1, W/m, Ω/m.";
+     field2d_field_map). Custom models: a material's own alpha (model JSON) is used for it, alpha (argument) \
+     is the default of the others; the coupling runs when either is given. heat_flux: true adds \
+     heat_flux {max_w_per_m2, x_m, y_m} (largest |q| = |-lambda grad T| of a triangle and its \
+     centroid). Template msh only: axisymmetric: true reads the mesh as a body of revolution \
+     (x = r >= 0, y = z; heat flows and sources in W of the whole body, not W/m); transient \
+     {dt, steps, method backward_euler | crank_nicolson, t_initial, max_points} solves \
+     rho_c·dT/dt - div(lambda grad T) = q from a uniform start temperature (rho_c in J/m³/K \
+     per msh_materials entry required) and returns transient {times_s, t_max_c, \
+     region_mean_t_c [{region, name, t_c[k]}], boundary_heat [{name, heat[k]}], source[k], \
+     stored_energy[k] (J/m or J), energy_balance_error_max}, min/max-decimated to about \
+     max_points, plus the final field as t_max_c, t_min_c and points. Meshes above 100 000 \
+     triangles are refused. Units: m, W/m/K, W/m³, J/m³/K, W/m²/K, W/m², °C, A, Hz, S/m, K^-1, \
+     s, W/m (W axisymmetric), Ω/m.";
 
 fn object(v: Value) -> serde_json::Map<String, Value> {
     match v {
@@ -126,7 +148,8 @@ pub(super) fn input_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "lambda": { "type": "number", "description": "Thermal conductivity in W/m/K, > 0" },
-                    "q": { "type": "number", "description": "Heat source density in W/m³", "default": 0.0 }
+                    "q": { "type": "number", "description": "Heat source density in W/m³", "default": 0.0 },
+                    "rho_c": { "type": "number", "description": "Volumetric heat capacity rho·c in J/m³/K, > 0 (transient only; e.g. copper 3.45e6)" }
                 },
                 "required": ["lambda"]
             }
@@ -151,6 +174,20 @@ pub(super) fn input_schema() -> Value {
             }
         },
         "points": points_schema("temperatures there are returned in points"),
+        "heat_flux": { "type": "boolean", "description": "Also return the largest heat flux density |q| in W/m² and where it occurs", "default": false },
+        "axisymmetric": { "type": "boolean", "description": "template msh: the mesh is a body of revolution (x = r >= 0 in m, y = z in m); heat flows in W of the whole body", "default": false },
+        "transient": {
+            "type": "object",
+            "description": "template msh: transient heat conduction instead of the steady state (needs rho_c in every msh_materials entry)",
+            "properties": {
+                "dt": { "type": "number", "description": "Time step in s, > 0" },
+                "steps": { "type": "integer", "description": "Number of time steps (count), 1 to 100000", "minimum": 1, "maximum": MAX_TRANSIENT_STEPS },
+                "method": { "type": "string", "enum": ["backward_euler", "crank_nicolson"], "description": "Time integration", "default": "backward_euler" },
+                "t_initial": { "type": "number", "description": "Uniform temperature at t = 0 in °C" },
+                "max_points": { "type": "integer", "description": "Points per returned time series (count), >= 4, min/max-decimated", "default": 200, "minimum": 4, "maximum": 100000 }
+            },
+            "required": ["dt", "steps", "t_initial"]
+        },
         "field_map": { "type": "boolean", "description": "Also return the temperature field map (triangle means, nodal values, isotherms with contours)", "default": false },
         "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]; custom: replaces the model's fineness", "default": 1.0 },
         "refinement": { "type": "integer", "description": "Uniform refinements of the mesh (count), templates 0 to 4, custom 0 to 3 (added to the model's)", "default": 0, "minimum": 0, "maximum": MAX_THERMAL_REFINEMENT }
@@ -251,6 +288,7 @@ fn frequency(args: &Value) -> Result<f64, String> {
 /// Everything the result writer needs: mesh, solution, names.
 struct Solved<'a> {
     mesh: &'a Mesh,
+    lambda: &'a [(MaterialId, f64)],
     solution: &'a ThermalSolution,
     boundaries: &'a [ThermalBoundary],
     boundary_names: Vec<String>,
@@ -304,6 +342,13 @@ fn result_json(s: &Solved<'_>, args: &Value, pts: &[Point2]) -> Result<Value, St
         "triangles": s.mesh.triangles.len(),
     });
     if args
+        .get("heat_flux")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        out["heat_flux"] = heat_flux_json(s.mesh, s.lambda, &sol.t_c)?;
+    }
+    if args
         .get("field_map")
         .and_then(Value::as_bool)
         .unwrap_or(false)
@@ -313,6 +358,29 @@ fn result_json(s: &Solved<'_>, args: &Value, pts: &[Point2]) -> Result<Value, St
         out["field_map"] = maps_json(maps, max_triangles, contours)?;
     }
     Ok(out)
+}
+
+/// The triangle with the largest heat flux density of the field `t_c` (°C per vertex):
+/// `{max_w_per_m2, x_m, y_m}` with the centroid of that triangle (fem2d `heat_flux_density`;
+/// the magnitude of its two components and the vertex mean are display bookkeeping).
+fn heat_flux_json(mesh: &Mesh, lambda: &[(MaterialId, f64)], t_c: &[f64]) -> Result<Value, String> {
+    let q = heat_flux_density(mesh, lambda, t_c).map_err(|e| e.to_string())?;
+    let best = q
+        .iter()
+        .map(|v| v[0].hypot(v[1]))
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let Some((k, max)) = best else {
+        return Ok(Value::Null);
+    };
+    let tri = mesh.triangles[k];
+    let c = |i: usize| {
+        tri.iter()
+            .map(|&v| [mesh.vertices[v].x, mesh.vertices[v].y][i])
+            .sum::<f64>()
+            / 3.0
+    };
+    Ok(json!({ "max_w_per_m2": max, "x_m": c(0), "y_m": c(1) }))
 }
 
 fn electro_thermal_json(
@@ -471,6 +539,7 @@ fn template_run(template: &str, args: &Value, pts: &[Point2]) -> Result<Value, S
     let mut out = result_json(
         &Solved {
             mesh: &mesh,
+            lambda: &model.lambda,
             solution: &solution,
             boundaries: &model.boundaries,
             boundary_names,
@@ -511,8 +580,9 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
         Some(i_rms) => {
             let coil = coil_name(&built, args)?;
             let eddy = built.eddy_problem(&coil, f).map_err(fem)?;
-            if args.get("alpha").is_some() {
-                let alpha = num(args, "alpha", None)?;
+            let own_alpha = built.model().materials.iter().any(|m| m.alpha.is_some());
+            if args.get("alpha").is_some() || own_alpha {
+                let alpha = num(args, "alpha", Some(0.0))?;
                 let materials = conducting_materials(&built, alpha)?;
                 let cm: Vec<ConductorMaterial> = materials.iter().map(|(_, m)| *m).collect();
                 let e = solve_electro_thermal(
@@ -552,6 +622,7 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
     let mut out = result_json(
         &Solved {
             mesh,
+            lambda: &th.lambda,
             solution: &solution,
             boundaries: &th.boundaries,
             boundary_names: th.boundary_names.clone(),
@@ -602,27 +673,24 @@ fn coil_name(built: &BuiltModel, args: &Value) -> Result<String, String> {
     }
 }
 
-/// Every conducting (σ > 0) meshed material with σ_20 = its σ and the given α.
+/// Every conducting (σ > 0) meshed material with σ_20 = its σ and its own α, or the default
+/// `alpha` (K^-1) where the model gives none (`BuiltModel::conductor_materials`).
 fn conducting_materials(
     built: &BuiltModel,
     alpha: f64,
 ) -> Result<Vec<(String, ConductorMaterial)>, String> {
-    let sigma = built
-        .material_table(MaterialProperty::Sigma)
-        .map_err(|e| format!("model: {e}"))?;
-    let out: Vec<(String, ConductorMaterial)> = sigma
-        .iter()
-        .filter(|&&(_, s)| s > 0.0)
-        .map(|&(m, s)| {
-            let name = built.model().materials[m.0 as usize].name.clone();
-            (
-                name,
-                ConductorMaterial {
-                    material: m,
-                    sigma_20: s,
-                    alpha,
-                },
-            )
+    let out: Vec<(String, ConductorMaterial)> = built
+        .conductor_materials(alpha)
+        .map_err(|e| format!("model: {e}"))?
+        .into_iter()
+        .map(|m| {
+            let name = built
+                .model()
+                .materials
+                .get(m.material.0 as usize)
+                .map(|x| x.name.clone())
+                .unwrap_or_default();
+            (name, m)
         })
         .collect();
     if out.is_empty() {
@@ -668,8 +736,14 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
     for name in mats.keys() {
         region_by(name)?;
     }
+    let transient = args.get("transient");
+    let axisymmetric = match args.get("axisymmetric") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("axisymmetric must be true or false")?,
+    };
     let mut lambda = Vec::new();
     let mut q = Vec::new();
+    let mut rho_c = Vec::new();
     for r in &imp.regions {
         let k = key(r);
         let m = mats
@@ -679,6 +753,11 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
             .map_err(|_| format!("msh_materials.{k}: missing number: lambda"))?;
         lambda.push((MaterialId(r.id.0), l));
         q.push((MaterialId(r.id.0), num(m, "q", Some(0.0))?));
+        if transient.is_some() {
+            let c = num(m, "rho_c", None)
+                .map_err(|_| format!("msh_materials.{k}: a transient run needs rho_c in J/m³/K"))?;
+            rho_c.push((MaterialId(r.id.0), c));
+        }
     }
     let list = args
         .get("msh_boundaries")
@@ -738,23 +817,67 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
         });
         names.push(name);
     }
-    let solution = solve_thermal(&ThermalProblem {
-        mesh: &imp.mesh,
-        lambda: &lambda,
-        q: &q,
-        q_triangle: None,
-        boundaries: &boundaries,
-    })
-    .map_err(fem)?;
     let region_name = |r: RegionId| {
         imp.regions
             .iter()
             .find(|g| g.id == r)
             .and_then(|g| g.name.clone())
     };
-    result_json(
+    if let Some(tr) = transient {
+        let geometry = if axisymmetric {
+            ThermalGeometry::Axisymmetric
+        } else {
+            ThermalGeometry::Planar
+        };
+        let mut out = msh_transient(
+            &TransientThermalProblem {
+                mesh: &imp.mesh,
+                geometry,
+                lambda: &lambda,
+                rho_c: &rho_c,
+                q: &q,
+                q_steps: None,
+                boundaries: &boundaries,
+                initial: InitialTemperature::Uniform(
+                    num(tr, "t_initial", None)
+                        .map_err(|_| "transient: missing number: t_initial (°C)".to_string())?,
+                ),
+            },
+            tr,
+            &names,
+            &region_name,
+            pts,
+        )?;
+        if args.get("heat_flux").and_then(Value::as_bool) == Some(true) {
+            let t_c: Vec<f64> = out["final_t_c"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            out["heat_flux"] = heat_flux_json(&imp.mesh, &lambda, &t_c)?;
+        }
+        if let Some(o) = out.as_object_mut() {
+            o.remove("final_t_c");
+        }
+        out["axisymmetric"] = json!(axisymmetric);
+        return Ok(out);
+    }
+    let problem = ThermalProblem {
+        mesh: &imp.mesh,
+        lambda: &lambda,
+        q: &q,
+        q_triangle: None,
+        boundaries: &boundaries,
+    };
+    let solution = if axisymmetric {
+        solve_thermal_axisymmetric(&problem)
+    } else {
+        solve_thermal(&problem)
+    }
+    .map_err(fem)?;
+    let mut out = result_json(
         &Solved {
             mesh: &imp.mesh,
+            lambda: &lambda,
             solution: &solution,
             boundaries: &boundaries,
             boundary_names: names,
@@ -763,7 +886,127 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
         },
         args,
         pts,
+    )?;
+    out["axisymmetric"] = json!(axisymmetric);
+    Ok(out)
+}
+
+/// Transient F6 of a Gmsh mesh (`transient` options `tr`): the fem2d result with its series
+/// min/max-decimated (over the largest temperature and every region mean) and the final field
+/// (`final_t_c`, removed by the caller after use).
+fn msh_transient(
+    problem: &TransientThermalProblem<'_>,
+    tr: &Value,
+    boundary_names: &[String],
+    region_name: &dyn Fn(RegionId) -> Option<String>,
+    pts: &[Point2],
+) -> Result<Value, String> {
+    let fem = |e: jouleon_core::Error| e.to_string();
+    let steps = match tr.get("steps") {
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=MAX_TRANSIENT_STEPS as u64).contains(n))
+            .ok_or_else(|| {
+                format!("transient.steps must be an integer 1 to {MAX_TRANSIENT_STEPS} (count), got {v}")
+            })? as usize,
+        None => return Err("transient: missing integer: steps (count)".into()),
+    };
+    let work = steps.saturating_mul(problem.mesh.triangles.len());
+    if work > MAX_TRANSIENT_WORK {
+        return Err(format!(
+            "run too large: {steps} steps × {} triangles exceeds {MAX_TRANSIENT_WORK:e}; use \
+             fewer steps or a coarser mesh",
+            problem.mesh.triangles.len()
+        ));
+    }
+    let method = match tr.get("method").and_then(Value::as_str) {
+        None | Some("backward_euler") => ThermalIntegration::BackwardEuler,
+        Some("crank_nicolson") => ThermalIntegration::CrankNicolson,
+        Some(other) => {
+            return Err(format!(
+                "transient.method must be backward_euler or crank_nicolson, got {other:?}"
+            ))
+        }
+    };
+    let max_points = super::mission::count(tr, "max_points", 200, 100_000)?.max(4);
+    let r = solve_thermal_transient(
+        problem,
+        &TransientThermalOptions {
+            dt: num(tr, "dt", None).map_err(|_| "transient: missing number: dt (s)")?,
+            steps,
+            method,
+            snapshot_every: 0,
+        },
     )
+    .map_err(fem)?;
+    let mut series: Vec<&[f64]> = vec![&r.t_max_c];
+    series.extend(r.region_mean_t_c.iter().map(Vec::as_slice));
+    let keep = decimated_indices(&r.times_s, &series, max_points);
+    let pick = |y: &[f64]| {
+        keep.iter()
+            .filter_map(|&i| y.get(i).copied())
+            .collect::<Vec<f64>>()
+    };
+    let regions: Vec<Value> = r
+        .regions
+        .iter()
+        .zip(&r.region_mean_t_c)
+        .map(|(id, y)| json!({ "region": id.0, "name": region_name(*id), "t_c": pick(y) }))
+        .collect();
+    let heat: Vec<Value> = r
+        .boundary_heat
+        .iter()
+        .enumerate()
+        .map(|(k, y)| json!({ "name": boundary_names.get(k), "heat": pick(y) }))
+        .collect();
+    let balance = r
+        .energy_balance_error
+        .iter()
+        .map(|e| e.abs())
+        .fold(0.0, f64::max);
+    let mesh = problem.mesh;
+    let (t_min, t_max) = r
+        .t_c
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &t| {
+            (a.min(t), b.max(t))
+        });
+    // Only the final nodal field is needed (for `temperature_at`, the P1 interpolation).
+    let final_solution = ThermalSolution {
+        t_c: r.t_c.clone(),
+        t_max_c: t_max,
+        t_min_c: t_min,
+        region_mean_t_c: Vec::new(),
+        boundary_heat_w_per_m: Vec::new(),
+        source_w_per_m: 0.0,
+        energy_balance_error_w_per_m: 0.0,
+        q_w_per_m3: Vec::new(),
+    };
+    let points = pts
+        .iter()
+        .map(|&p| {
+            let t = final_solution.temperature_at(mesh, p).map_err(fem)?;
+            Ok(json!({ "x_m": p.x, "y_m": p.y, "t_c": t }))
+        })
+        .collect::<Result<Vec<Value>, String>>()?;
+    Ok(json!({
+        "transient": {
+            "times_s": pick(&r.times_s),
+            "t_max_c": pick(&r.t_max_c),
+            "region_mean_t_c": regions,
+            "boundary_heat": heat,
+            "source": pick(&r.source),
+            "stored_energy": pick(&r.stored_energy),
+            "energy_balance_error_max": balance,
+            "points_total": r.times_s.len(),
+        },
+        "t_max_c": t_max,
+        "t_min_c": t_min,
+        "points": points,
+        "vertices": mesh.vertices.len(),
+        "triangles": mesh.triangles.len(),
+        "final_t_c": r.t_c,
+    }))
 }
 
 #[cfg(test)]
@@ -1014,6 +1257,112 @@ mod tests {
         e = slabs();
         e["current_rms"] = json!(1.0);
         assert!(err(&e).contains("not supported"), "{}", err(&e));
+    }
+
+    #[test]
+    fn custom_material_alpha_drives_the_coupling() {
+        // The material's own alpha couples sigma(T) without the alpha argument and is the one
+        // reported (and used) for that material.
+        let mut m = custom_wire();
+        m["materials"][0]["alpha"] = json!(4e-3);
+        let a = json!({ "template": "custom", "model": m.clone(), "current_rms": 10.0 });
+        let r = call("field2d_thermal", &a).unwrap();
+        let c = &r["electro_thermal"]["conductors"][0];
+        assert_eq!(c["alpha_per_k"], json!(4e-3));
+        // The argument is only the default: the material keeps its own value.
+        let mut b = a.clone();
+        b["alpha"] = json!(1e-3);
+        let r2 = call("field2d_thermal", &b).unwrap();
+        assert_eq!(
+            r2["electro_thermal"]["conductors"][0]["alpha_per_k"],
+            json!(4e-3)
+        );
+        assert_eq!(r2["t_max_c"], r["t_max_c"]);
+        let built = serde_json::from_value::<CustomModel>(m)
+            .unwrap()
+            .build()
+            .unwrap();
+        let cm = built.conductor_materials(0.0).unwrap();
+        assert_eq!(c["sigma_20_s_per_m"], json!(cm[0].sigma_20));
+    }
+
+    #[test]
+    fn msh_heat_flux_matches_the_series_conduction_closed_form() {
+        // Two slabs in series (see below): uniform q'' = 100 K / (0.5/1 + 0.5/2) K/(W/m²)
+        // = 133.33 W/m² everywhere (P1 exact for the piecewise linear field).
+        let mut a = slabs();
+        a["heat_flux"] = json!(true);
+        let r = call("field2d_thermal", &a).unwrap();
+        let q = r["heat_flux"]["max_w_per_m2"].as_f64().unwrap();
+        assert!((q - 400.0 / 3.0).abs() < 1e-6, "{q}");
+        assert_eq!(r["axisymmetric"], json!(false));
+    }
+
+    #[test]
+    fn msh_axisymmetric_passes_fem2d_values_through() {
+        let mut a = slabs();
+        a["axisymmetric"] = json!(true);
+        // The axis r = 0 is not a boundary: fix the outer face only, heat the inner slab.
+        a["msh_boundaries"] = json!([{ "name": "hot", "from": [1.0, 0.0], "to": [1.0, 1.0], "type": "fixed_temperature", "t": 100.0 }]);
+        a["msh_materials"]["left"]["q"] = json!(1000.0);
+        let r = call("field2d_thermal", &a).unwrap();
+        let imp = parse_msh(SQUARE, 1e-3).unwrap();
+        let mats = |f: &dyn Fn(&str) -> f64| -> Vec<(MaterialId, f64)> {
+            imp.regions
+                .iter()
+                .map(|g| (MaterialId(g.id.0), f(g.name.as_deref().unwrap())))
+                .collect()
+        };
+        let lambda = mats(&|n| if n == "left" { 1.0 } else { 2.0 });
+        let q = mats(&|n| if n == "left" { 1000.0 } else { 0.0 });
+        let boundaries = [ThermalBoundary {
+            selection: BoundarySelection::Segment {
+                from: Point2::new(1.0, 0.0),
+                to: Point2::new(1.0, 1.0),
+            },
+            condition: ThermalCondition::FixedTemperature { t_c: 100.0 },
+        }];
+        let s = solve_thermal_axisymmetric(&ThermalProblem {
+            mesh: &imp.mesh,
+            lambda: &lambda,
+            q: &q,
+            q_triangle: None,
+            boundaries: &boundaries,
+        })
+        .unwrap();
+        assert_eq!(r["t_max_c"], json!(s.t_max_c));
+        assert_eq!(r["source_w_per_m"], json!(s.source_w_per_m));
+        assert_eq!(r["axisymmetric"], json!(true));
+    }
+
+    #[test]
+    fn msh_transient_reaches_the_series_conduction_steady_state() {
+        // Closed form of the steady limit: interface temperature 200/3 °C (two slabs, see
+        // msh_two_slabs_match_the_series_conduction_closed_form). Time constant of the slabs
+        // ~ rho_c·L²/lambda = 1e3 s; 60 backward-Euler steps of 1e4 s reach the steady state.
+        let mut a = slabs();
+        a["msh_materials"]["left"]["rho_c"] = json!(1e3);
+        a["msh_materials"]["right"]["rho_c"] = json!(1e3);
+        a["transient"] = json!({ "dt": 1e4, "steps": 60, "t_initial": 0.0, "max_points": 10 });
+        let r = call("field2d_thermal", &a).unwrap();
+        let t = r["points"][0]["t_c"].as_f64().unwrap();
+        assert!((t - 200.0 / 3.0).abs() < 1e-6, "{t}");
+        let tr = &r["transient"];
+        assert_eq!(tr["points_total"], json!(61));
+        let n = tr["times_s"].as_array().unwrap().len();
+        assert!(n <= 10, "{n}");
+        assert_eq!(tr["region_mean_t_c"][0]["t_c"].as_array().unwrap().len(), n);
+        assert_eq!(tr["times_s"][n - 1], json!(6e5));
+        assert!(tr["energy_balance_error_max"].as_f64().unwrap() < 1e-6);
+        // Errors: rho_c missing, bad method.
+        let mut b = slabs();
+        b["transient"] = json!({ "dt": 1.0, "steps": 2, "t_initial": 0.0 });
+        let e = call("field2d_thermal", &b).unwrap_err();
+        assert!(e.contains("rho_c"), "{e}");
+        let mut c = a.clone();
+        c["transient"]["method"] = json!("rk4");
+        let e = call("field2d_thermal", &c).unwrap_err();
+        assert!(e.contains("method"), "{e}");
     }
 
     #[test]
