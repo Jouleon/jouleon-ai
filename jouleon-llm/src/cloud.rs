@@ -208,11 +208,37 @@ impl CloudBackend {
     }
 }
 
+/// Root certificates of the operating system.
+#[cfg(not(target_os = "android"))]
+fn native_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    rustls_native_certs::load_native_certs().certs
+}
+
+/// Root certificates of Android: the system store (one PEM file per CA) and, from Android 14,
+/// the updatable Conscrypt APEX store. Android has no OpenSSL bundle file, so
+/// `load_native_certs` finds nothing there (V11-AND-01).
+#[cfg(target_os = "android")]
+fn native_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    use std::path::Path;
+    let mut certs = Vec::new();
+    for dir in [
+        "/apex/com.android.conscrypt/cacerts",
+        "/system/etc/security/cacerts",
+    ] {
+        let dir = Path::new(dir);
+        if dir.is_dir() {
+            certs.extend(rustls_native_certs::load_certs_from_paths(None, Some(dir)).certs);
+        }
+    }
+    certs.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+    certs.dedup();
+    certs
+}
+
 /// TLS with the ring provider and the operating system's root certificates.
 fn tls_config() -> ureq::tls::TlsConfig {
-    let native = rustls_native_certs::load_native_certs();
+    let native = native_roots();
     let roots: Vec<ureq::tls::Certificate<'static>> = native
-        .certs
         .iter()
         .map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned())
         .collect();
