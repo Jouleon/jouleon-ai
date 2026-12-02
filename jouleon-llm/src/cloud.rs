@@ -132,9 +132,19 @@ impl CloudBackend {
         if options.api_key.trim().is_empty() {
             return Err(LlmError::NotAuthorised("no API key configured".into()));
         }
-        if !(options.base_url.starts_with("https://") || options.base_url.starts_with("http://")) {
+        // The API key travels in a header, so plain http is only accepted for a local test
+        // server on the loopback interface.
+        let loopback_http = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+            .iter()
+            .any(|p| {
+                options.base_url.strip_prefix(p).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')
+                })
+            });
+        if !(options.base_url.starts_with("https://") || loopback_http) {
             return Err(LlmError::Backend(format!(
-                "base URL must start with https:// (got {})",
+                "base URL must start with https:// (plain http only for a loopback test server; \
+                 got {})",
                 options.base_url
             )));
         }
@@ -622,6 +632,34 @@ mod tests {
             ),
             Err(LlmError::Backend(_))
         ));
+    }
+
+    #[test]
+    fn plain_http_only_on_loopback() {
+        let with = |url: &str| {
+            CloudBackend::new(
+                CloudConsent::UserOptedIn,
+                CloudOptions {
+                    api_key: "k".into(),
+                    base_url: url.into(),
+                    ..CloudOptions::default()
+                },
+            )
+        };
+        for ok in [
+            "http://127.0.0.1:8080",
+            "http://localhost",
+            "http://[::1]:9/x",
+        ] {
+            assert!(with(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://api.example.com",
+            "http://127.0.0.1.example.com",
+            "http://localhost.evil",
+        ] {
+            assert!(matches!(with(bad), Err(LlmError::Backend(_))), "{bad}");
+        }
     }
 
     #[test]
