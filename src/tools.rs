@@ -787,7 +787,7 @@ fn base_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "periodic_steady_state",
-            description: "Periodic steady state (mode 3) of a converter template: boost, dab, full_bridge, flyback (see the template argument) or buck, half_bridge \
+            description: "Periodic steady state (mode 3) of a converter template: boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll (see the template argument) or buck, half_bridge \
                           (split DC link, series R-L load from the switch node to the midpoint) or \
                           b6 (IGBT/diode inverter, sine PWM, R-L load per phase to the DC-link \
                           midpoint), found by Newton shooting (default) or brute-force period \
@@ -811,7 +811,10 @@ fn base_specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["buck", "half_bridge", "b6", "boost", "dab", "full_bridge", "flyback", "push_pull"], "description": "Converter template. boost, dab, full_bridge, flyback, push_pull take the operating-point fields and inline devices of boost_losses, dab_losses, full_bridge_losses, flyback_losses, push_pull_losses (no load / duty) plus c_out in F (boost, full_bridge, flyback: output capacitance, > 0; push_pull: optional, default the template's nominal value) and t_j in °C; result: signals.<element> current statistics, power, losses.devices[] and clamp_w (flyback, push_pull), flyback needs l_lk > 0 and CCM" },
+                    "template": { "type": "string", "enum": ["buck", "half_bridge", "b6", "boost", "dab", "full_bridge", "flyback", "push_pull", "cllc", "bidirectional_cll"], "description": "Converter template. boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll take the operating-point fields and inline devices of boost_losses, dab_losses, full_bridge_losses, flyback_losses, push_pull_losses, cllc_losses, bidirectional_cll_losses (no load / duty) plus c_out in F (boost, full_bridge, flyback: output capacitance, > 0; push_pull: optional, default the template's nominal value) and t_j in °C; result: signals.<element> current statistics, power, losses.devices[] and clamp_w (flyback, push_pull), flyback needs l_lk > 0 and CCM. cllc and bidirectional_cll (exact circuit of the mode-1 FHA model, both bridges between two DC sources, direction forward or reverse, f_sw sets the power) additionally return, in the case convention of the mode-1 tools, f_r_hz, p_out_w (into v_out, signed), i_out_a, i_in_avg_a, primary_tank_rms_a / secondary_tank_rms_a (cllc) or tank_rms_a / transformer_secondary_rms_a (bidirectional_cll), magnetizing_rms_a and primary.* / secondary.* {i_avg_a, i_rms_a, i_on_a, i_off_a (A at the switching events of the period, null without event), v_block_v, conduction_w, switching_w}, plus losses.snubber_w (numerical snubber, see k_snubber); t_dead must be 0" },
+                    "direction": { "type": "string", "enum": ["forward", "reverse"], "description": "cllc / bidirectional_cll: power flow direction, forward = v_in to v_out (primary bridge drives), reverse = v_out to v_in", "default": "forward" },
+                    "secondary_leakage_rel": { "type": "number", "description": "bidirectional_cll: part of the series inductance l_s that the template places on the secondary winding (its transformer needs a leakage on every winding), referred, in 1, in (0, 1); default 1e-4 (core CLL_SECONDARY_LEAKAGE_REL). A numerical parameter: the tank has none, and at a tank-sensitive point it shifts the power by about 0.1 % at 1e-4; lower it (e.g. 1e-6) together with k_snubber for accuracy" },
+                    "k_snubber": { "type": "number", "description": "cllc / bidirectional_cll: capacitance of the numerical snubber across the receiving bridge, referred to the primary, as a fraction of the primary resonant capacitance in 1, > 0 (core default 1e-4). It delays each rectifier commutation by about the square root of k_snubber and so raises the power of a tank-sensitive operating point (about 7 % at k = 1e-4 for the symmetric CLLC 400 V to 380 V at 162 kHz); a smaller value is more accurate and stiffer (smaller steps, longer run)" },
                     "v_in": { "type": "number", "description": "buck: input voltage in V, > 0" },
                     "v_dc": { "type": "number", "description": "half_bridge / b6: DC-link voltage in V, > 0 (rails at ±v_dc/2)" },
                     "duty": { "type": "number", "description": "buck / half_bridge: high-side duty cycle in 1, 0 < duty < 1, on-time first in the period" },
@@ -848,7 +851,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     "t_j": { "type": "number", "description": "Fixed junction temperature of every device in °C (library parts or b6 device; alternative to r_th_case_ambient)", "default": 25 },
                     "dt_max": { "type": "number", "description": "Largest time step in s, > 0" },
                     "mode": { "type": "string", "enum": ["shooting", "brute_force"], "description": "Newton shooting or brute-force period integration", "default": "shooting" },
-                    "ss_tol": { "type": "number", "description": "Steady-state tolerance on max|x(T) - x(0)| / max(|x|, 1) over the states in 1, > 0; when omitted the template's recommendation (core PeriodicTemplate::recommended_options): 1e-7 for full_bridge and push_pull, else 1e-9", "default": 1e-9 },
+                    "ss_tol": { "type": "number", "description": "Steady-state tolerance on max|x(T) - x(0)| / max(|x|, 1) over the states in 1, > 0; when omitted the template's recommendation (core PeriodicTemplate::recommended_options): 1e-7 for full_bridge, push_pull, cllc and bidirectional_cll, else 1e-9", "default": 1e-9 },
                     "rel_tol": { "type": "number", "description": "Relative local truncation error tolerance in 1, > 0", "default": 1e-4 },
                     "abs_tol": { "type": "number", "description": "Absolute local truncation error tolerance in V or A, > 0", "default": 1e-9 },
                     "loss_tol": { "type": "number", "description": "Tolerance on the relative change of the dissipated power between two periods in 1, > 0; when omitted the template's recommendation: 1e-5 for full_bridge, 1e-4 for push_pull, else 1e-6", "default": 1e-6 },
@@ -1137,6 +1140,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "full_bridge_losses" => topology::full_bridge_losses(args),
         "flyback_losses" => topology::flyback_losses(args),
         "push_pull_losses" => topology::push_pull_losses(args),
+        "cllc_losses" => topology::cllc_losses(args),
+        "bidirectional_cll_losses" => topology::bidirectional_cll_losses(args),
         "b6_thermal" => b6_thermal(args),
         "buck_thermal" => buck_thermal(args),
         "thermal_impedance" => thermal_impedance(args),

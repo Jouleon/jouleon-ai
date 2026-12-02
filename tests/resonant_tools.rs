@@ -1,0 +1,260 @@
+//! V23-AI-03: `cllc_losses`, `bidirectional_cll_losses` and the `cllc` / `bidirectional_cll`
+//! templates of `periodic_steady_state` through `tools::call`. The numbers of the reference
+//! cases (`tests/reference/topology/{cllc,bidirectional-cll}*`) are covered by
+//! `reference_cases.rs`; these tests check the schema contract, the translation of the core
+//! results (against closed forms and symmetries, not against the code under test), the
+//! direction handling and the error paths.
+
+use std::f64::consts::PI;
+
+use jouleon_ai::tools::{call, specs};
+use serde_json::{json, Value};
+
+fn fet(r: f64) -> Value {
+    json!({ "r_ds_on_25": r, "e_on_ref": 1.5e-5, "e_off_ref": 5e-6, "i_ref": 15.0, "v_ref": 400.0 })
+}
+
+/// The template tank of `topology/cllc-fha` (symmetric, n = 1), forward 400 V → `v_out`.
+fn cllc(v_out: f64, f_sw: f64, direction: &str) -> Value {
+    json!({ "v_in": 400.0, "v_out": v_out, "n": 1.0, "l_r1": 30e-6, "c_r1": 37.5e-9,
+            "l_r2": 30e-6, "c_r2": 37.5e-9, "l_m": 150e-6, "f_sw": f_sw, "direction": direction,
+            "primary_device": fet(0.05), "secondary_device": fet(0.05), "t_j": 25.0 })
+}
+
+/// The tank of Hillers, Christen, Biela 2012 (`topology/bidirectional-cll-fha`).
+fn cll(v_out: f64, f_sw: f64, direction: &str) -> Value {
+    json!({ "v_in": 450.0, "v_out": v_out, "n": 12.5, "c_s": 7.5e-9, "l_s": 172e-6,
+            "l_p": 172e-6, "f_sw": f_sw, "direction": direction,
+            "primary_device": fet(0.05), "secondary_device": fet(0.004), "t_j": 25.0 })
+}
+
+fn f(v: &Value, path: &str) -> f64 {
+    v.pointer(path)
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| panic!("{path} missing in {v}"))
+}
+
+#[test]
+fn resonant_tools_are_listed_once_with_units_and_a_direction_enum() {
+    let all = specs();
+    for (name, required) in [("cllc_losses", 11), ("bidirectional_cll_losses", 9)] {
+        assert_eq!(all.iter().filter(|s| s.name == name).count(), 1, "{name}");
+        let s = all.iter().find(|s| s.name == name).unwrap();
+        assert!(s.description.contains("Units") && s.description.contains("direction"));
+        assert_eq!(
+            s.input_schema["required"].as_array().unwrap().len(),
+            required
+        );
+        assert_eq!(
+            s.input_schema["properties"]["direction"]["enum"],
+            json!(["forward", "reverse"])
+        );
+        for (k, p) in s.input_schema["properties"].as_object().unwrap() {
+            let d = p["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}.{k}"));
+            // Every numeric input names its unit (V, A, Ω, H, F, J, s, Hz, in 1, °C).
+            if p["type"] == "number" {
+                assert!(
+                    [" V", " A", " Ω", " H", " F", " Hz", " in 1", " °C"]
+                        .iter()
+                        .any(|u| d.contains(u)),
+                    "{name}.{k} has no unit: {d}"
+                );
+            }
+        }
+    }
+}
+
+/// Translation of the CLLC FHA result: the closed forms below are those of
+/// `topology/cllc-fha` (half-wave RMS of a sinusoid, conduction I²R) applied to the tool's own
+/// numbers, and the reverse direction of the symmetric tank mirrors the forward power.
+#[test]
+fn cllc_losses_translate_the_core_result_in_both_directions() {
+    let fwd = call("cllc_losses", &cllc(380.0, 162e3, "forward")).unwrap();
+    assert_eq!(fwd["direction"], "forward");
+    assert!(f(&fwd, "/p_out_w") > 0.0);
+    assert_eq!(fwd["zvs"], true);
+    // Switch RMS = winding RMS/√2 (primary and secondary bridge); conduction = I²·R_DS(on).
+    for (bridge, tank) in [
+        ("primary", "/primary_tank_rms_a"),
+        ("secondary", "/secondary_tank_rms_a"),
+    ] {
+        let i = f(&fwd, &format!("/{bridge}/a_upper/i_rms_a"));
+        assert!(
+            (i - f(&fwd, tank) / 2f64.sqrt()).abs() < 1e-12 * i,
+            "{bridge}"
+        );
+        let p = f(&fwd, &format!("/{bridge}/a_upper/conduction_w"));
+        assert!((p - i * i * 0.05).abs() < 1e-12 * p, "{bridge}");
+    }
+    // Driving bridge: ZVS turn-on (i_on <= 0) and hard turn-off at the magnetizing peak
+    // V_m/(4·f_sw·L_m) = 380 V/(4·162 kHz·150 µH) = 3.909 A; the receiving bridge switches at
+    // zero current without switching loss.
+    assert!(f(&fwd, "/primary/a_upper/i_on_a") < 0.0);
+    let i_peak = 380.0 / (4.0 * 162e3 * 150e-6);
+    assert!((f(&fwd, "/primary/a_upper/i_off_a") - i_peak).abs() < 1e-9 * i_peak);
+    assert_eq!(f(&fwd, "/secondary/a_upper/i_on_a"), 0.0);
+    assert_eq!(f(&fwd, "/secondary/a_upper/switching_w"), 0.0);
+    assert_eq!(f(&fwd, "/primary/a_upper/v_block_v"), 400.0);
+    assert_eq!(f(&fwd, "/secondary/a_upper/v_block_v"), 380.0);
+    let total: f64 = ["primary", "secondary"]
+        .iter()
+        .flat_map(|b| ["a_upper", "a_lower", "b_upper", "b_lower"].map(|p| format!("/{b}/{p}")))
+        .map(|p| f(&fwd, &format!("{p}/conduction_w")) + f(&fwd, &format!("{p}/switching_w")))
+        .sum();
+    assert!((total - f(&fwd, "/total_w")).abs() < 1e-9 * total);
+    // f_r = 1/(2π√(L·C)) = 150052.72 Hz for both tanks.
+    let f_r = 1.0 / (2.0 * PI * (30e-6_f64 * 37.5e-9).sqrt());
+    assert!((f(&fwd, "/f_r_hz") - f_r).abs() < 1e-9 * f_r);
+    assert!((f(&fwd, "/f_r2_hz") - f_r).abs() < 1e-9 * f_r);
+
+    // Reverse with swapped voltages: the symmetric tank delivers the same power backwards.
+    let mut rev_in = cllc(400.0, 162e3, "reverse");
+    rev_in["v_in"] = json!(380.0);
+    let rev = call("cllc_losses", &rev_in).unwrap();
+    assert_eq!(rev["direction"], "reverse");
+    let (p_f, p_r) = (f(&fwd, "/p_out_w"), f(&rev, "/p_out_w"));
+    assert!((p_r + p_f).abs() < 1e-9 * p_f, "{p_r} vs {p_f}");
+    // The secondary bridge drives now: it turns off hard and the primary bridge switches at
+    // zero current.
+    assert!(f(&rev, "/secondary/a_upper/i_off_a") > 0.0);
+    assert_eq!(f(&rev, "/primary/a_upper/i_off_a"), 0.0);
+    assert_eq!(f(&rev, "/primary/a_upper/i_on_a"), 0.0);
+    assert!(rev["efficiency_switches_only"].as_f64().unwrap() < 1.0);
+}
+
+/// The CLL keys of the result; the reverse gain M_rev = V_1/(n·V_2) < 1 (Hillers et al. 2012,
+/// eq. 6) has an FHA point, forward M > 1 beyond the no-load gain has none.
+#[test]
+fn bidirectional_cll_losses_use_the_cll_keys_and_both_directions() {
+    let fwd = call("bidirectional_cll_losses", &cll(30.0, 150e3, "forward")).unwrap();
+    assert!(fwd.get("tank_rms_a").is_some() && fwd.get("transformer_secondary_rms_a").is_some());
+    assert!(fwd.get("primary_tank_rms_a").is_none() && fwd.get("f_r2_hz").is_none());
+    let f_r = 1.0 / (2.0 * PI * (172e-6_f64 * 7.5e-9).sqrt());
+    assert!((f(&fwd, "/f_r_hz") - f_r).abs() < 1e-9 * f_r);
+    // Reverse at M_rev = 450/(12.5·40) = 0.9, 145 kHz.
+    let rev = call("bidirectional_cll_losses", &cll(40.0, 145e3, "reverse")).unwrap();
+    assert!(f(&rev, "/p_out_w") < 0.0 && f(&rev, "/i_in_avg_a") < 0.0);
+    assert!((f(&rev, "/gain") - 450.0 / (12.5 * 40.0)).abs() < 1e-12);
+    // 1.28 > no-load gain at 140 kHz: no operating point, the core's message passes through.
+    let e = call("bidirectional_cll_losses", &cll(55.0, 150e3, "forward")).unwrap_err();
+    assert!(e.contains("first-harmonic"), "{e}");
+}
+
+#[test]
+fn resonant_tools_reject_bad_input() {
+    for name in ["cllc_losses", "bidirectional_cll_losses"] {
+        assert!(call(name, &json!({})).is_err(), "{name}");
+    }
+    let mut a = cllc(380.0, 162e3, "sideways");
+    assert!(call("cllc_losses", &a).unwrap_err().contains("direction"));
+    a["direction"] = json!("forward");
+    a["l_m"] = json!(-1e-6);
+    assert!(call("cllc_losses", &a).unwrap_err().contains("l_m"));
+    a["l_m"] = json!(150e-6);
+    a.as_object_mut().unwrap().remove("secondary_device");
+    assert!(call("cllc_losses", &a)
+        .unwrap_err()
+        .contains("secondary_device"));
+    // Far above resonance the no-load gain is below 1: no FHA point at M = 1.
+    let e = call("cllc_losses", &cllc(400.0, 400e3, "forward")).unwrap_err();
+    assert!(e.contains("first-harmonic"), "{e}");
+}
+
+fn periodic(template: &str, mut a: Value, dt_max: f64) -> Value {
+    a["template"] = json!(template);
+    a["dt_max"] = json!(dt_max);
+    // Near-ideal switches: the energy balance is then the converter power.
+    a["primary_device"] = fet(1e-6);
+    a["secondary_device"] = fet(1e-6);
+    a
+}
+
+/// Mode 3 of the CLLC in reverse and of the CLL forward: the power flows the right way, the
+/// sources balance the dissipation (the snubber and the devices), the result carries the case
+/// convention keys of the mode-1 tools and k_snubber / secondary_leakage_rel are optional.
+#[test]
+fn resonant_templates_run_in_both_directions() {
+    // 410 V → 400 V reverse at 145 kHz (M_rev = 400/410), near resonance.
+    let mut a = cllc(410.0, 145e3, "reverse");
+    a["v_in"] = json!(400.0);
+    let r = call("periodic_steady_state", &periodic("cllc", a, 1e-8)).unwrap();
+    assert_eq!(r["template"], "cllc");
+    assert_eq!(r["direction"], "reverse");
+    // Reverse: V_2 delivers (p_out_w < 0, i_out_a < 0), V_1 absorbs (i_in_avg_a < 0).
+    assert!(f(&r, "/p_out_w") < 0.0 && f(&r, "/i_out_a") < 0.0 && f(&r, "/i_in_avg_a") < 0.0);
+    // Lossless but for the 1 µΩ switches and the numerical snubber: |P_in| ≈ |P_out|.
+    let resid = f(&r, "/power/energy_residual_w").abs();
+    assert!(
+        resid < 0.01 * f(&r, "/power/p_out_w").abs(),
+        "residual {resid} W"
+    );
+    assert!(f(&r, "/losses/snubber_w") >= 0.0);
+    for k in ["primary", "secondary"] {
+        for p in ["a_upper", "a_lower", "b_upper", "b_lower"] {
+            assert!(f(&r, &format!("/{k}/{p}/i_rms_a")) > 0.0, "{k}/{p}");
+        }
+    }
+    // The receiving (primary) bridge turns off at the commutation of the rectifier current.
+    assert!(r["primary"]["a_upper"]["i_on_a"].is_number());
+
+    let r = call(
+        "periodic_steady_state",
+        &periodic("bidirectional_cll", cll(33.0, 145e3, "forward"), 1e-8),
+    )
+    .unwrap();
+    assert!(f(&r, "/p_out_w") > 0.0 && f(&r, "/tank_rms_a") > 0.0);
+    assert!(r.get("magnetizing_rms_a").is_some() && r.get("primary_tank_rms_a").is_none());
+    // P_in = V_in·I_in = P_out + losses to the numerical-snubber and 1 µΩ conduction budget.
+    let (p_out, i_in) = (f(&r, "/p_out_w"), f(&r, "/i_in_avg_a"));
+    assert!((450.0 * i_in - p_out).abs() < 0.01 * p_out);
+}
+
+/// k_snubber and secondary_leakage_rel are validated by the core and change the result in the
+/// documented direction: the snubber delays the rectifier commutation and raises the power of
+/// the tank-sensitive point of `topology/cllc-time-domain` (core docs: +21 %, +7 %, +3.7 % for
+/// k = 1e-3, 1e-4, 3e-5 against the snubber-free 1721.53 W).
+#[test]
+fn k_snubber_and_secondary_leakage_are_optional_and_validated() {
+    let base = periodic("cllc", cllc(380.0, 162e3, "forward"), 6.5e-9);
+    let p = |k: Option<f64>| {
+        let mut a = base.clone();
+        if let Some(k) = k {
+            a["k_snubber"] = json!(k);
+        }
+        f(&call("periodic_steady_state", &a).unwrap(), "/p_out_w")
+    };
+    let (p_default, p_small) = (p(None), p(Some(1e-6)));
+    // The default is k = 1e-4 (core RESONANT_SNUBBER_REL).
+    assert!((p_default - p(Some(1e-4))).abs() < 1e-9 * p_default);
+    assert!(
+        p_default > p_small && p_small > 1721.5341460581587,
+        "{p_default} {p_small}"
+    );
+    for bad in [json!(0.0), json!(-1e-4), json!("small")] {
+        let mut a = base.clone();
+        a["k_snubber"] = bad.clone();
+        assert!(
+            call("periodic_steady_state", &a)
+                .unwrap_err()
+                .contains("k_snubber"),
+            "{bad}"
+        );
+    }
+    let mut b = periodic("bidirectional_cll", cll(30.0, 150e3, "forward"), 7e-9);
+    for bad in [json!(0.0), json!(1.0), json!("x")] {
+        b["secondary_leakage_rel"] = bad.clone();
+        assert!(
+            call("periodic_steady_state", &b)
+                .unwrap_err()
+                .contains("secondary_leakage_rel"),
+            "{bad}"
+        );
+    }
+    let mut t = base.clone();
+    t["t_dead"] = json!(1e-8);
+    assert!(call("periodic_steady_state", &t)
+        .unwrap_err()
+        .contains("t_dead"));
+}

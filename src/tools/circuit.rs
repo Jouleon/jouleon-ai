@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 
 use jouleon_core::circuit::templates::{
-    simulate_periodic, B6Template, BoostTemplate, BuckLoad, BuckTemplate, DabTemplate,
-    FlybackTemplate, FullBridgeTemplate, HalfBridgeTemplate, JunctionTemperature, PeriodicResult,
-    PeriodicTemplate, PushPullTemplate, SignalStats, TemplateDevice, TemplateThermal,
-    TEMPLATE_R_OFF,
+    simulate_periodic, B6Template, BidirectionalCllTemplate, BoostTemplate, BuckLoad, BuckTemplate,
+    CllcTemplate, DabTemplate, FlybackTemplate, FullBridgeTemplate, HalfBridgeTemplate,
+    JunctionTemperature, PeriodicResult, PeriodicTemplate, PushPullTemplate, SignalStats,
+    TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
 };
 use jouleon_core::circuit::{
     Circuit, ElementKind, NodeId, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
@@ -677,11 +677,11 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
     let template = args
         .get("template")
         .and_then(Value::as_str)
-        .ok_or("missing string: template (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull)")?;
+        .ok_or("missing string: template (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll)")?;
     let opts = periodic_options(args)?;
     if matches!(
         template,
-        "boost" | "dab" | "full_bridge" | "flyback" | "push_pull"
+        "boost" | "dab" | "full_bridge" | "flyback" | "push_pull" | "cllc" | "bidirectional_cll"
     ) {
         return new_template(template, args, &opts);
     }
@@ -806,7 +806,7 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
             b6_result(&r)
         }
         other => Err(format!(
-            "unknown template {other:?} (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull)"
+            "unknown template {other:?} (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll)"
         )),
     }
 }
@@ -834,6 +834,9 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
         params: m.clone(),
         body_diode: None,
     };
+    // Resonant templates: (CLLC?, f_r in Hz, f_r2 in Hz, V_1, V_2, direction) for the extra
+    // result keys of the mode-1 case convention.
+    let mut resonant = None;
     let (t, t_j, source, loads): (PeriodicTemplate, f64, &str, &[&str]) = match template {
         "boost" => {
             let a = tp::boost_args(args)?;
@@ -887,6 +890,44 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
             .map_err(|e| core_error(e, &[]))?;
             (PeriodicTemplate::Flyback(t), a.t_j, "V_in", &["I_load"])
         }
+        "cllc" => {
+            let a = tp::cllc_args(args)?;
+            let devices = (0..8)
+                .map(|k| mos(if k < 4 { &a.primary } else { &a.secondary }))
+                .collect();
+            let mut t = CllcTemplate::from_operating_point(&a.op, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            if let Some(k) = args.get("k_snubber") {
+                t.k_snubber = k_snubber(k)?;
+            }
+            let o = &a.op;
+            resonant = Some((true, o.f_r1(), Some(o.f_r2()), o.v_in, o.v_out, o.direction));
+            (PeriodicTemplate::Cllc(t), a.t_j, "V_1", &["V_2"])
+        }
+        "bidirectional_cll" => {
+            let a = tp::bidirectional_cll_args(args)?;
+            let devices = (0..8)
+                .map(|k| mos(if k < 4 { &a.primary } else { &a.secondary }))
+                .collect();
+            let mut t = BidirectionalCllTemplate::from_operating_point(&a.op, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            if let Some(k) = args.get("k_snubber") {
+                t.k_snubber = k_snubber(k)?;
+            }
+            if let Some(e) = args.get("secondary_leakage_rel") {
+                t.secondary_leakage_rel = e
+                    .as_f64()
+                    .ok_or_else(|| format!("secondary_leakage_rel must be a number, got {e}"))?;
+            }
+            let o = &a.op;
+            resonant = Some((false, o.f_r(), None, o.v_in, o.v_out, o.direction));
+            (
+                PeriodicTemplate::BidirectionalCll(t),
+                a.t_j,
+                "V_1",
+                &["V_2"],
+            )
+        }
         _ => {
             let a = tp::push_pull_args(args)?;
             let devices = vec![
@@ -924,7 +965,13 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
     } else {
         0.0
     };
-    let total = r.losses.total() + clamp;
+    // The resonant templates' numerical snubber R_sn dissipates in the circuit, not in a device.
+    let snubber = if resonant.is_some() {
+        power(&r, "R_sn")
+    } else {
+        0.0
+    };
+    let total = r.losses.total() + clamp + snubber;
     let devices: Vec<Value> = r
         .losses
         .devices
@@ -941,7 +988,21 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
     out["power"] =
         json!({ "p_in_w": p_in, "p_out_w": p_out, "energy_residual_w": p_in - p_out - total });
     out["losses"] = json!({ "devices": devices, "clamp_w": clamp, "total_w": total });
+    if let Some((cllc, f_r, f_r2, v_in, v_out, direction)) = resonant {
+        out["losses"]["snubber_w"] = json!(snubber);
+        let extra = tp::resonant_period_result(&r, cllc, f_r, f_r2, v_in, v_out, direction)?;
+        for (k, v) in extra {
+            out[k] = v;
+        }
+    }
     Ok(out)
+}
+
+/// The `k_snubber` argument: the numerical snubber of the resonant templates, as a fraction of
+/// the primary resonant capacitance in 1 (> 0; the core validates the range).
+fn k_snubber(v: &Value) -> Result<f64, String> {
+    v.as_f64()
+        .ok_or_else(|| format!("k_snubber must be a number, got {v}"))
 }
 
 /// Inductor of the `inductor` argument: the project file's `study.inductor` object

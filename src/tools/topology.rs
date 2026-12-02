@@ -1,5 +1,6 @@
 //! Mode-1 loss tools of the v2.3.0 topologies: `boost_losses`, `dab_losses`,
-//! `full_bridge_losses`, `flyback_losses`, `push_pull_losses` (V23-AI-01).
+//! `full_bridge_losses`, `flyback_losses`, `push_pull_losses` (V23-AI-01), `cllc_losses` and
+//! `bidirectional_cll_losses` (V23-AI-03).
 //!
 //! Every tool builds the core operating point from its arguments and calls the core's
 //! `losses()`; the result is the core's waveform quantities and losses in the case convention
@@ -14,11 +15,14 @@
 //! The argument parsing is shared with the `periodic_steady_state` templates (mode 3) of the
 //! same topologies ([`BoostArgs`] and friends).
 
+use jouleon_core::circuit::templates::{PeriodicResult, RESONANT_SWITCH_NAMES};
+use jouleon_core::circuit::transformer_losses;
 use jouleon_core::losses::{DiodeParams, EnergyScaling, Losses, MosfetParams};
 use jouleon_core::topology::{
-    efficiency, BoostOperatingPoint, BoostRectifier, BoostWaveform, DabOperatingPoint, FlybackMode,
-    FlybackOperatingPoint, FullBridgeOperatingPoint, PushPullOperatingPoint, DAB_SWITCHES,
-    FULL_BRIDGE_POSITIONS,
+    efficiency, BidirectionalCllOperatingPoint, BoostOperatingPoint, BoostRectifier, BoostWaveform,
+    CllcOperatingPoint, DabOperatingPoint, FlybackMode, FlybackOperatingPoint,
+    FullBridgeOperatingPoint, PowerDirection, PushPullOperatingPoint, ResonantLosses, DAB_SWITCHES,
+    FULL_BRIDGE_POSITIONS, RESONANT_SWITCHES,
 };
 use serde_json::{json, Map, Value};
 
@@ -70,7 +74,7 @@ fn num_prop(description: &str) -> Value {
     json!({ "type": "number", "description": description })
 }
 
-/// Result description shared by the five tools (appended to each description).
+/// Result description shared by the loss tools (appended to each description).
 const RESULT_CONVENTION: &str = "Switch currents are signed (MOSFET drain to source, diode anode \
     to cathode): i_avg_a, i_rms_a, i_on_a and i_off_a (currents at the turn-on / turn-off \
     instant; a MOSFET with i_on_a <= 0 turns on at zero voltage, i_on_a > 0 is hard switching), \
@@ -232,7 +236,99 @@ pub(super) fn push_pull_schema() -> Value {
     })
 }
 
-/// The five tool specs (descriptions are built once and kept for the life of the process).
+/// Schema of the `direction` argument of the resonant tools.
+fn direction_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["forward", "reverse"],
+        "description": "Power flow direction: forward = primary DC side v_in to secondary DC side v_out (the primary bridge drives, the secondary bridge rectifies synchronously), reverse = v_out to v_in",
+        "default": "forward"
+    })
+}
+
+const RESONANT_RESULT: &str = "First-harmonic approximation (FHA, an approximation: accurate \
+    near the series resonance, off by tens of per cent far from it; periodic_steady_state \
+    simulates the exact circuit). Both DC voltages are fixed, so f_sw sets the power: the FHA \
+    solves the AC load resistance r_ac_ohm (referred to the primary, 8·n²·R_load/π²) from the \
+    voltage gain gain = n·v_out/v_in (forward) or v_in/(n·v_out) (reverse); an operating \
+    point the tank cannot reach at f_sw is an error. Returns direction, f_r_hz (primary series \
+    resonance), gain, r_ac_ohm, q (Z_0/r_ac), phi_rad (phase of the driving current behind \
+    the bridge voltage; > 0: inductive), zvs (phi_rad > 0), p_out_w (into port 2, signed: < 0 \
+    in reverse), i_out_a and i_in_avg_a (DC currents of v_out and v_in, positive = delivered \
+    to v_out / drawn from v_in), the winding RMS currents, magnetizing_rms_a (referred to the \
+    primary), and per position primary.{a_upper,a_lower,b_upper,b_lower} and secondary.* \
+    (primary / secondary bridge) i_rms_a (half the winding current amplitude), i_on_a (drain \
+    to source current at turn-on; <= 0 is zero-voltage turn-on, the receiving bridge switches \
+    at zero current), i_off_a (hard turn-off at the magnetizing-current peak; 0 for the \
+    receiving bridge), v_block_v (DC voltage of the bridge), conduction_w, switching_w; plus \
+    total_w, efficiency_switches_only (null without power flow) and warnings. Ideal model: \
+    no dead time, output capacitances, winding or core losses. Units: V, A, Ω, H, F, J, s, \
+    Hz, rad, W, °C.";
+
+pub(super) fn cllc_description() -> String {
+    format!(
+        "Mode-1 losses of a symmetric bidirectional CLLC resonant converter (two full bridges, \
+         primary tank C_r1–L_r1, magnetizing inductance l_m, secondary tank L_r2–C_r2 on the \
+         secondary side; turns ratio n = N_p/N_s). direction forward or reverse. Extra results: \
+         f_r2_hz (secondary series resonance), primary_tank_rms_a (primary winding), \
+         secondary_tank_rms_a (secondary winding, secondary side). {RESONANT_RESULT}"
+    )
+}
+
+pub(super) fn cllc_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "v_in": num_prop("Primary DC voltage in V, > 0"),
+            "v_out": num_prop("Secondary DC voltage in V, > 0"),
+            "n": num_prop("Turns ratio N_p/N_s in 1, > 0"),
+            "l_r1": num_prop("Primary resonant inductance in H, > 0"),
+            "c_r1": num_prop("Primary resonant capacitance in F, > 0"),
+            "l_r2": num_prop("Secondary resonant inductance in H, on the secondary side (not referred), > 0"),
+            "c_r2": num_prop("Secondary resonant capacitance in F, on the secondary side (not referred), > 0"),
+            "l_m": num_prop("Magnetizing inductance referred to the primary in H, > 0"),
+            "f_sw": num_prop("Switching frequency in Hz, > 0 (sets the power: frequency control)"),
+            "direction": direction_schema(),
+            "primary_device": mosfet_schema("MOSFET of the four primary switches"),
+            "secondary_device": mosfet_schema("MOSFET of the four secondary switches"),
+            "t_j": t_j_schema()
+        },
+        "required": ["v_in", "v_out", "n", "l_r1", "c_r1", "l_r2", "c_r2", "l_m", "f_sw", "primary_device", "secondary_device"]
+    })
+}
+
+pub(super) fn bidirectional_cll_description() -> String {
+    format!(
+        "Mode-1 losses of a bidirectional CLL resonant converter (LLC with series capacitor: \
+         tank C_s–L_s on the primary, magnetizing inductance l_p across the primary, two full \
+         bridges; the tank of Hillers, Christen and Biela, EPE-PEMC 2012; turns ratio n = \
+         N_p/N_s). direction forward (gain eq. 3) or reverse (eq. 6). Extra results: \
+         tank_rms_a (series tank, primary winding), transformer_secondary_rms_a (secondary \
+         winding, secondary side). {RESONANT_RESULT}"
+    )
+}
+
+pub(super) fn bidirectional_cll_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "v_in": num_prop("Primary DC voltage (DC link) in V, > 0"),
+            "v_out": num_prop("Secondary DC voltage (battery) in V, > 0"),
+            "n": num_prop("Turns ratio N_p/N_s in 1, > 0"),
+            "c_s": num_prop("Series resonant capacitance in F, primary side, > 0"),
+            "l_s": num_prop("Series resonant inductance in H, primary side, > 0"),
+            "l_p": num_prop("Parallel (magnetizing) inductance referred to the primary in H, > 0"),
+            "f_sw": num_prop("Switching frequency in Hz, > 0 (sets the power: frequency control)"),
+            "direction": direction_schema(),
+            "primary_device": mosfet_schema("MOSFET of the four primary switches"),
+            "secondary_device": mosfet_schema("MOSFET of the four secondary switches"),
+            "t_j": t_j_schema()
+        },
+        "required": ["v_in", "v_out", "n", "c_s", "l_s", "l_p", "f_sw", "primary_device", "secondary_device"]
+    })
+}
+
+/// The tool specs (descriptions are built once and kept for the life of the process).
 pub(super) fn specs() -> Vec<super::ToolSpec> {
     static SPECS: std::sync::OnceLock<Vec<super::ToolSpec>> = std::sync::OnceLock::new();
     SPECS
@@ -263,6 +359,16 @@ pub(super) fn specs() -> Vec<super::ToolSpec> {
                     name: "push_pull_losses",
                     description: leak(push_pull_description()),
                     input_schema: push_pull_schema(),
+                },
+                super::ToolSpec {
+                    name: "cllc_losses",
+                    description: leak(cllc_description()),
+                    input_schema: cllc_schema(),
+                },
+                super::ToolSpec {
+                    name: "bidirectional_cll_losses",
+                    description: leak(bidirectional_cll_description()),
+                    input_schema: bidirectional_cll_schema(),
                 },
             ]
         })
@@ -488,6 +594,74 @@ pub(super) fn push_pull_args(args: &Value) -> Result<PushPullArgs, String> {
         switches: mosfet_arg(args, "switches_device")?,
         rectifier,
         synchronous,
+        t_j: t_j(args)?,
+    })
+}
+
+/// The power direction from `args["direction"]` (`"forward"` by default).
+pub(super) fn direction_arg(args: &Value) -> Result<PowerDirection, String> {
+    match args.get("direction") {
+        None => Ok(PowerDirection::Forward),
+        Some(v) => match v.as_str() {
+            Some("forward") => Ok(PowerDirection::Forward),
+            Some("reverse") => Ok(PowerDirection::Reverse),
+            _ => Err(format!(
+                "direction must be \"forward\" or \"reverse\", got {v}"
+            )),
+        },
+    }
+}
+
+/// CLLC: operating point and the two bridge devices.
+pub(super) struct CllcArgs {
+    pub op: CllcOperatingPoint,
+    pub primary: MosfetParams,
+    pub secondary: MosfetParams,
+    pub t_j: f64,
+}
+
+pub(super) fn cllc_args(args: &Value) -> Result<CllcArgs, String> {
+    Ok(CllcArgs {
+        op: CllcOperatingPoint {
+            v_in: num(args, "v_in", None)?,
+            v_out: num(args, "v_out", None)?,
+            n: num(args, "n", None)?,
+            l_r1: num(args, "l_r1", None)?,
+            c_r1: num(args, "c_r1", None)?,
+            l_r2: num(args, "l_r2", None)?,
+            c_r2: num(args, "c_r2", None)?,
+            l_m: num(args, "l_m", None)?,
+            f_sw: num(args, "f_sw", None)?,
+            direction: direction_arg(args)?,
+        },
+        primary: mosfet_arg(args, "primary_device")?,
+        secondary: mosfet_arg(args, "secondary_device")?,
+        t_j: t_j(args)?,
+    })
+}
+
+/// Bidirectional CLL: operating point and the two bridge devices.
+pub(super) struct BidirectionalCllArgs {
+    pub op: BidirectionalCllOperatingPoint,
+    pub primary: MosfetParams,
+    pub secondary: MosfetParams,
+    pub t_j: f64,
+}
+
+pub(super) fn bidirectional_cll_args(args: &Value) -> Result<BidirectionalCllArgs, String> {
+    Ok(BidirectionalCllArgs {
+        op: BidirectionalCllOperatingPoint {
+            v_in: num(args, "v_in", None)?,
+            v_out: num(args, "v_out", None)?,
+            n: num(args, "n", None)?,
+            c_s: num(args, "c_s", None)?,
+            l_s: num(args, "l_s", None)?,
+            l_p: num(args, "l_p", None)?,
+            f_sw: num(args, "f_sw", None)?,
+            direction: direction_arg(args)?,
+        },
+        primary: mosfet_arg(args, "primary_device")?,
+        secondary: mosfet_arg(args, "secondary_device")?,
         t_j: t_j(args)?,
     })
 }
@@ -743,6 +917,200 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
         "efficiency_switches_only": eff(p, l.total()),
         "warnings": Vec::<String>::new(),
     }))
+}
+
+/// Result of a resonant converter: `cllc` is the CLLC operating point (CLLC keys), `None` for
+/// the CLL; every number is a field of the core's [`ResonantLosses`].
+fn resonant_result(
+    r: &ResonantLosses,
+    v_in: f64,
+    v_out: f64,
+    cllc: Option<&CllcOperatingPoint>,
+    f_r_hz: f64,
+) -> Value {
+    let f = &r.fha;
+    let mut m = Map::new();
+    m.insert(
+        "direction".into(),
+        json!(match f.direction {
+            PowerDirection::Forward => "forward",
+            PowerDirection::Reverse => "reverse",
+        }),
+    );
+    m.insert("f_r_hz".into(), json!(f_r_hz));
+    if let Some(o) = cllc {
+        m.insert("f_r2_hz".into(), json!(o.f_r2()));
+    }
+    m.insert("gain".into(), json!(f.gain));
+    m.insert("r_ac_ohm".into(), json!(f.r_ac));
+    m.insert("q".into(), json!(f.q));
+    m.insert("phi_rad".into(), json!(f.phi));
+    m.insert("zvs".into(), json!(f.zvs));
+    m.insert("p_out_w".into(), json!(f.p_out));
+    m.insert("i_out_a".into(), json!(f.i_out));
+    m.insert("i_in_avg_a".into(), json!(f.i_in));
+    let (tank, secondary) = if cllc.is_some() {
+        ("primary_tank_rms_a", "secondary_tank_rms_a")
+    } else {
+        ("tank_rms_a", "transformer_secondary_rms_a")
+    };
+    m.insert(tank.into(), json!(f.i_1_rms));
+    m.insert(secondary.into(), json!(f.i_2_rms));
+    m.insert("magnetizing_rms_a".into(), json!(f.i_m_rms));
+    let bridge = |first: usize, v_dc: f64| {
+        let mut b = Map::new();
+        for (k, name) in POSITIONS.iter().enumerate() {
+            let s = &r.switches[first + k];
+            b.insert(
+                (*name).into(),
+                json!({
+                    "i_rms_a": s.i_rms,
+                    "i_on_a": s.i_turn_on,
+                    "i_off_a": s.i_turn_off,
+                    "v_block_v": v_dc,
+                    "conduction_w": s.losses.conduction,
+                    "switching_w": s.losses.switching,
+                }),
+            );
+        }
+        Value::Object(b)
+    };
+    m.insert("primary".into(), bridge(0, v_in));
+    m.insert("secondary".into(), bridge(4, v_out));
+    m.insert("total_w".into(), json!(r.total()));
+    m.insert("efficiency_switches_only".into(), eff(f.p_out, r.total()));
+    let mut warnings = Vec::<String>::new();
+    if !f.zvs {
+        warnings.push(
+            "the first-harmonic phase is not inductive (phi <= 0): the driving bridge does not \
+             turn on at zero voltage"
+                .into(),
+        );
+    }
+    m.insert("warnings".into(), json!(warnings));
+    Value::Object(m)
+}
+
+pub(super) fn cllc_losses(args: &Value) -> Result<Value, String> {
+    let a = cllc_args(args)?;
+    let sw = [a.primary.clone(), a.secondary.clone()]
+        .iter()
+        .flat_map(|m| vec![m.clone(); 4])
+        .collect::<Vec<_>>();
+    let r =
+        a.op.losses(&sw, &[a.t_j; RESONANT_SWITCHES])
+            .map_err(|e| core_error(e, &[]))?;
+    Ok(resonant_result(
+        &r,
+        a.op.v_in,
+        a.op.v_out,
+        Some(&a.op),
+        a.op.f_r1(),
+    ))
+}
+
+pub(super) fn bidirectional_cll_losses(args: &Value) -> Result<Value, String> {
+    let a = bidirectional_cll_args(args)?;
+    let sw = [a.primary.clone(), a.secondary.clone()]
+        .iter()
+        .flat_map(|m| vec![m.clone(); 4])
+        .collect::<Vec<_>>();
+    let r =
+        a.op.losses(&sw, &[a.t_j; RESONANT_SWITCHES])
+            .map_err(|e| core_error(e, &[]))?;
+    Ok(resonant_result(&r, a.op.v_in, a.op.v_out, None, a.op.f_r()))
+}
+
+/// Result keys of a resonant `periodic_steady_state` (mode 3) in the case convention of the
+/// mode-1 tools (`cllc_losses`, `bidirectional_cll_losses`), read from the core's periodic
+/// steady state: DC port powers and currents from the sources V_1 / V_2, winding and switch
+/// currents from the element waveforms, the magnetizing current from the core's
+/// `transformer_losses`, and the switch currents at turn-on / turn-off from the core's
+/// switching events of the period (null when the switch does not change state).
+pub(super) fn resonant_period_result(
+    r: &PeriodicResult,
+    cllc: bool,
+    f_r_hz: f64,
+    f_r2_hz: Option<f64>,
+    v_in: f64,
+    v_out: f64,
+    direction: PowerDirection,
+) -> Result<Map<String, Value>, String> {
+    let stats = |name: &str| {
+        r.current_stats(name)
+            .ok_or_else(|| format!("internal: template has no element {name}"))
+    };
+    let p_out = r.power("V_2").unwrap_or(0.0);
+    let mut m = Map::new();
+    m.insert(
+        "direction".into(),
+        json!(match direction {
+            PowerDirection::Forward => "forward",
+            PowerDirection::Reverse => "reverse",
+        }),
+    );
+    m.insert("f_r_hz".into(), json!(f_r_hz));
+    if let Some(f) = f_r2_hz {
+        m.insert("f_r2_hz".into(), json!(f));
+    }
+    // Absorbed power of V_2 (> 0 forward); V_2 absorbs, V_1 delivers (current a → b of the
+    // source is the current into its positive terminal).
+    m.insert("p_out_w".into(), json!(p_out));
+    m.insert("i_out_a".into(), json!(stats("V_2")?.avg));
+    m.insert("i_in_avg_a".into(), json!(-stats("V_1")?.avg));
+    if cllc {
+        m.insert("primary_tank_rms_a".into(), json!(stats("C_r1")?.rms));
+        m.insert("secondary_tank_rms_a".into(), json!(stats("C_r2")?.rms));
+    } else {
+        m.insert("tank_rms_a".into(), json!(stats("C_s")?.rms));
+        m.insert(
+            "transformer_secondary_rms_a".into(),
+            json!(stats("T.2")?.rms),
+        );
+    }
+    let w = &r.solution.waveforms;
+    let t_a = w.times.first().copied().unwrap_or(0.0);
+    let tl = transformer_losses(&r.template.circuit, w, (t_a, t_a + r.solution.period))
+        .map_err(|e| core_error(e, &[]))?;
+    let i_m = tl
+        .first()
+        .ok_or("internal: template has no transformer")?
+        .i_m_rms;
+    m.insert("magnetizing_rms_a".into(), json!(i_m));
+    let c = &r.template.circuit;
+    // Last state change of the period per element (the periodic steady state repeats them).
+    let event_current = |name: &str, on: bool| {
+        let j = c.elements.iter().position(|e| e.name == name)?;
+        w.events
+            .iter()
+            .rev()
+            .find(|e| e.element == j && e.on == on)
+            .map(|e| e.current)
+    };
+    let bridge = |first: usize, v_dc: f64| -> Result<Value, String> {
+        let mut b = Map::new();
+        for (k, pos) in POSITIONS.iter().enumerate() {
+            let name = RESONANT_SWITCH_NAMES[first + k];
+            let s = stats(name)?;
+            let l = &r.losses.devices[first + k].losses;
+            b.insert(
+                (*pos).into(),
+                json!({
+                    "i_avg_a": s.avg,
+                    "i_rms_a": s.rms,
+                    "i_on_a": event_current(name, true),
+                    "i_off_a": event_current(name, false),
+                    "v_block_v": v_dc,
+                    "conduction_w": l.conduction,
+                    "switching_w": l.switching,
+                }),
+            );
+        }
+        Ok(Value::Object(b))
+    };
+    m.insert("primary".into(), bridge(0, v_in)?);
+    m.insert("secondary".into(), bridge(4, v_out)?);
+    Ok(m)
 }
 
 #[cfg(test)]

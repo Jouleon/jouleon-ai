@@ -5,12 +5,14 @@
 use jouleon_ai::tools::{call, specs};
 use serde_json::{json, Value};
 
-const NEW_TOOLS: [&str; 5] = [
+const NEW_TOOLS: [&str; 7] = [
     "boost_losses",
     "dab_losses",
     "full_bridge_losses",
     "flyback_losses",
     "push_pull_losses",
+    "cllc_losses",
+    "bidirectional_cll_losses",
 ];
 
 fn fet(r: f64) -> Value {
@@ -41,8 +43,19 @@ fn new_tools_are_listed_once_with_units_and_object_schemas() {
     let e = p.input_schema["properties"]["template"]["enum"]
         .as_array()
         .unwrap();
-    for t in ["boost", "dab", "full_bridge", "flyback", "push_pull"] {
+    for t in [
+        "boost",
+        "dab",
+        "full_bridge",
+        "flyback",
+        "push_pull",
+        "cllc",
+        "bidirectional_cll",
+    ] {
         assert!(e.contains(&json!(t)), "{t}");
+    }
+    for k in ["direction", "k_snubber", "secondary_leakage_rel"] {
+        assert!(p.input_schema["properties"].get(k).is_some(), "{k}");
     }
 }
 
