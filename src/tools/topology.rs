@@ -5,12 +5,11 @@
 //! `losses()`; the result is the core's waveform quantities and losses in the case convention
 //! of `tests/reference/topology/README.md` (signed switch currents: MOSFETs drain to source,
 //! diodes anode to cathode; `i_on_a` / `i_off_a` are the currents at the turn-on / turn-off
-//! instant). The few sign flips, the reflection of a current through the turns ratio and the
+//! instant). The sign flips (synchronous rectifiers carry a negative drain to source current,
+//! a switch turning on against its body diode carries minus its transition current) and the
 //! mapping of the core's per-leg currents to switch positions are bookkeeping of core
-//! results. The one exception is the push-pull converter, whose core model reports losses only:
-//! its switch and rectifier currents are the closed forms of the core module documentation
-//! (`jouleon_core::topology::push_pull`) written down in [`push_pull_currents`] until the core
-//! exposes them (request in the V23-AI-01 report).
+//! results; every current, voltage and energy comes from the core (V23-AI-02: no physics in
+//! this file).
 //!
 //! The argument parsing is shared with the `periodic_steady_state` templates (mode 3) of the
 //! same topologies ([`BoostArgs`] and friends).
@@ -353,42 +352,18 @@ pub(super) fn boost_args(args: &Value) -> Result<BoostArgs, String> {
     let (i_out, f_sw) = (num(args, "i_out", None)?, num(args, "f_sw", None)?);
     let (i_ripple, l) = (opt(args, "i_ripple")?, opt(args, "l")?);
     let mut warnings = Vec::new();
-    let op = |i_ripple: f64| BoostOperatingPoint {
-        v_in,
-        v_out,
-        i_out,
-        i_ripple,
-        f_sw,
+    // The core derives ΔI from l (and checks that both agree when both are given).
+    let i_ripple = if i_ripple.is_none() && l.is_none() {
+        warnings.push(
+            "neither l nor i_ripple given: i_ripple = 0 A assumed (ideal DC inductor current)"
+                .into(),
+        );
+        Some(0.0)
+    } else {
+        i_ripple
     };
-    // The core relation is L = c/ΔI (`BoostOperatingPoint::inductance`, c = V_in·D_c/f_sw), so
-    // the ripple of an inductance l follows from the core's inductance at a ripple of 1 A:
-    // ΔI = L(1 A)/l.
-    let ripple_from_l = |l: f64| -> Result<f64, String> {
-        if !(l.is_finite() && l > 0.0) {
-            return Err(format!("l = {l} H must be finite and > 0"));
-        }
-        Ok(op(1.0).inductance().map_err(|e| core_error(e, &[]))? / l)
-    };
-    let i_ripple = match (i_ripple, l) {
-        (Some(r), None) => r,
-        (None, Some(l)) => ripple_from_l(l)?,
-        (Some(r), Some(l)) => {
-            let from_l = ripple_from_l(l)?;
-            if (from_l - r).abs() > 1e-3 * from_l.abs().max(r.abs()) {
-                return Err(format!(
-                    "i_ripple = {r} A and l = {l} H disagree: l gives {from_l} A (rel 1e-3)"
-                ));
-            }
-            r
-        }
-        (None, None) => {
-            warnings.push(
-                "neither l nor i_ripple given: i_ripple = 0 A assumed (ideal DC inductor current)"
-                    .into(),
-            );
-            0.0
-        }
-    };
+    let op = BoostOperatingPoint::from_ripple_or_inductance(v_in, v_out, i_out, f_sw, i_ripple, l)
+        .map_err(|e| core_error(e, &[]))?;
     let rectifier = match (
         args.get("high_side_device").is_some(),
         args.get("high_side_diode").is_some(),
@@ -403,7 +378,7 @@ pub(super) fn boost_args(args: &Value) -> Result<BoostArgs, String> {
         }
     };
     Ok(BoostArgs {
-        op: op(i_ripple),
+        op,
         rectifier,
         low_side: mosfet_arg(args, "low_side_device")?,
         t_j: t_j(args)?,
@@ -598,6 +573,10 @@ pub(super) fn dab_losses(args: &Value) -> Result<Value, String> {
         a.op.losses(&switches, &[a.t_j; DAB_SWITCHES])
             .map_err(|e| core_error(e, &[]))?;
     let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
+    let (i_in, i_out) = (
+        a.op.i_in_avg().map_err(|e| core_error(e, &[]))?,
+        a.op.i_out_avg().map_err(|e| core_error(e, &[]))?,
+    );
     let c = &r.currents;
     // The switched current of a bridge is what its legs commutate (core); the switch that
     // turns on carries -i_switched (drain to source), the one that turns off +i_switched.
@@ -614,8 +593,8 @@ pub(super) fn dab_losses(args: &Value) -> Result<Value, String> {
     };
     Ok(json!({
         "power_w": p,
-        "i_in_avg_a": p / a.op.v_in,
-        "i_out_avg_a": p / a.op.v_out,
+        "i_in_avg_a": i_in,
+        "i_out_avg_a": i_out,
         "i_l_start_a": c.i_0,
         "i_l_rms_a": c.i_rms,
         "i_l_peak_a": c.i_peak,
@@ -674,9 +653,7 @@ pub(super) fn full_bridge_losses(args: &Value) -> Result<Value, String> {
         "i_l_valley_a": w.i_valley,
         "i_l_peak_a": w.i_peak,
         "transformer_primary_rms_a": w.i_primary_rms,
-        // Energy ½·L_lk·i² stored in the leakage at the lagging-leg transition (J); the core
-        // compares it with C_oss·V_in² for `zvs_lagging`.
-        "lagging_zvs_energy_j": 0.5 * a.op.l_lk * w.i_lagging * w.i_lagging,
+        "lagging_zvs_energy_j": w.e_zvs_lagging,
         "zvs_leading": w.zvs_leading,
         "zvs_lagging": w.zvs_lagging,
         "primary": Value::Object(primary),
@@ -694,32 +671,27 @@ pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
         a.op.losses(&a.switch, &a.rectifier, (a.t_j, a.t_j))
             .map_err(|e| core_error(e, &["switch", "rectifier"]))?;
     let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
-    let n = a.op.n;
-    // Leakage inductance: the switch and the rectifier turn on at zero current (module docs
-    // of the core model); without it they commutate the full valley / peak current.
-    let soft = a.op.l_lk > 0.0;
     let s = if a.synchronous { -1.0 } else { 1.0 };
-    let (rect_on, rect_off) = (if soft { 0.0 } else { n * w.i_peak }, n * w.i_valley);
     Ok(json!({
         "mode": match w.mode { FlybackMode::Continuous => "ccm", FlybackMode::Discontinuous => "dcm" },
         "duty": w.duty,
-        "i_m_on_avg_a": 0.5 * (w.i_valley + w.i_peak),
+        "i_m_on_avg_a": w.i_m_on_avg,
         "i_m_valley_a": w.i_valley,
         "i_m_peak_a": w.i_peak,
         "clamp_w": l.p_clamp,
         "switch": position(
             w.i_switch_avg,
             w.i_switch_rms,
-            if soft { 0.0 } else { w.i_valley },
-            w.i_peak,
+            w.i_switch_on,
+            w.i_switch_off,
             Some(w.v_switch_off),
             &l.switch,
         ),
         "rectifier": position(
             s * w.i_rectifier_avg,
             w.i_rectifier_rms,
-            s * rect_on,
-            s * rect_off,
+            s * w.i_rectifier_on,
+            s * w.i_rectifier_off,
             Some(w.v_rectifier_off),
             &l.rectifier,
         ),
@@ -727,30 +699,6 @@ pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
         "efficiency_switches_only": eff(p, l.total()),
         "warnings": Vec::<String>::new(),
     }))
-}
-
-/// Closed-form currents of the push-pull converter (core module documentation of
-/// `jouleon_core::topology::push_pull`): the core model returns losses only. Each switch:
-/// average, RMS, turn-on and turn-off current in A; each rectifier: the same, unsigned.
-struct PushPullCurrents {
-    sw: [f64; 4],
-    rect: [f64; 4],
-}
-
-fn push_pull_currents(op: &PushPullOperatingPoint) -> PushPullCurrents {
-    let d = op.duty();
-    let (i, di, n) = (op.i_out, op.i_ripple, op.n);
-    let ms = i * i + di * di / 12.0;
-    let (i_v, i_p) = (i - 0.5 * di, i + 0.5 * di);
-    PushPullCurrents {
-        sw: [d * i / n, (d * ms).sqrt() / n, i_v / n, i_p / n],
-        rect: [
-            0.5 * i,
-            (ms * (d + 0.5 * (0.5 - d))).sqrt(),
-            0.5 * i_p,
-            0.5 * i_v,
-        ],
-    }
 }
 
 pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
@@ -763,33 +711,32 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
         )
         .map_err(|e| core_error(e, &[]))?;
     let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
-    let c = push_pull_currents(&a.op);
+    let w = a.op.waveforms().map_err(|e| core_error(e, &[]))?;
     let s = if a.synchronous { -1.0 } else { 1.0 };
-    let v_sw = 2.0 * a.op.v_in;
     let side = |k: usize| {
         (
             position(
-                c.sw[0],
-                c.sw[1],
-                c.sw[2],
-                c.sw[3],
-                Some(v_sw),
+                w.i_switch_avg,
+                w.i_switch_rms,
+                w.i_switch_on,
+                w.i_switch_off,
+                Some(w.v_switch_off),
                 &l.switches[k],
             ),
             position(
-                s * c.rect[0],
-                c.rect[1],
-                s * c.rect[2],
-                s * c.rect[3],
-                Some(v_sw / a.op.n),
+                s * w.i_rectifier_avg,
+                w.i_rectifier_rms,
+                s * w.i_rectifier_on,
+                s * w.i_rectifier_off,
+                Some(w.v_rectifier_off),
                 &l.rectifiers[k],
             ),
         )
     };
     let ((sa, ra), (sb, rb)) = (side(0), side(1));
     Ok(json!({
-        "duty": a.op.duty(),
-        "i_in_avg_a": p / a.op.v_in,
+        "duty": w.duty,
+        "i_in_avg_a": w.i_in_avg,
         "switches": { "a": sa, "b": sb },
         "rectifier": { "a": ra, "b": rb },
         "total_w": l.total(),

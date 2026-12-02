@@ -848,10 +848,10 @@ fn base_specs() -> Vec<ToolSpec> {
                     "t_j": { "type": "number", "description": "Fixed junction temperature of every device in °C (library parts or b6 device; alternative to r_th_case_ambient)", "default": 25 },
                     "dt_max": { "type": "number", "description": "Largest time step in s, > 0" },
                     "mode": { "type": "string", "enum": ["shooting", "brute_force"], "description": "Newton shooting or brute-force period integration", "default": "shooting" },
-                    "ss_tol": { "type": "number", "description": "Steady-state tolerance on max|x(T) - x(0)| / max(|x|, 1) over the states in 1, > 0", "default": 1e-9 },
+                    "ss_tol": { "type": "number", "description": "Steady-state tolerance on max|x(T) - x(0)| / max(|x|, 1) over the states in 1, > 0; when omitted the template's recommendation (core PeriodicTemplate::recommended_options): 1e-7 for full_bridge and push_pull, else 1e-9", "default": 1e-9 },
                     "rel_tol": { "type": "number", "description": "Relative local truncation error tolerance in 1, > 0", "default": 1e-4 },
                     "abs_tol": { "type": "number", "description": "Absolute local truncation error tolerance in V or A, > 0", "default": 1e-9 },
-                    "loss_tol": { "type": "number", "description": "Tolerance on the relative change of the dissipated power between two periods in 1, > 0", "default": 1e-6 },
+                    "loss_tol": { "type": "number", "description": "Tolerance on the relative change of the dissipated power between two periods in 1, > 0; when omitted the template's recommendation: 1e-5 for full_bridge, 1e-4 for push_pull, else 1e-6", "default": 1e-6 },
                     "max_periods": { "type": "integer", "description": "brute_force: maximum number of periods (count)", "default": 100000, "minimum": 1 },
                     "max_newton": { "type": "integer", "description": "shooting: maximum number of Newton iterations (count)", "default": 20, "minimum": 1 }
                 },

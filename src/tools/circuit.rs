@@ -622,7 +622,12 @@ fn periodic_options(args: &Value) -> Result<PeriodicOptions, String> {
             ))
         }
     };
-    let mut o = PeriodicOptions::new(mode, num(args, "dt_max", None)?);
+    periodic_overrides(args, PeriodicOptions::new(mode, num(args, "dt_max", None)?))
+}
+
+/// The tolerances and limits given in `args` on top of `o` (the core defaults, or a
+/// template's recommendation).
+fn periodic_overrides(args: &Value, mut o: PeriodicOptions) -> Result<PeriodicOptions, String> {
     o.ss_tol = opt_num(args, "ss_tol", o.ss_tol)?;
     o.rel_tol = opt_num(args, "rel_tol", o.rel_tol)?;
     o.abs_tol = opt_num(args, "abs_tol", o.abs_tol)?;
@@ -899,7 +904,9 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
             (PeriodicTemplate::PushPull(t), a.t_j, "V_in", &["I_load"])
         }
     };
-    let r = simulate_periodic(&t, &JunctionTemperature::Fixed(t_j), opts)
+    // Tolerances the template reaches reliably (core recommendation), unless given.
+    let opts = periodic_overrides(args, t.recommended_options(opts.mode, opts.h_max))?;
+    let r = simulate_periodic(&t, &JunctionTemperature::Fixed(t_j), &opts)
         .map_err(|e| pss_error(e, &[]))?;
     let mut signals = Map::new();
     for e in &r.template.circuit.elements {
@@ -910,9 +917,10 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
     let p_in = -power(&r, source);
     let p_out: f64 = loads.iter().map(|l| power(&r, l)).sum();
     // The flyback / push-pull clamp is the source V_cl absorbing power (dissipated in the
-    // clamp resistor).
+    // clamp resistor); `power` is the absorbed power (passive sign convention, as
+    // `-power(source)` is the delivered input power above).
     let clamp = if template == "flyback" || template == "push_pull" {
-        -power(&r, "V_cl")
+        power(&r, "V_cl")
     } else {
         0.0
     };

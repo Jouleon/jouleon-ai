@@ -93,6 +93,24 @@ fn boost_template_delivers_the_sink_power() {
     assert!(r["signals"]["L"]["avg"].as_f64().unwrap() > 15.0);
 }
 
+/// Mode 3 of the push-pull with the default (template-recommended) steady-state tolerances
+/// (`PeriodicTemplate::recommended_options`: ss_tol 1e-7, loss_tol 1e-4) against the output
+/// power V_out·I_out of the constant-current load.
+///
+/// The template sets the duty D = n·V_out/(2·V_in) = 4·5/96 from the ideal converter and
+/// loads the output with a current sink of I_out = 20 A, so the output voltage is not
+/// regulated: the device drops lower it. Averaged model with the conduction drops
+/// (Erickson & Maksimović, *Fundamentals of Power Electronics*, 3rd ed., ch. 3, loss elements
+/// in the averaged model, applied to the push-pull isolated buck of ch. 6, M = 2·D/n):
+/// volt-second balance of the output inductor (mean current I_out in every interval) gives
+///
+///   V_out = 2D·(V_in/n − R_on·I_out/n² − V_F0 − r_F·I_out) + (1 − 2D)·(−V_F0 − r_F·I_out/2)
+///
+/// (on-time: one switch carries I_out/n, one diode I_out; freewheeling: both diodes share
+/// I_out) = 0.416667·11.3875 − 0.583333·0.5 = 4.453125 V, P_out = 89.0625 W.
+/// Tolerance 1 %: the averaged model neglects the leakage commutation at each turn-on
+/// (secondary loop ≈ 1.5·l_lk/n² = 1.8 nH, t_c ≈ 1.8 nH·7 A/12 V ≈ 1 ns, about 1e-3 of the
+/// on-time volt-seconds), the magnetizing current (L_m = 100·n²·L_out) and the snubber.
 #[test]
 fn push_pull_template_runs_in_mode_3() {
     let r = call(
@@ -102,10 +120,18 @@ fn push_pull_template_runs_in_mode_3() {
                  "rectifier_diode": { "v_f0": 0.4, "r_f": 0.01 }, "c_out": 10e-6, "dt_max": 5e-8 }),
     )
     .unwrap();
-    // The constant-current load I_out = 20 A at the regulated V_out = 5 V (the template sets
-    // the duty from the operating point): P_out = V_out·I_out = 100 W, within the output
-    // ripple and the duty set from ideal devices.
+    let (v_in, n, i_out, r_on, v_f0, r_f): (f64, f64, f64, f64, f64, f64) =
+        (48.0, 4.0, 20.0, 0.01, 0.4, 0.01);
+    let d = n * 5.0 / (2.0 * v_in);
+    let v_out = 2.0 * d * (v_in / n - r_on * i_out / (n * n) - v_f0 - r_f * i_out)
+        + (1.0 - 2.0 * d) * (-v_f0 - r_f * i_out / 2.0);
+    assert!((v_out - 4.453125).abs() < 1e-12, "hand number {v_out}");
     let p = r["power"]["p_out_w"].as_f64().unwrap();
-    assert!((p - 100.0).abs() < 0.05 * 100.0, "p_out {p}");
-    assert!(r["losses"]["clamp_w"].as_f64().unwrap() >= 0.0);
+    assert!(
+        (p - v_out * i_out).abs() < 0.01 * v_out * i_out,
+        "p_out {p}, averaged model {}",
+        v_out * i_out
+    );
+    // The clamp absorbs the leakage energy of every turn-off: positive.
+    assert!(r["losses"]["clamp_w"].as_f64().unwrap() > 0.0);
 }
