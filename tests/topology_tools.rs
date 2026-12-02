@@ -94,13 +94,18 @@ fn boost_template_delivers_the_sink_power() {
 }
 
 #[test]
-fn push_pull_template_reports_unsupported() {
-    let e = call(
+fn push_pull_template_runs_in_mode_3() {
+    let r = call(
         "periodic_steady_state",
         &json!({ "template": "push_pull", "v_in": 48.0, "v_out": 5.0, "i_out": 20.0, "n": 4.0,
                  "i_ripple": 6.0, "f_sw": 2e5, "switches_device": fet(0.01),
-                 "rectifier_diode": { "v_f0": 0.4, "r_f": 0.01 }, "dt_max": 1e-7 }),
+                 "rectifier_diode": { "v_f0": 0.4, "r_f": 0.01 }, "c_out": 10e-6, "dt_max": 5e-8 }),
     )
-    .unwrap_err();
-    assert!(e.to_lowercase().contains("push-pull"), "{e}");
+    .unwrap();
+    // The constant-current load I_out = 20 A at the regulated V_out = 5 V (the template sets
+    // the duty from the operating point): P_out = V_out·I_out = 100 W, within the output
+    // ripple and the duty set from ideal devices.
+    let p = r["power"]["p_out_w"].as_f64().unwrap();
+    assert!((p - 100.0).abs() < 0.05 * 100.0, "p_out {p}");
+    assert!(r["losses"]["clamp_w"].as_f64().unwrap() >= 0.0);
 }

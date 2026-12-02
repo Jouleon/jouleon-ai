@@ -808,9 +808,9 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
 
 /// `periodic_steady_state` of the v2.3.0 templates (boost, dab, full_bridge, flyback, push_pull):
 /// the mode-1 operating point and inline devices of the matching `*_losses` tool plus the
-/// output capacitance `c_out` (boost, full_bridge, flyback), at a fixed junction temperature
+/// output capacitance `c_out` (boost, full_bridge, flyback; optional for push_pull), at a fixed junction temperature
 /// `t_j`. The result lists every element current (`signals.<element>`), the powers, the device
-/// losses and the clamp loss of the flyback.
+/// losses and the clamp loss of the flyback and the push-pull.
 fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<Value, String> {
     use super::topology as tp;
     if num(args, "t_dead", Some(0.0))? != 0.0 {
@@ -890,7 +890,11 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
                 TemplateDevice::Diode(a.rectifier.clone()),
                 TemplateDevice::Diode(a.rectifier.clone()),
             ];
-            let t = PushPullTemplate::from_operating_point(&a.op, devices)
+            let c_out = match args.get("c_out") {
+                Some(_) => num(args, "c_out", None)?,
+                None => PushPullTemplate::nominal_c_out(&a.op).map_err(|e| core_error(e, &[]))?,
+            };
+            let t = PushPullTemplate::from_operating_point(&a.op, c_out, devices)
                 .map_err(|e| core_error(e, &[]))?;
             (PeriodicTemplate::PushPull(t), a.t_j, "V_in", &["I_load"])
         }
@@ -905,8 +909,9 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
     }
     let p_in = -power(&r, source);
     let p_out: f64 = loads.iter().map(|l| power(&r, l)).sum();
-    // The flyback clamp is the source V_cl absorbing power (dissipated in the clamp resistor).
-    let clamp = if template == "flyback" {
+    // The flyback / push-pull clamp is the source V_cl absorbing power (dissipated in the
+    // clamp resistor).
+    let clamp = if template == "flyback" || template == "push_pull" {
         -power(&r, "V_cl")
     } else {
         0.0
