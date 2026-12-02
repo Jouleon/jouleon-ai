@@ -36,9 +36,13 @@ fn rejected(case: &str, path: &[&str], value: Value) {
     let result = std::panic::catch_unwind(|| jouleon_ai::tools::call(&tool, &args));
     let took = start.elapsed();
     let result = result.unwrap_or_else(|_| panic!("{case} {path:?} = {value}: panicked"));
+    let err = result
+        .err()
+        .unwrap_or_else(|| panic!("{case} {path:?} = {value}: expected a tool error"));
+    // Every size guard names the limit it hit; another failure would not.
     assert!(
-        result.is_err(),
-        "{case} {path:?} = {value}: expected a tool error, got a result"
+        err.contains("limit"),
+        "{case} {path:?} = {value}: unexpected error: {err}"
     );
     // Generous for slow CI runners; before the fix these took minutes or never returned.
     assert!(
