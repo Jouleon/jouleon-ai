@@ -88,12 +88,13 @@ fn cllc_losses_translate_the_core_result_in_both_directions() {
         let p = f(&fwd, &format!("/{bridge}/a_upper/conduction_w"));
         assert!((p - i * i * 0.05).abs() < 1e-12 * p, "{bridge}");
     }
-    // Driving bridge: ZVS turn-on (i_on <= 0) and hard turn-off at the magnetizing peak
-    // V_m/(4·f_sw·L_m) = 380 V/(4·162 kHz·150 µH) = 3.909 A; the receiving bridge switches at
-    // zero current without switching loss.
-    assert!(f(&fwd, "/primary/a_upper/i_on_a") < 0.0);
-    let i_peak = 380.0 / (4.0 * 162e3 * 150e-6);
-    assert!((f(&fwd, "/primary/a_upper/i_off_a") - i_peak).abs() < 1e-9 * i_peak);
+    // Driving bridge: ZVS turn-on and hard turn-off at the FHA tank current at the switching
+    // instant, ±Î_d·sin φ = ∓5.803667 A (hand value of tests/reference/topology/cllc-fha,
+    // README step 4, same operating point); the receiving bridge switches at zero current
+    // without switching loss.
+    let i_switched = 5.803667;
+    assert!((f(&fwd, "/primary/a_upper/i_on_a") + i_switched).abs() < 1e-6 * i_switched);
+    assert!((f(&fwd, "/primary/a_upper/i_off_a") - i_switched).abs() < 1e-6 * i_switched);
     assert_eq!(f(&fwd, "/secondary/a_upper/i_on_a"), 0.0);
     assert_eq!(f(&fwd, "/secondary/a_upper/switching_w"), 0.0);
     assert_eq!(f(&fwd, "/primary/a_upper/v_block_v"), 400.0);

@@ -145,7 +145,8 @@ pub(super) fn full_bridge_description() -> String {
     format!(
         "Mode-1 losses of an isolated phase-shifted full bridge (PSFB: primary full bridge, \
          transformer with leakage l_lk referred to the primary, full-bridge rectifier, output \
-         inductor in CCM). Returns duty (primary), duty_eff = n·V_out/V_in, duty_loss, i_in_avg_a, \
+         inductor in CCM). Returns duty (primary), duty_eff (power-transfer fraction t_p/T_h; \
+         n·V_out/V_in without leakage), duty_loss, i_in_avg_a, \
          i_l_valley_a / i_l_peak_a (output inductor), transformer_primary_rms_a, \
          lagging_zvs_energy_j (½·l_lk·i² available for ZVS of the lagging leg, J), zvs_leading / \
          zvs_lagging (only meaningful with c_oss > 0), primary.{{a_upper,a_lower,b_upper,b_lower}} \
@@ -259,8 +260,8 @@ const RESONANT_RESULT: &str = "First-harmonic approximation (FHA, an approximati
     primary), and per position primary.{a_upper,a_lower,b_upper,b_lower} and secondary.* \
     (primary / secondary bridge) i_rms_a (half the winding current amplitude), i_on_a (drain \
     to source current at turn-on; <= 0 is zero-voltage turn-on, the receiving bridge switches \
-    at zero current), i_off_a (hard turn-off at the magnetizing-current peak; 0 for the \
-    receiving bridge), v_block_v (DC voltage of the bridge), conduction_w, switching_w; plus \
+    at zero current), i_off_a (FHA tank current at the turn-off instant, > 0 is a hard turn-off; a hard \
+    turn-on loss when i_on_a > 0; 0 for the receiving bridge), v_block_v (DC voltage of the bridge), conduction_w, switching_w; plus \
     total_w, efficiency_switches_only (null without power flow) and warnings. Ideal model: \
     no dead time, output capacitances, winding or core losses. Units: V, A, Ω, H, F, J, s, \
     Hz, rad, W, °C.";
