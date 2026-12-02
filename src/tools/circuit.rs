@@ -8,8 +8,10 @@
 use std::collections::BTreeMap;
 
 use jouleon_core::circuit::templates::{
-    simulate_periodic, B6Template, BuckLoad, BuckTemplate, HalfBridgeTemplate, JunctionTemperature,
-    PeriodicResult, PeriodicTemplate, SignalStats, TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
+    simulate_periodic, B6Template, BidirectionalCllTemplate, BoostTemplate, BuckLoad, BuckTemplate,
+    CllcTemplate, DabTemplate, FlybackTemplate, FullBridgeTemplate, HalfBridgeTemplate,
+    JunctionTemperature, PeriodicResult, PeriodicTemplate, PushPullTemplate, SignalStats,
+    TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
 };
 use jouleon_core::circuit::{
     Circuit, ElementKind, NodeId, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
@@ -620,7 +622,12 @@ fn periodic_options(args: &Value) -> Result<PeriodicOptions, String> {
             ))
         }
     };
-    let mut o = PeriodicOptions::new(mode, num(args, "dt_max", None)?);
+    periodic_overrides(args, PeriodicOptions::new(mode, num(args, "dt_max", None)?))
+}
+
+/// The tolerances and limits given in `args` on top of `o` (the core defaults, or a
+/// template's recommendation).
+fn periodic_overrides(args: &Value, mut o: PeriodicOptions) -> Result<PeriodicOptions, String> {
     o.ss_tol = opt_num(args, "ss_tol", o.ss_tol)?;
     o.rel_tol = opt_num(args, "rel_tol", o.rel_tol)?;
     o.abs_tol = opt_num(args, "abs_tol", o.abs_tol)?;
@@ -670,8 +677,20 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
     let template = args
         .get("template")
         .and_then(Value::as_str)
-        .ok_or("missing string: template (buck, half_bridge, b6)")?;
+        .ok_or("missing string: template (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll)")?;
     let opts = periodic_options(args)?;
+    if matches!(
+        template,
+        "boost" | "dab" | "full_bridge" | "flyback" | "push_pull" | "cllc" | "bidirectional_cll"
+    ) {
+        return new_template(template, args, &opts);
+    }
+    // An unknown template fails before its (template-specific) fields are read.
+    if !matches!(template, "buck" | "half_bridge" | "b6") {
+        return Err(format!(
+            "unknown template {template:?} (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll)"
+        ));
+    }
     let t_dead = num(args, "t_dead", Some(0.0))?;
     let load = args
         .get("load")
@@ -792,10 +811,202 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
                 simulate_periodic(&t, &tj, &opts).map_err(|e| pss_error(e, &B6_DEVICE_NAMES))?;
             b6_result(&r)
         }
-        other => Err(format!(
-            "unknown template {other:?} (buck, half_bridge, b6)"
-        )),
+        other => Err(format!("unknown template {other:?}")),
     }
+}
+
+/// `periodic_steady_state` of the v2.3.0 templates (boost, dab, full_bridge, flyback, push_pull):
+/// the mode-1 operating point and inline devices of the matching `*_losses` tool plus the
+/// output capacitance `c_out` (boost, full_bridge, flyback; optional for push_pull), at a fixed junction temperature
+/// `t_j`. The result lists every element current (`signals.<element>`), the powers, the device
+/// losses and the clamp loss of the flyback and the push-pull.
+fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<Value, String> {
+    use super::topology as tp;
+    if num(args, "t_dead", Some(0.0))? != 0.0 {
+        return Err(format!(
+            "t_dead is not supported by the {template} template"
+        ));
+    }
+    for k in ["r_th_case_ambient", "t_ambient", "inductor"] {
+        if args.get(k).is_some() {
+            return Err(format!(
+                "{k} is not supported by the {template} template (fixed t_j only)"
+            ));
+        }
+    }
+    let mos = |m: &jouleon_core::losses::MosfetParams| TemplateDevice::Mosfet {
+        params: m.clone(),
+        body_diode: None,
+    };
+    // Resonant templates: (CLLC?, f_r in Hz, f_r2 in Hz, V_1, V_2, direction) for the extra
+    // result keys of the mode-1 case convention.
+    let mut resonant = None;
+    let (t, t_j, source, loads): (PeriodicTemplate, f64, &str, &[&str]) = match template {
+        "boost" => {
+            let a = tp::boost_args(args)?;
+            let t = BoostTemplate::from_operating_point(
+                &a.op,
+                num(args, "c_out", None)?,
+                &a.rectifier,
+                &a.low_side,
+            )
+            .map_err(|e| core_error(e, &[]))?;
+            (
+                PeriodicTemplate::Boost(t),
+                a.t_j,
+                "V_in",
+                &["R_load", "I_load"],
+            )
+        }
+        "dab" => {
+            let a = tp::dab_args(args)?;
+            let devices = (0..8)
+                .map(|k| mos(if k < 4 { &a.primary } else { &a.secondary }))
+                .collect();
+            let t = DabTemplate::from_operating_point(&a.op, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::Dab(t), a.t_j, "V_1", &["V_2"])
+        }
+        "full_bridge" => {
+            let a = tp::full_bridge_args(args)?;
+            let devices = (0..8)
+                .map(|k| {
+                    if k < 4 {
+                        mos(&a.primary)
+                    } else {
+                        TemplateDevice::Diode(a.rectifier.clone())
+                    }
+                })
+                .collect();
+            let t =
+                FullBridgeTemplate::from_operating_point(&a.op, num(args, "c_out", None)?, devices)
+                    .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::FullBridge(t), a.t_j, "V_in", &["I_load"])
+        }
+        "flyback" => {
+            let a = tp::flyback_args(args)?;
+            let t = FlybackTemplate::from_operating_point(
+                &a.op,
+                num(args, "c_out", None)?,
+                &a.switch,
+                &a.rectifier,
+            )
+            .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::Flyback(t), a.t_j, "V_in", &["I_load"])
+        }
+        "cllc" => {
+            let a = tp::cllc_args(args)?;
+            let devices = (0..8)
+                .map(|k| mos(if k < 4 { &a.primary } else { &a.secondary }))
+                .collect();
+            let mut t = CllcTemplate::from_operating_point(&a.op, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            if let Some(k) = args.get("k_snubber") {
+                t.k_snubber = k_snubber(k)?;
+            }
+            let o = &a.op;
+            resonant = Some((true, o.f_r1(), Some(o.f_r2()), o.v_in, o.v_out, o.direction));
+            (PeriodicTemplate::Cllc(t), a.t_j, "V_1", &["V_2"])
+        }
+        "bidirectional_cll" => {
+            let a = tp::bidirectional_cll_args(args)?;
+            let devices = (0..8)
+                .map(|k| mos(if k < 4 { &a.primary } else { &a.secondary }))
+                .collect();
+            let mut t = BidirectionalCllTemplate::from_operating_point(&a.op, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            if let Some(k) = args.get("k_snubber") {
+                t.k_snubber = k_snubber(k)?;
+            }
+            if let Some(e) = args.get("secondary_leakage_rel") {
+                t.secondary_leakage_rel = e
+                    .as_f64()
+                    .ok_or_else(|| format!("secondary_leakage_rel must be a number, got {e}"))?;
+            }
+            let o = &a.op;
+            resonant = Some((false, o.f_r(), None, o.v_in, o.v_out, o.direction));
+            (
+                PeriodicTemplate::BidirectionalCll(t),
+                a.t_j,
+                "V_1",
+                &["V_2"],
+            )
+        }
+        _ => {
+            let a = tp::push_pull_args(args)?;
+            let devices = vec![
+                mos(&a.switches),
+                mos(&a.switches),
+                TemplateDevice::Diode(a.rectifier.clone()),
+                TemplateDevice::Diode(a.rectifier.clone()),
+            ];
+            let c_out = match args.get("c_out") {
+                Some(_) => num(args, "c_out", None)?,
+                None => PushPullTemplate::nominal_c_out(&a.op).map_err(|e| core_error(e, &[]))?,
+            };
+            let t = PushPullTemplate::from_operating_point(&a.op, c_out, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::PushPull(t), a.t_j, "V_in", &["I_load"])
+        }
+    };
+    // Tolerances the template reaches reliably (core recommendation), unless given.
+    let opts = periodic_overrides(args, t.recommended_options(opts.mode, opts.h_max))?;
+    let r = simulate_periodic(&t, &JunctionTemperature::Fixed(t_j), &opts)
+        .map_err(|e| pss_error(e, &[]))?;
+    let mut signals = Map::new();
+    for e in &r.template.circuit.elements {
+        if let Some(s) = r.current_stats(&e.name) {
+            signals.insert(e.name.clone(), stats_json(s));
+        }
+    }
+    let p_in = -power(&r, source);
+    let p_out: f64 = loads.iter().map(|l| power(&r, l)).sum();
+    // The flyback / push-pull clamp is the source V_cl absorbing power (dissipated in the
+    // clamp resistor); `power` is the absorbed power (passive sign convention, as
+    // `-power(source)` is the delivered input power above).
+    let clamp = if template == "flyback" || template == "push_pull" {
+        power(&r, "V_cl")
+    } else {
+        0.0
+    };
+    // The resonant templates' numerical snubber R_sn dissipates in the circuit, not in a device.
+    let snubber = if resonant.is_some() {
+        power(&r, "R_sn")
+    } else {
+        0.0
+    };
+    let total = r.losses.total() + clamp + snubber;
+    let devices: Vec<Value> = r
+        .losses
+        .devices
+        .iter()
+        .enumerate()
+        .map(|(k, d)| {
+            json!({ "index": k, "conduction_w": d.losses.conduction,
+                    "switching_w": d.losses.switching, "t_j_c": r.t_j[k] })
+        })
+        .collect();
+    let mut out = common(&r);
+    out["template"] = json!(template);
+    out["signals"] = Value::Object(signals);
+    out["power"] =
+        json!({ "p_in_w": p_in, "p_out_w": p_out, "energy_residual_w": p_in - p_out - total });
+    out["losses"] = json!({ "devices": devices, "clamp_w": clamp, "total_w": total });
+    if let Some((cllc, f_r, f_r2, v_in, v_out, direction)) = resonant {
+        out["losses"]["snubber_w"] = json!(snubber);
+        let extra = tp::resonant_period_result(&r, cllc, f_r, f_r2, v_in, v_out, direction)?;
+        for (k, v) in extra {
+            out[k] = v;
+        }
+    }
+    Ok(out)
+}
+
+/// The `k_snubber` argument: the numerical snubber of the resonant templates, as a fraction of
+/// the primary resonant capacitance in 1 (> 0; the core validates the range).
+fn k_snubber(v: &Value) -> Result<f64, String> {
+    v.as_f64()
+        .ok_or_else(|| format!("k_snubber must be a number, got {v}"))
 }
 
 /// Inductor of the `inductor` argument: the project file's `study.inductor` object
@@ -1423,7 +1634,7 @@ mod tests {
         };
         let cases: Vec<(Mutation, &str)> = vec![
             (
-                Box::new(|a| a["template"] = json!("flyback")),
+                Box::new(|a| a["template"] = json!("buckboost")),
                 "unknown template",
             ),
             (
