@@ -1,0 +1,859 @@
+//! Mode-1 loss tools of the v2.3.0 topologies: `boost_losses`, `dab_losses`,
+//! `full_bridge_losses`, `flyback_losses`, `push_pull_losses` (V23-AI-01).
+//!
+//! Every tool builds the core operating point from its arguments and calls the core's
+//! `losses()`; the result is the core's waveform quantities and losses in the case convention
+//! of `tests/reference/topology/README.md` (signed switch currents: MOSFETs drain to source,
+//! diodes anode to cathode; `i_on_a` / `i_off_a` are the currents at the turn-on / turn-off
+//! instant). The few sign flips, the reflection of a current through the turns ratio and the
+//! mapping of the core's per-leg currents to switch positions are bookkeeping of core
+//! results. The one exception is the push-pull converter, whose core model reports losses only:
+//! its switch and rectifier currents are the closed forms of the core module documentation
+//! (`jouleon_core::topology::push_pull`) written down in [`push_pull_currents`] until the core
+//! exposes them (request in the V23-AI-01 report).
+//!
+//! The argument parsing is shared with the `periodic_steady_state` templates (mode 3) of the
+//! same topologies ([`BoostArgs`] and friends).
+
+use jouleon_core::losses::{DiodeParams, EnergyScaling, Losses, MosfetParams};
+use jouleon_core::topology::{
+    efficiency, BoostOperatingPoint, BoostRectifier, BoostWaveform, DabOperatingPoint, FlybackMode,
+    FlybackOperatingPoint, FullBridgeOperatingPoint, PushPullOperatingPoint, DAB_SWITCHES,
+    FULL_BRIDGE_POSITIONS,
+};
+use serde_json::{json, Map, Value};
+
+use super::{buck_switch, core_error, num};
+
+/// Names of the four positions of a full bridge, in the core's order.
+pub(super) const POSITIONS: [&str; 4] = ["a_upper", "a_lower", "b_upper", "b_lower"];
+
+// ---------------------------------------------------------------------------------------------
+// Schemas
+// ---------------------------------------------------------------------------------------------
+
+/// Schema of an inline or library MOSFET argument of the v2.3.0 loss tools.
+pub(super) fn mosfet_schema(description: &str) -> Value {
+    let mut s = super::buck_mosfet_schema(description);
+    s["type"] = json!(["object", "string"]);
+    s["description"] = json!(format!(
+        "{description}. Inline values (object: r_ds_on_25 in Ω, r_ds_on_tc in 1/K, e_on_ref and \
+         e_off_ref in J at i_ref in A and v_ref in V) or a library MOSFET id (string, see \
+         list_components)"
+    ));
+    s
+}
+
+/// Schema of an inline diode argument.
+pub(super) fn diode_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "v_f0": { "type": "number", "description": "Forward threshold voltage V_F0 in V, >= 0" },
+            "r_f": { "type": "number", "description": "Forward slope resistance r_F in Ω, >= 0" },
+            "v_f0_tc": { "type": "number", "description": "Temperature coefficient of V_F0 in V/K (usually < 0)", "default": 0 },
+            "r_f_tc": { "type": "number", "description": "Relative temperature coefficient of r_F in K^-1", "default": 0 },
+            "t_j_ref": { "type": "number", "description": "Reference junction temperature of V_F0 and r_F in °C", "default": 25 },
+            "e_rec_ref": { "type": "number", "description": "Reverse-recovery energy at i_ref and v_ref in J, >= 0", "default": 0 },
+            "i_ref": { "type": "number", "description": "Test current of e_rec_ref in A, > 0 (required with e_rec_ref > 0)" },
+            "v_ref": { "type": "number", "description": "Test voltage of e_rec_ref in V, > 0 (required with e_rec_ref > 0)" }
+        },
+        "required": ["v_f0", "r_f"]
+    })
+}
+
+fn t_j_schema() -> Value {
+    json!({ "type": "number", "description": "Junction temperature of every device in °C (no thermal coupling)", "default": 25 })
+}
+
+fn num_prop(description: &str) -> Value {
+    json!({ "type": "number", "description": description })
+}
+
+/// Result description shared by the five tools (appended to each description).
+const RESULT_CONVENTION: &str = "Switch currents are signed (MOSFET drain to source, diode anode \
+    to cathode): i_avg_a, i_rms_a, i_on_a and i_off_a (currents at the turn-on / turn-off \
+    instant; a MOSFET with i_on_a <= 0 turns on at zero voltage, i_on_a > 0 is hard switching), \
+    plus v_block_v where defined, conduction_w and switching_w per position, total_w, \
+    efficiency_switches_only (null without power flow) and warnings. Ideal model: no dead time, \
+    output capacitances or winding losses. Units: V, A, Ω, H, F, J, s, Hz, W, °C.";
+
+pub(super) fn boost_description() -> String {
+    format!(
+        "Mode-1 losses of a boost converter (V_out > V_in) with a synchronous MOSFET rectifier \
+         (high_side_device: forced CCM, a negative valley current gives ZVS of Q) or a boost diode \
+         (high_side_diode: DCM below the CCM boundary). The ripple is i_ripple (CCM) or follows \
+         from the inductance l. Returns mode (ccm / dcm), duty, i_l_avg_a, i_l_valley_a, \
+         i_l_peak_a, i_in_avg_a, p_out_w and per position low_side / high_side the switch \
+         quantities. {RESULT_CONVENTION}"
+    )
+}
+
+pub(super) fn boost_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "v_in": num_prop("Input voltage in V, > 0"),
+            "v_out": num_prop("Output voltage in V, > v_in"),
+            "i_out": num_prop("Output current in A, >= 0"),
+            "i_ripple": { "type": "number", "description": "Peak-to-peak CCM inductor ripple in A, >= 0 (default 0 when l is not given either)", "default": 0 },
+            "l": num_prop("Inductance in H, > 0; alternative to i_ripple (CCM ripple V_in·D/(L·f_sw)); with both they must agree (rel 1e-3)"),
+            "f_sw": num_prop("Switching frequency in Hz, > 0"),
+            "high_side_device": mosfet_schema("Synchronous high-side MOSFET (alternative to high_side_diode)"),
+            "high_side_diode": diode_schema("Boost diode (alternative to high_side_device)"),
+            "low_side_device": mosfet_schema("Low-side main switch Q"),
+            "t_j": t_j_schema()
+        },
+        "required": ["v_in", "v_out", "i_out", "f_sw", "low_side_device"]
+    })
+}
+
+pub(super) fn dab_description() -> String {
+    format!(
+        "Mode-1 losses of a dual active bridge with single phase shift (primary and secondary \
+         full bridge, series inductance l_s referred to the primary). phase_shift > 0 in rad: \
+         power flows primary to secondary, < 0 back. Returns power_w (signed, into the secondary \
+         port), i_in_avg_a, i_out_avg_a, i_l_rms_a, i_l_peak_a, transformer_secondary_rms_a, \
+         zvs_primary / zvs_secondary and the positions primary.{{a_upper,a_lower,b_upper,b_lower}} \
+         and secondary.*. {RESULT_CONVENTION}"
+    )
+}
+
+pub(super) fn dab_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "v_in": num_prop("Primary DC voltage in V, > 0"),
+            "v_out": num_prop("Secondary DC voltage in V, > 0"),
+            "n": num_prop("Turns ratio N_p/N_s in 1, > 0"),
+            "l_s": num_prop("Series inductance referred to the primary in H, > 0"),
+            "phase_shift": num_prop("Phase shift of the secondary bridge in radians (dimensionless), between -pi/2 and pi/2 (> 0: primary to secondary)"),
+            "f_sw": num_prop("Switching frequency in Hz, > 0"),
+            "primary_device": mosfet_schema("MOSFET of the four primary switches"),
+            "secondary_device": mosfet_schema("MOSFET of the four secondary switches"),
+            "t_j": t_j_schema()
+        },
+        "required": ["v_in", "v_out", "n", "l_s", "phase_shift", "f_sw", "primary_device", "secondary_device"]
+    })
+}
+
+pub(super) fn full_bridge_description() -> String {
+    format!(
+        "Mode-1 losses of an isolated phase-shifted full bridge (PSFB: primary full bridge, \
+         transformer with leakage l_lk referred to the primary, full-bridge rectifier, output \
+         inductor in CCM). Returns duty (primary), duty_eff = n·V_out/V_in, duty_loss, i_in_avg_a, \
+         i_l_valley_a / i_l_peak_a (output inductor), transformer_primary_rms_a, \
+         lagging_zvs_energy_j (½·l_lk·i² available for ZVS of the lagging leg, J), zvs_leading / \
+         zvs_lagging (only meaningful with c_oss > 0), primary.{{a_upper,a_lower,b_upper,b_lower}} \
+         (leg a leads, leg b lags) and rectifier.* with i_avg_a, i_rms_a, conduction_w and \
+         switching_w (recovery). {RESULT_CONVENTION}"
+    )
+}
+
+pub(super) fn full_bridge_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "v_in": num_prop("Input voltage in V, > 0"),
+            "v_out": num_prop("Output voltage in V, > 0, n·v_out < v_in"),
+            "i_out": num_prop("Output current in A, >= 0 (>= i_ripple/2: CCM)"),
+            "n": num_prop("Turns ratio N_p/N_s in 1, > 0"),
+            "l_lk": num_prop("Leakage plus external inductance referred to the primary in H, >= 0"),
+            "i_ripple": num_prop("Peak-to-peak output inductor ripple in A, >= 0"),
+            "f_sw": num_prop("Switching frequency of each leg in Hz, > 0"),
+            "c_oss": { "type": "number", "description": "Energy-equivalent output capacitance of each primary switch in F, >= 0 (0: lossless transitions)", "default": 0 },
+            "primary_device": mosfet_schema("MOSFET of the four primary switches"),
+            "rectifier_diode": diode_schema("Rectifier diode (alternative to rectifier_device)"),
+            "rectifier_device": mosfet_schema("Synchronous rectifier MOSFET (alternative to rectifier_diode)"),
+            "t_j": t_j_schema()
+        },
+        "required": ["v_in", "v_out", "i_out", "n", "l_lk", "i_ripple", "f_sw", "primary_device"]
+    })
+}
+
+pub(super) fn flyback_description() -> String {
+    format!(
+        "Mode-1 losses of a flyback converter, CCM or DCM from l_m, with an optional leakage \
+         inductance l_lk and RCD clamp at v_clamp (clamp voltage across the clamp capacitor, > \
+         n·v_out; the drain peaks at v_in + v_clamp). Returns mode, duty, i_m_on_avg_a (mean \
+         primary magnetizing current during the on-time), i_m_valley_a, i_m_peak_a, clamp_w and \
+         per position switch and rectifier the switch quantities. With l_lk > 0 the switch and \
+         the rectifier turn on at zero current (leakage limits di/dt). {RESULT_CONVENTION}"
+    )
+}
+
+pub(super) fn flyback_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "v_in": num_prop("Input voltage in V, > 0"),
+            "v_out": num_prop("Output voltage in V, > 0"),
+            "i_out": num_prop("Output current in A, >= 0"),
+            "n": num_prop("Turns ratio N_p/N_s in 1, > 0"),
+            "l_m": num_prop("Magnetizing inductance referred to the primary in H, > 0"),
+            "l_lk": { "type": "number", "description": "Leakage inductance referred to the primary in H, >= 0", "default": 0 },
+            "v_clamp": { "type": "number", "description": "RCD clamp voltage in V, > n·v_out (unused for l_lk = 0)", "default": 0 },
+            "f_sw": num_prop("Switching frequency in Hz, > 0"),
+            "switch_device": mosfet_schema("Primary switch"),
+            "rectifier_diode": diode_schema("Output rectifier diode (alternative to rectifier_device)"),
+            "rectifier_device": mosfet_schema("Synchronous rectifier MOSFET (alternative to rectifier_diode)"),
+            "t_j": t_j_schema()
+        },
+        "required": ["v_in", "v_out", "i_out", "n", "l_m", "f_sw", "switch_device"]
+    })
+}
+
+pub(super) fn push_pull_description() -> String {
+    format!(
+        "Mode-1 losses of a push-pull converter with centre-tapped secondary and an output \
+         inductor in CCM: V_out = 2·D·V_in/n, n = N_p/N_s of one half winding. Rectifier: diodes \
+         (rectifier_diode) or synchronous MOSFETs (rectifier_device, negative drain to source \
+         current). Returns duty, i_in_avg_a (lossless P_out/V_in), switches.{{a,b}} and \
+         rectifier.{{a,b}}. {RESULT_CONVENTION}"
+    )
+}
+
+pub(super) fn push_pull_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "v_in": num_prop("Input voltage in V, > 0"),
+            "v_out": num_prop("Output voltage in V, > 0, below v_in/n (D < 1/2)"),
+            "i_out": num_prop("Output current in A, >= i_ripple/2 (CCM)"),
+            "n": num_prop("Turns ratio N_p/N_s of one half winding in 1, > 0"),
+            "i_ripple": num_prop("Peak-to-peak output inductor ripple in A, >= 0"),
+            "f_sw": num_prop("Switching frequency of each switch in Hz, > 0 (the output inductor sees 2·f_sw)"),
+            "switches_device": mosfet_schema("MOSFET of both primary switches"),
+            "rectifier_diode": diode_schema("Rectifier diode (alternative to rectifier_device)"),
+            "rectifier_device": mosfet_schema("Synchronous rectifier MOSFET (alternative to rectifier_diode)"),
+            "t_j": t_j_schema()
+        },
+        "required": ["v_in", "v_out", "i_out", "n", "i_ripple", "f_sw", "switches_device"]
+    })
+}
+
+/// The five tool specs (descriptions are built once and kept for the life of the process).
+pub(super) fn specs() -> Vec<super::ToolSpec> {
+    static SPECS: std::sync::OnceLock<Vec<super::ToolSpec>> = std::sync::OnceLock::new();
+    SPECS
+        .get_or_init(|| {
+            let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+            vec![
+                super::ToolSpec {
+                    name: "boost_losses",
+                    description: leak(boost_description()),
+                    input_schema: boost_schema(),
+                },
+                super::ToolSpec {
+                    name: "dab_losses",
+                    description: leak(dab_description()),
+                    input_schema: dab_schema(),
+                },
+                super::ToolSpec {
+                    name: "full_bridge_losses",
+                    description: leak(full_bridge_description()),
+                    input_schema: full_bridge_schema(),
+                },
+                super::ToolSpec {
+                    name: "flyback_losses",
+                    description: leak(flyback_description()),
+                    input_schema: flyback_schema(),
+                },
+                super::ToolSpec {
+                    name: "push_pull_losses",
+                    description: leak(push_pull_description()),
+                    input_schema: push_pull_schema(),
+                },
+            ]
+        })
+        .clone()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Argument parsing (shared with the mode-3 templates)
+// ---------------------------------------------------------------------------------------------
+
+/// A MOSFET from `args[key]` (inline object or library id).
+pub(super) fn mosfet_arg(args: &Value, key: &str) -> Result<MosfetParams, String> {
+    let v = args
+        .get(key)
+        .ok_or_else(|| format!("missing {key}: inline MOSFET values (object) or a library id"))?;
+    if !(v.is_object() || v.is_string()) {
+        return Err(format!("{key} must be an object or a library MOSFET id"));
+    }
+    buck_switch(key, v).map(|(m, _)| m)
+}
+
+fn opt(args: &Value, key: &str) -> Result<Option<f64>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a number, got {v}")),
+    }
+}
+
+/// A diode from `args[key]` (object `{v_f0, r_f, ...}`).
+pub(super) fn diode_arg(args: &Value, key: &str) -> Result<DiodeParams, String> {
+    let v = args
+        .get(key)
+        .filter(|v| v.is_object())
+        .ok_or_else(|| format!("missing object: {key} ({{v_f0 in V, r_f in Ω}})"))?;
+    let f = |k: &str, d: Option<f64>| num(v, k, d).map_err(|e| format!("{key}: {e}"));
+    let t_j_ref = f("t_j_ref", Some(25.0))?;
+    let e_rec_ref = f("e_rec_ref", Some(0.0))?;
+    let scaling = if e_rec_ref > 0.0 {
+        EnergyScaling::linear(f("i_ref", None)?, f("v_ref", None)?, t_j_ref)
+    } else {
+        EnergyScaling::linear(1.0, 1.0, t_j_ref)
+    };
+    Ok(DiodeParams {
+        t_j_ref,
+        v_f0_ref: f("v_f0", None)?,
+        v_f0_tc: f("v_f0_tc", Some(0.0))?,
+        r_f_ref: f("r_f", None)?,
+        r_f_tc: f("r_f_tc", Some(0.0))?,
+        e_rec_ref,
+        e_scaling: scaling,
+    })
+}
+
+/// The rectifier of `role` (`<role>_diode` or `<role>_device`) as a diode model, and whether it
+/// is a synchronous MOSFET (negative drain to source current).
+fn rectifier_arg(args: &Value, role: &str) -> Result<(DiodeParams, bool), String> {
+    let (d, m) = (format!("{role}_diode"), format!("{role}_device"));
+    match (args.get(&d), args.get(&m)) {
+        (Some(_), Some(_)) => Err(format!("give either {d} or {m}, not both")),
+        (Some(_), None) => Ok((diode_arg(args, &d)?, false)),
+        (None, Some(_)) => Ok((
+            DiodeParams::synchronous_rectifier(&mosfet_arg(args, &m)?),
+            true,
+        )),
+        (None, None) => Err(format!("missing {d} (diode) or {m} (synchronous MOSFET)")),
+    }
+}
+
+fn t_j(args: &Value) -> Result<f64, String> {
+    num(args, "t_j", Some(25.0))
+}
+
+/// Boost: operating point, rectifier, low-side switch and the warnings of the argument handling.
+pub(super) struct BoostArgs {
+    pub op: BoostOperatingPoint,
+    pub rectifier: BoostRectifier,
+    pub low_side: MosfetParams,
+    pub t_j: f64,
+    pub warnings: Vec<String>,
+}
+
+pub(super) fn boost_args(args: &Value) -> Result<BoostArgs, String> {
+    let (v_in, v_out) = (num(args, "v_in", None)?, num(args, "v_out", None)?);
+    let (i_out, f_sw) = (num(args, "i_out", None)?, num(args, "f_sw", None)?);
+    let (i_ripple, l) = (opt(args, "i_ripple")?, opt(args, "l")?);
+    let mut warnings = Vec::new();
+    let op = |i_ripple: f64| BoostOperatingPoint {
+        v_in,
+        v_out,
+        i_out,
+        i_ripple,
+        f_sw,
+    };
+    // The core relation is L = c/ΔI (`BoostOperatingPoint::inductance`, c = V_in·D_c/f_sw), so
+    // the ripple of an inductance l follows from the core's inductance at a ripple of 1 A:
+    // ΔI = L(1 A)/l.
+    let ripple_from_l = |l: f64| -> Result<f64, String> {
+        if !(l.is_finite() && l > 0.0) {
+            return Err(format!("l = {l} H must be finite and > 0"));
+        }
+        Ok(op(1.0).inductance().map_err(|e| core_error(e, &[]))? / l)
+    };
+    let i_ripple = match (i_ripple, l) {
+        (Some(r), None) => r,
+        (None, Some(l)) => ripple_from_l(l)?,
+        (Some(r), Some(l)) => {
+            let from_l = ripple_from_l(l)?;
+            if (from_l - r).abs() > 1e-3 * from_l.abs().max(r.abs()) {
+                return Err(format!(
+                    "i_ripple = {r} A and l = {l} H disagree: l gives {from_l} A (rel 1e-3)"
+                ));
+            }
+            r
+        }
+        (None, None) => {
+            warnings.push(
+                "neither l nor i_ripple given: i_ripple = 0 A assumed (ideal DC inductor current)"
+                    .into(),
+            );
+            0.0
+        }
+    };
+    let rectifier = match (
+        args.get("high_side_device").is_some(),
+        args.get("high_side_diode").is_some(),
+    ) {
+        (true, false) => BoostRectifier::Synchronous(mosfet_arg(args, "high_side_device")?),
+        (false, true) => BoostRectifier::Diode(diode_arg(args, "high_side_diode")?),
+        (true, true) => {
+            return Err("give either high_side_device or high_side_diode, not both".into())
+        }
+        (false, false) => {
+            return Err("missing high_side_device (synchronous MOSFET) or high_side_diode".into())
+        }
+    };
+    Ok(BoostArgs {
+        op: op(i_ripple),
+        rectifier,
+        low_side: mosfet_arg(args, "low_side_device")?,
+        t_j: t_j(args)?,
+        warnings,
+    })
+}
+
+/// DAB: operating point and the two bridge devices.
+pub(super) struct DabArgs {
+    pub op: DabOperatingPoint,
+    pub primary: MosfetParams,
+    pub secondary: MosfetParams,
+    pub t_j: f64,
+}
+
+pub(super) fn dab_args(args: &Value) -> Result<DabArgs, String> {
+    Ok(DabArgs {
+        op: DabOperatingPoint {
+            v_in: num(args, "v_in", None)?,
+            v_out: num(args, "v_out", None)?,
+            n: num(args, "n", None)?,
+            l_s: num(args, "l_s", None)?,
+            phase_shift: num(args, "phase_shift", None)?,
+            f_sw: num(args, "f_sw", None)?,
+        },
+        primary: mosfet_arg(args, "primary_device")?,
+        secondary: mosfet_arg(args, "secondary_device")?,
+        t_j: t_j(args)?,
+    })
+}
+
+/// Full bridge: operating point, primary switch and rectifier.
+pub(super) struct FullBridgeArgs {
+    pub op: FullBridgeOperatingPoint,
+    pub primary: MosfetParams,
+    pub rectifier: DiodeParams,
+    pub t_j: f64,
+}
+
+pub(super) fn full_bridge_args(args: &Value) -> Result<FullBridgeArgs, String> {
+    Ok(FullBridgeArgs {
+        op: FullBridgeOperatingPoint {
+            v_in: num(args, "v_in", None)?,
+            v_out: num(args, "v_out", None)?,
+            i_out: num(args, "i_out", None)?,
+            n: num(args, "n", None)?,
+            l_lk: num(args, "l_lk", None)?,
+            i_ripple: num(args, "i_ripple", None)?,
+            f_sw: num(args, "f_sw", None)?,
+            c_oss: num(args, "c_oss", Some(0.0))?,
+        },
+        primary: mosfet_arg(args, "primary_device")?,
+        rectifier: rectifier_arg(args, "rectifier")?.0,
+        t_j: t_j(args)?,
+    })
+}
+
+/// Flyback: operating point, switch and rectifier.
+pub(super) struct FlybackArgs {
+    pub op: FlybackOperatingPoint,
+    pub switch: MosfetParams,
+    pub rectifier: DiodeParams,
+    pub synchronous: bool,
+    pub t_j: f64,
+}
+
+pub(super) fn flyback_args(args: &Value) -> Result<FlybackArgs, String> {
+    let (rectifier, synchronous) = rectifier_arg(args, "rectifier")?;
+    Ok(FlybackArgs {
+        op: FlybackOperatingPoint {
+            v_in: num(args, "v_in", None)?,
+            v_out: num(args, "v_out", None)?,
+            i_out: num(args, "i_out", None)?,
+            n: num(args, "n", None)?,
+            l_m: num(args, "l_m", None)?,
+            l_lk: num(args, "l_lk", Some(0.0))?,
+            v_clamp: num(args, "v_clamp", Some(0.0))?,
+            f_sw: num(args, "f_sw", None)?,
+        },
+        switch: mosfet_arg(args, "switch_device")?,
+        rectifier,
+        synchronous,
+        t_j: t_j(args)?,
+    })
+}
+
+/// Push-pull: operating point, switches and rectifier.
+pub(super) struct PushPullArgs {
+    pub op: PushPullOperatingPoint,
+    pub switches: MosfetParams,
+    pub rectifier: DiodeParams,
+    pub synchronous: bool,
+    pub t_j: f64,
+}
+
+pub(super) fn push_pull_args(args: &Value) -> Result<PushPullArgs, String> {
+    let (rectifier, synchronous) = rectifier_arg(args, "rectifier")?;
+    Ok(PushPullArgs {
+        op: PushPullOperatingPoint {
+            v_in: num(args, "v_in", None)?,
+            v_out: num(args, "v_out", None)?,
+            i_out: num(args, "i_out", None)?,
+            n: num(args, "n", None)?,
+            i_ripple: num(args, "i_ripple", None)?,
+            f_sw: num(args, "f_sw", None)?,
+        },
+        switches: mosfet_arg(args, "switches_device")?,
+        rectifier,
+        synchronous,
+        t_j: t_j(args)?,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------------------------
+
+/// One switch position in the case convention; `v_block` and `switching` are left out when
+/// `None`.
+fn position(
+    i_avg: f64,
+    i_rms: f64,
+    i_on: f64,
+    i_off: f64,
+    v_block: Option<f64>,
+    l: &Losses,
+) -> Value {
+    let mut m = Map::new();
+    m.insert("i_avg_a".into(), json!(i_avg));
+    m.insert("i_rms_a".into(), json!(i_rms));
+    m.insert("i_on_a".into(), json!(i_on));
+    m.insert("i_off_a".into(), json!(i_off));
+    if let Some(v) = v_block {
+        m.insert("v_block_v".into(), json!(v));
+    }
+    m.insert("conduction_w".into(), json!(l.conduction));
+    m.insert("switching_w".into(), json!(l.switching));
+    Value::Object(m)
+}
+
+/// `null` when the efficiency is undefined (no power flow, losses above the input).
+fn eff(p_out: f64, p_loss: f64) -> Value {
+    efficiency(p_out, p_loss).map_or(Value::Null, |e| json!(e))
+}
+
+pub(super) fn boost_losses(args: &Value) -> Result<Value, String> {
+    let a = boost_args(args)?;
+    let sync = matches!(a.rectifier, BoostRectifier::Synchronous(_));
+    let l =
+        a.op.losses(&a.rectifier, &a.low_side, (a.t_j, a.t_j))
+            .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
+    let w = a.op.waveform(sync).map_err(|e| core_error(e, &[]))?;
+    let p_out = a.op.p_out().map_err(|e| core_error(e, &[]))?;
+    Ok(boost_result(&a.op, &w, &l, sync, p_out, a.warnings))
+}
+
+fn boost_result(
+    op: &BoostOperatingPoint,
+    w: &BoostWaveform,
+    l: &jouleon_core::topology::BoostLosses,
+    sync: bool,
+    p_out: f64,
+    warnings: Vec<String>,
+) -> Value {
+    // Q: drain to source; the synchronous rectifier carries its current source to drain
+    // (negative); the diode anode to cathode.
+    let s = if sync { -1.0 } else { 1.0 };
+    let (i_on_hs, i_off_hs) = (s * w.i_peak, s * w.i_valley);
+    json!({
+        "mode": match w.mode { jouleon_core::topology::BoostMode::Ccm => "ccm", _ => "dcm" },
+        "duty": w.duty,
+        "i_l_avg_a": w.i_l_avg,
+        "i_l_valley_a": w.i_valley,
+        "i_l_peak_a": w.i_peak,
+        "i_in_avg_a": w.i_l_avg,
+        "p_out_w": p_out,
+        "low_side": position(w.i_avg_switch, w.i_rms_switch, w.i_valley, w.i_peak, Some(op.v_out), &l.low_side),
+        "high_side": position(s * w.i_avg_rectifier, w.i_rms_rectifier, i_on_hs, i_off_hs, Some(op.v_out), &l.high_side),
+        "total_w": l.total(),
+        "efficiency_switches_only": eff(p_out, l.total()),
+        "warnings": warnings,
+    })
+}
+
+pub(super) fn dab_losses(args: &Value) -> Result<Value, String> {
+    let a = dab_args(args)?;
+    let switches = vec![a.primary.clone(); 4]
+        .into_iter()
+        .chain(vec![a.secondary.clone(); 4])
+        .collect::<Vec<_>>();
+    let r =
+        a.op.losses(&switches, &[a.t_j; DAB_SWITCHES])
+            .map_err(|e| core_error(e, &[]))?;
+    let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
+    let c = &r.currents;
+    // The switched current of a bridge is what its legs commutate (core); the switch that
+    // turns on carries -i_switched (drain to source), the one that turns off +i_switched.
+    let bridge = |first: usize, i_switched: f64| {
+        let mut m = Map::new();
+        for (k, name) in POSITIONS.iter().enumerate() {
+            let s = &r.switches[first + k];
+            m.insert(
+                (*name).into(),
+                position(s.i_avg, s.i_rms, -i_switched, i_switched, None, &s.losses),
+            );
+        }
+        Value::Object(m)
+    };
+    Ok(json!({
+        "power_w": p,
+        "i_in_avg_a": p / a.op.v_in,
+        "i_out_avg_a": p / a.op.v_out,
+        "i_l_start_a": c.i_0,
+        "i_l_rms_a": c.i_rms,
+        "i_l_peak_a": c.i_peak,
+        "transformer_secondary_rms_a": c.i_rms_secondary,
+        "zvs_primary": c.zvs_primary,
+        "zvs_secondary": c.zvs_secondary,
+        "primary": bridge(0, c.i_switched_primary),
+        "secondary": bridge(4, c.i_switched_secondary),
+        "total_w": r.total(),
+        "efficiency_switches_only": eff(p, r.total()),
+        "warnings": Vec::<String>::new(),
+    }))
+}
+
+pub(super) fn full_bridge_losses(args: &Value) -> Result<Value, String> {
+    let a = full_bridge_args(args)?;
+    let r = jouleon_core::topology::full_bridge_losses(
+        &a.op,
+        &std::array::from_fn::<_, FULL_BRIDGE_POSITIONS, _>(|_| a.primary.clone()),
+        &std::array::from_fn::<_, FULL_BRIDGE_POSITIONS, _>(|_| a.rectifier.clone()),
+        &[a.t_j; 2 * FULL_BRIDGE_POSITIONS],
+    )
+    .map_err(|e| core_error(e, &[]))?;
+    let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
+    let w = &r.waveforms;
+    let mut primary = Map::new();
+    let mut rectifier = Map::new();
+    for (k, name) in POSITIONS.iter().enumerate() {
+        // Leg a leads, leg b lags; the switch turning on carries minus the leg's transition
+        // current (zero-voltage turn-on against the body diode), the one turning off plus it.
+        let (i_avg, i_tr) = if k < 2 {
+            (w.i_switch_avg_leading, w.i_leading)
+        } else {
+            (w.i_switch_avg_lagging, w.i_lagging)
+        };
+        primary.insert(
+            (*name).into(),
+            position(i_avg, w.i_switch_rms, -i_tr, i_tr, None, &r.primary[k]),
+        );
+        rectifier.insert(
+            (*name).into(),
+            json!({
+                "i_avg_a": w.i_rectifier_avg,
+                "i_rms_a": w.i_rectifier_rms,
+                "conduction_w": r.rectifier[k].conduction,
+                "switching_w": r.rectifier[k].switching,
+            }),
+        );
+    }
+    Ok(json!({
+        "duty": w.duty,
+        "duty_eff": w.duty_eff,
+        "duty_loss": w.duty_loss,
+        "t_commutation_s": w.t_commutation,
+        "i_in_avg_a": w.i_in_avg,
+        "i_l_valley_a": w.i_valley,
+        "i_l_peak_a": w.i_peak,
+        "transformer_primary_rms_a": w.i_primary_rms,
+        // Energy ½·L_lk·i² stored in the leakage at the lagging-leg transition (J); the core
+        // compares it with C_oss·V_in² for `zvs_lagging`.
+        "lagging_zvs_energy_j": 0.5 * a.op.l_lk * w.i_lagging * w.i_lagging,
+        "zvs_leading": w.zvs_leading,
+        "zvs_lagging": w.zvs_lagging,
+        "primary": Value::Object(primary),
+        "rectifier": Value::Object(rectifier),
+        "total_w": r.total(),
+        "efficiency_switches_only": eff(p, r.total()),
+        "warnings": Vec::<String>::new(),
+    }))
+}
+
+pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
+    let a = flyback_args(args)?;
+    let w = a.op.waveforms().map_err(|e| core_error(e, &[]))?;
+    let l =
+        a.op.losses(&a.switch, &a.rectifier, (a.t_j, a.t_j))
+            .map_err(|e| core_error(e, &["switch", "rectifier"]))?;
+    let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
+    let n = a.op.n;
+    // Leakage inductance: the switch and the rectifier turn on at zero current (module docs
+    // of the core model); without it they commutate the full valley / peak current.
+    let soft = a.op.l_lk > 0.0;
+    let s = if a.synchronous { -1.0 } else { 1.0 };
+    let (rect_on, rect_off) = (if soft { 0.0 } else { n * w.i_peak }, n * w.i_valley);
+    Ok(json!({
+        "mode": match w.mode { FlybackMode::Continuous => "ccm", FlybackMode::Discontinuous => "dcm" },
+        "duty": w.duty,
+        "i_m_on_avg_a": 0.5 * (w.i_valley + w.i_peak),
+        "i_m_valley_a": w.i_valley,
+        "i_m_peak_a": w.i_peak,
+        "clamp_w": l.p_clamp,
+        "switch": position(
+            w.i_switch_avg,
+            w.i_switch_rms,
+            if soft { 0.0 } else { w.i_valley },
+            w.i_peak,
+            Some(w.v_switch_off),
+            &l.switch,
+        ),
+        "rectifier": position(
+            s * w.i_rectifier_avg,
+            w.i_rectifier_rms,
+            s * rect_on,
+            s * rect_off,
+            Some(w.v_rectifier_off),
+            &l.rectifier,
+        ),
+        "total_w": l.total(),
+        "efficiency_switches_only": eff(p, l.total()),
+        "warnings": Vec::<String>::new(),
+    }))
+}
+
+/// Closed-form currents of the push-pull converter (core module documentation of
+/// `jouleon_core::topology::push_pull`): the core model returns losses only. Each switch:
+/// average, RMS, turn-on and turn-off current in A; each rectifier: the same, unsigned.
+struct PushPullCurrents {
+    sw: [f64; 4],
+    rect: [f64; 4],
+}
+
+fn push_pull_currents(op: &PushPullOperatingPoint) -> PushPullCurrents {
+    let d = op.duty();
+    let (i, di, n) = (op.i_out, op.i_ripple, op.n);
+    let ms = i * i + di * di / 12.0;
+    let (i_v, i_p) = (i - 0.5 * di, i + 0.5 * di);
+    PushPullCurrents {
+        sw: [d * i / n, (d * ms).sqrt() / n, i_v / n, i_p / n],
+        rect: [
+            0.5 * i,
+            (ms * (d + 0.5 * (0.5 - d))).sqrt(),
+            0.5 * i_p,
+            0.5 * i_v,
+        ],
+    }
+}
+
+pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
+    let a = push_pull_args(args)?;
+    let l =
+        a.op.losses(
+            [&a.switches, &a.switches],
+            [&a.rectifier, &a.rectifier],
+            [a.t_j; 4],
+        )
+        .map_err(|e| core_error(e, &[]))?;
+    let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
+    let c = push_pull_currents(&a.op);
+    let s = if a.synchronous { -1.0 } else { 1.0 };
+    let v_sw = 2.0 * a.op.v_in;
+    let side = |k: usize| {
+        (
+            position(
+                c.sw[0],
+                c.sw[1],
+                c.sw[2],
+                c.sw[3],
+                Some(v_sw),
+                &l.switches[k],
+            ),
+            position(
+                s * c.rect[0],
+                c.rect[1],
+                s * c.rect[2],
+                s * c.rect[3],
+                Some(v_sw / a.op.n),
+                &l.rectifiers[k],
+            ),
+        )
+    };
+    let ((sa, ra), (sb, rb)) = (side(0), side(1));
+    Ok(json!({
+        "duty": a.op.duty(),
+        "i_in_avg_a": p / a.op.v_in,
+        "switches": { "a": sa, "b": sb },
+        "rectifier": { "a": ra, "b": rb },
+        "total_w": l.total(),
+        "efficiency_switches_only": eff(p, l.total()),
+        "warnings": Vec::<String>::new(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fet() -> Value {
+        json!({ "r_ds_on_25": 0.004, "e_on_ref": 6e-5, "e_off_ref": 4e-5, "i_ref": 50.0, "v_ref": 50.0 })
+    }
+
+    fn boost() -> Value {
+        json!({ "v_in": 12.0, "v_out": 48.0, "i_out": 5.0, "i_ripple": 4.0, "f_sw": 2e5,
+                "high_side_device": fet(), "low_side_device": fet() })
+    }
+
+    #[test]
+    fn boost_inductance_and_ripple_must_agree() {
+        // L for 4 A at D = 0.75: 12·0.75/(4·2e5) = 11.25 µH.
+        let mut a = boost();
+        a["l"] = json!(11.25e-6);
+        assert!(boost_losses(&a).is_ok());
+        a["l"] = json!(22.5e-6);
+        let e = boost_losses(&a).unwrap_err();
+        assert!(e.contains("disagree"), "{e}");
+        let mut b = boost();
+        b.as_object_mut().unwrap().remove("i_ripple");
+        b["l"] = json!(11.25e-6);
+        let r = boost_losses(&b).unwrap();
+        assert!((r["i_l_peak_a"].as_f64().unwrap() - 22.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rectifier_and_device_errors_are_clear() {
+        let mut a = boost();
+        a["high_side_diode"] = json!({ "v_f0": 0.4, "r_f": 0.01 });
+        assert!(boost_losses(&a).unwrap_err().contains("not both"));
+        let mut b = boost();
+        b.as_object_mut().unwrap().remove("high_side_device");
+        assert!(boost_losses(&b).unwrap_err().contains("high_side"));
+        let mut c = boost();
+        c["low_side_device"] = json!("no-such-part");
+        assert!(boost_losses(&c).unwrap_err().contains("unknown component"));
+    }
+
+    #[test]
+    fn core_errors_pass_through() {
+        let mut a = boost();
+        a["v_out"] = json!(6.0);
+        assert!(boost_losses(&a).is_err());
+        let d = json!({ "v_in": 800.0, "v_out": 400.0, "n": 2.0, "l_s": 6e-5, "phase_shift": 2.0,
+                        "f_sw": 1e5, "primary_device": fet(), "secondary_device": fet() });
+        assert!(dab_losses(&d).is_err());
+    }
+
+    #[test]
+    fn push_pull_needs_a_rectifier() {
+        let a = json!({ "v_in": 48.0, "v_out": 5.0, "i_out": 20.0, "n": 4.0, "i_ripple": 6.0,
+                        "f_sw": 2e5, "switches_device": fet() });
+        assert!(push_pull_losses(&a).unwrap_err().contains("rectifier"));
+    }
+}

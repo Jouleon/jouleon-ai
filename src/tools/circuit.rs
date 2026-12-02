@@ -8,8 +8,10 @@
 use std::collections::BTreeMap;
 
 use jouleon_core::circuit::templates::{
-    simulate_periodic, B6Template, BuckLoad, BuckTemplate, HalfBridgeTemplate, JunctionTemperature,
-    PeriodicResult, PeriodicTemplate, SignalStats, TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
+    simulate_periodic, B6Template, BoostTemplate, BuckLoad, BuckTemplate, DabTemplate,
+    FlybackTemplate, FullBridgeTemplate, HalfBridgeTemplate, JunctionTemperature, PeriodicResult,
+    PeriodicTemplate, PushPullTemplate, SignalStats, TemplateDevice, TemplateThermal,
+    TEMPLATE_R_OFF,
 };
 use jouleon_core::circuit::{
     Circuit, ElementKind, NodeId, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
@@ -670,8 +672,14 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
     let template = args
         .get("template")
         .and_then(Value::as_str)
-        .ok_or("missing string: template (buck, half_bridge, b6)")?;
+        .ok_or("missing string: template (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull)")?;
     let opts = periodic_options(args)?;
+    if matches!(
+        template,
+        "boost" | "dab" | "full_bridge" | "flyback" | "push_pull"
+    ) {
+        return new_template(template, args, &opts);
+    }
     let t_dead = num(args, "t_dead", Some(0.0))?;
     let load = args
         .get("load")
@@ -793,9 +801,134 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
             b6_result(&r)
         }
         other => Err(format!(
-            "unknown template {other:?} (buck, half_bridge, b6)"
+            "unknown template {other:?} (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull)"
         )),
     }
+}
+
+/// `periodic_steady_state` of the v2.3.0 templates (boost, dab, full_bridge, flyback, push_pull):
+/// the mode-1 operating point and inline devices of the matching `*_losses` tool plus the
+/// output capacitance `c_out` (boost, full_bridge, flyback), at a fixed junction temperature
+/// `t_j`. The result lists every element current (`signals.<element>`), the powers, the device
+/// losses and the clamp loss of the flyback.
+fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<Value, String> {
+    use super::topology as tp;
+    if num(args, "t_dead", Some(0.0))? != 0.0 {
+        return Err(format!(
+            "t_dead is not supported by the {template} template"
+        ));
+    }
+    for k in ["r_th_case_ambient", "t_ambient", "inductor"] {
+        if args.get(k).is_some() {
+            return Err(format!(
+                "{k} is not supported by the {template} template (fixed t_j only)"
+            ));
+        }
+    }
+    let mos = |m: &jouleon_core::losses::MosfetParams| TemplateDevice::Mosfet {
+        params: m.clone(),
+        body_diode: None,
+    };
+    let (t, t_j, source, loads): (PeriodicTemplate, f64, &str, &[&str]) = match template {
+        "boost" => {
+            let a = tp::boost_args(args)?;
+            let t = BoostTemplate::from_operating_point(
+                &a.op,
+                num(args, "c_out", None)?,
+                &a.rectifier,
+                &a.low_side,
+            )
+            .map_err(|e| core_error(e, &[]))?;
+            (
+                PeriodicTemplate::Boost(t),
+                a.t_j,
+                "V_in",
+                &["R_load", "I_load"],
+            )
+        }
+        "dab" => {
+            let a = tp::dab_args(args)?;
+            let devices = (0..8)
+                .map(|k| mos(if k < 4 { &a.primary } else { &a.secondary }))
+                .collect();
+            let t = DabTemplate::from_operating_point(&a.op, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::Dab(t), a.t_j, "V_1", &["V_2"])
+        }
+        "full_bridge" => {
+            let a = tp::full_bridge_args(args)?;
+            let devices = (0..8)
+                .map(|k| {
+                    if k < 4 {
+                        mos(&a.primary)
+                    } else {
+                        TemplateDevice::Diode(a.rectifier.clone())
+                    }
+                })
+                .collect();
+            let t =
+                FullBridgeTemplate::from_operating_point(&a.op, num(args, "c_out", None)?, devices)
+                    .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::FullBridge(t), a.t_j, "V_in", &["I_load"])
+        }
+        "flyback" => {
+            let a = tp::flyback_args(args)?;
+            let t = FlybackTemplate::from_operating_point(
+                &a.op,
+                num(args, "c_out", None)?,
+                &a.switch,
+                &a.rectifier,
+            )
+            .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::Flyback(t), a.t_j, "V_in", &["I_load"])
+        }
+        _ => {
+            let a = tp::push_pull_args(args)?;
+            let devices = vec![
+                mos(&a.switches),
+                mos(&a.switches),
+                TemplateDevice::Diode(a.rectifier.clone()),
+                TemplateDevice::Diode(a.rectifier.clone()),
+            ];
+            let t = PushPullTemplate::from_operating_point(&a.op, devices)
+                .map_err(|e| core_error(e, &[]))?;
+            (PeriodicTemplate::PushPull(t), a.t_j, "V_in", &["I_load"])
+        }
+    };
+    let r = simulate_periodic(&t, &JunctionTemperature::Fixed(t_j), opts)
+        .map_err(|e| pss_error(e, &[]))?;
+    let mut signals = Map::new();
+    for e in &r.template.circuit.elements {
+        if let Some(s) = r.current_stats(&e.name) {
+            signals.insert(e.name.clone(), stats_json(s));
+        }
+    }
+    let p_in = -power(&r, source);
+    let p_out: f64 = loads.iter().map(|l| power(&r, l)).sum();
+    // The flyback clamp is the source V_cl absorbing power (dissipated in the clamp resistor).
+    let clamp = if template == "flyback" {
+        -power(&r, "V_cl")
+    } else {
+        0.0
+    };
+    let total = r.losses.total() + clamp;
+    let devices: Vec<Value> = r
+        .losses
+        .devices
+        .iter()
+        .enumerate()
+        .map(|(k, d)| {
+            json!({ "index": k, "conduction_w": d.losses.conduction,
+                    "switching_w": d.losses.switching, "t_j_c": r.t_j[k] })
+        })
+        .collect();
+    let mut out = common(&r);
+    out["template"] = json!(template);
+    out["signals"] = Value::Object(signals);
+    out["power"] =
+        json!({ "p_in_w": p_in, "p_out_w": p_out, "energy_residual_w": p_in - p_out - total });
+    out["losses"] = json!({ "devices": devices, "clamp_w": clamp, "total_w": total });
+    Ok(out)
 }
 
 /// Inductor of the `inductor` argument: the project file's `study.inductor` object
@@ -1423,7 +1556,7 @@ mod tests {
         };
         let cases: Vec<(Mutation, &str)> = vec![
             (
-                Box::new(|a| a["template"] = json!("flyback")),
+                Box::new(|a| a["template"] = json!("buckboost")),
                 "unknown template",
             ),
             (

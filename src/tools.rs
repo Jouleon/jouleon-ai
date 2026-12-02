@@ -26,6 +26,7 @@ mod mission;
 mod optimizer;
 mod schematic;
 mod thermal2d;
+mod topology;
 mod transient2d;
 
 /// Description of a tool with a JSON schema for its input.
@@ -67,6 +68,7 @@ pub fn specs() -> Vec<ToolSpec> {
         .find(|s| s.name == "transient_simulate")
         .map(|s| s.input_schema.clone())
         .unwrap_or_default();
+    specs.extend(topology::specs());
     specs.extend([
         ToolSpec {
             name: "load_profile_simulate",
@@ -785,7 +787,7 @@ fn base_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "periodic_steady_state",
-            description: "Periodic steady state (mode 3) of a converter template: buck, half_bridge \
+            description: "Periodic steady state (mode 3) of a converter template: boost, dab, full_bridge, flyback (see the template argument) or buck, half_bridge \
                           (split DC link, series R-L load from the switch node to the midpoint) or \
                           b6 (IGBT/diode inverter, sine PWM, R-L load per phase to the DC-link \
                           midpoint), found by Newton shooting (default) or brute-force period \
@@ -809,7 +811,7 @@ fn base_specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["buck", "half_bridge", "b6"], "description": "Converter template" },
+                    "template": { "type": "string", "enum": ["buck", "half_bridge", "b6", "boost", "dab", "full_bridge", "flyback", "push_pull"], "description": "Converter template. boost, dab, full_bridge, flyback, push_pull (push_pull: not available in mode 3 yet, returns an error) take the operating-point fields and inline devices of boost_losses, dab_losses, full_bridge_losses, flyback_losses, push_pull_losses (no load / duty) plus c_out in F (boost, full_bridge, flyback: output capacitance, > 0) and t_j in °C; result: signals.<element> current statistics, power, losses.devices[] and clamp_w (flyback), flyback needs l_lk > 0 and CCM" },
                     "v_in": { "type": "number", "description": "buck: input voltage in V, > 0" },
                     "v_dc": { "type": "number", "description": "half_bridge / b6: DC-link voltage in V, > 0 (rails at ±v_dc/2)" },
                     "duty": { "type": "number", "description": "buck / half_bridge: high-side duty cycle in 1, 0 < duty < 1, on-time first in the period" },
@@ -853,7 +855,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     "max_periods": { "type": "integer", "description": "brute_force: maximum number of periods (count)", "default": 100000, "minimum": 1 },
                     "max_newton": { "type": "integer", "description": "shooting: maximum number of Newton iterations (count)", "default": 20, "minimum": 1 }
                 },
-                "required": ["template", "f_sw", "load", "dt_max"]
+                "required": ["template", "f_sw", "dt_max"]
             }),
         },
         ToolSpec {
@@ -1130,6 +1132,11 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "buck_losses" => buck_losses(args),
         "half_bridge_losses" => half_bridge_losses(args),
         "b6_losses" => b6_losses(args),
+        "boost_losses" => topology::boost_losses(args),
+        "dab_losses" => topology::dab_losses(args),
+        "full_bridge_losses" => topology::full_bridge_losses(args),
+        "flyback_losses" => topology::flyback_losses(args),
+        "push_pull_losses" => topology::push_pull_losses(args),
         "b6_thermal" => b6_thermal(args),
         "buck_thermal" => buck_thermal(args),
         "thermal_impedance" => thermal_impedance(args),
