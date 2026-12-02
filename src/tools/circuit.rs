@@ -685,6 +685,12 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
     ) {
         return new_template(template, args, &opts);
     }
+    // An unknown template fails before its (template-specific) fields are read.
+    if !matches!(template, "buck" | "half_bridge" | "b6") {
+        return Err(format!(
+            "unknown template {template:?} (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll)"
+        ));
+    }
     let t_dead = num(args, "t_dead", Some(0.0))?;
     let load = args
         .get("load")
@@ -805,9 +811,7 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
                 simulate_periodic(&t, &tj, &opts).map_err(|e| pss_error(e, &B6_DEVICE_NAMES))?;
             b6_result(&r)
         }
-        other => Err(format!(
-            "unknown template {other:?} (buck, half_bridge, b6, boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll)"
-        )),
+        other => Err(format!("unknown template {other:?}")),
     }
 }
 
