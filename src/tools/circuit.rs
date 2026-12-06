@@ -20,7 +20,7 @@ use jouleon_core::circuit::{
 use jouleon_core::coupling::FixedPointOptions;
 use serde_json::{json, Map, Value};
 
-use super::{b6_device, core_error, num, B6_DEVICE_NAMES, MAX_TIMES};
+use super::{b6_device, core_error, num, B6_DEVICE_NAMES, MAX_SAMPLE_VALUES};
 use jouleon_core::circuit::waveform::{decimate_min_max, ringdown};
 
 /// Largest number of circuit elements of one `transient_simulate` call (count).
@@ -321,26 +321,65 @@ fn probe_values(res: &SwitchingResult, net: &Netlist, p: &ProbeKind) -> Vec<f64>
     }
 }
 
+/// Reads the sample times: either `sample_times` (list, s) or `sample_grid`
+/// `{t_start, t_stop, n}` (uniform grid, s, s, count), at most one of them. Pure input
+/// translation; the grid is `t_start + (t_stop - t_start) k / (n - 1)`, `k = 0..n`.
 fn sample_times(args: &Value, t_stop: f64) -> Result<Vec<f64>, String> {
-    let Some(raw) = args.get("sample_times") else {
-        return Ok(Vec::new());
-    };
-    let raw = raw.as_array().ok_or("sample_times must be an array")?;
-    if raw.len() > MAX_TIMES {
-        return Err(format!(
-            "sample_times: at most {MAX_TIMES} entries, got {}",
-            raw.len()
-        ));
+    match (args.get("sample_times"), args.get("sample_grid")) {
+        (Some(_), Some(_)) => Err("give either sample_times or sample_grid, not both".into()),
+        (None, None) => Ok(Vec::new()),
+        (Some(raw), None) => {
+            let raw = raw.as_array().ok_or("sample_times must be an array")?;
+            if raw.len() > MAX_SAMPLE_VALUES {
+                return Err(format!(
+                    "sample_times: at most {MAX_SAMPLE_VALUES} entries, got {}",
+                    raw.len()
+                ));
+            }
+            raw.iter()
+                .enumerate()
+                .map(|(k, t)| match t.as_f64() {
+                    Some(t) if (0.0..=t_stop).contains(&t) => Ok(t),
+                    _ => Err(format!(
+                        "sample_times[{k}]: must be a number in [0, t_stop] s, got {t}"
+                    )),
+                })
+                .collect()
+        }
+        (None, Some(g)) => {
+            let t0 = num(g, "t_start", None).map_err(|e| format!("sample_grid: {e}"))?;
+            let t1 = num(g, "t_stop", None).map_err(|e| format!("sample_grid: {e}"))?;
+            let n = g
+                .get("n")
+                .and_then(Value::as_u64)
+                .ok_or("sample_grid.n: must be an integer >= 1 (count)")?;
+            if !(0.0..=t_stop).contains(&t0) || !(t0..=t_stop).contains(&t1) {
+                return Err(format!(
+                    "sample_grid: need 0 <= t_start <= t_stop <= t_stop of the run ({t_stop} s), \
+                     got t_start = {t0} s, t_stop = {t1} s"
+                ));
+            }
+            if n == 0 || n > MAX_SAMPLE_VALUES as u64 {
+                return Err(format!(
+                    "sample_grid.n: must be in 1..={MAX_SAMPLE_VALUES} (count), got {n}"
+                ));
+            }
+            let n = n as usize;
+            if n == 1 {
+                return Ok(vec![t0]);
+            }
+            let last = (n - 1) as f64;
+            Ok((0..n)
+                .map(|k| {
+                    if k == n - 1 {
+                        t1
+                    } else {
+                        t0 + (t1 - t0) * (k as f64) / last
+                    }
+                })
+                .collect())
+        }
     }
-    raw.iter()
-        .enumerate()
-        .map(|(k, t)| match t.as_f64() {
-            Some(t) if (0.0..=t_stop).contains(&t) => Ok(t),
-            _ => Err(format!(
-                "sample_times[{k}]: must be a number in [0, t_stop] s, got {t}"
-            )),
-        })
-        .collect()
 }
 
 /// `transient_simulate`: core [`Circuit::switching_transient`] from the element initial
@@ -400,6 +439,15 @@ fn run_transient(
         probes.push((name, kind));
     }
     let times = sample_times(args, t_stop)?;
+    if times.len().saturating_mul(probes.len()) > MAX_SAMPLE_VALUES {
+        return Err(format!(
+            "sample points x probes: {} points x {} probes = {} > {MAX_SAMPLE_VALUES} values; \
+             use fewer points or probes",
+            times.len(),
+            probes.len(),
+            times.len() * probes.len()
+        ));
+    }
     let max_points = opt_count(args, "max_points", 0, MAX_POINTS)?;
     if (1..4).contains(&max_points) {
         return Err(format!(
@@ -1241,6 +1289,75 @@ mod tests {
         assert_eq!(r["points"], json!(res.times.len()));
         assert!(r.get("waveforms").is_none());
         assert_eq!(r["warnings"], json!([]));
+    }
+
+    #[test]
+    fn sample_grid_gives_the_values_of_the_equivalent_list() {
+        let mut g = rc_args();
+        g.as_object_mut().unwrap().remove("sample_times");
+        g["sample_grid"] = json!({ "t_start": 0.0, "t_stop": 2e-3, "n": 5 });
+        let rg = call("transient_simulate", &g).unwrap();
+        let mut l = rc_args();
+        l["sample_times"] = json!([0.0, 5e-4, 1e-3, 1.5e-3, 2e-3]);
+        let rl = call("transient_simulate", &l).unwrap();
+        assert_eq!(rg["sample_times_s"], rl["sample_times_s"]);
+        assert_eq!(rg["samples"], rl["samples"]);
+        g["sample_grid"] = json!({ "t_start": 1e-3, "t_stop": 1e-3, "n": 1 });
+        let r1 = call("transient_simulate", &g).unwrap();
+        assert_eq!(r1["sample_times_s"], json!([1e-3]));
+    }
+
+    #[test]
+    fn sample_grid_beyond_the_old_list_limit_and_output_limit() {
+        let mut a = rc_args();
+        a.as_object_mut().unwrap().remove("sample_times");
+        // 20 001 points x 2 probes = 40 002 values, was rejected above 10 000 points.
+        a["sample_grid"] = json!({ "t_start": 0.0, "t_stop": 2e-3, "n": 20_001 });
+        let r = call("transient_simulate", &a).unwrap();
+        assert_eq!(r["samples"]["v_c"].as_array().unwrap().len(), 20_001);
+        // 500 001 points x 2 probes = 1 000 002 > 1 000 000.
+        a["sample_grid"]["n"] = json!(500_001);
+        let e = call("transient_simulate", &a).unwrap_err();
+        assert!(
+            e.contains("500001 points x 2 probes = 1000002 > 1000000"),
+            "{e}"
+        );
+        // 500 000 x 2 is exactly the limit.
+        a["sample_grid"]["n"] = json!(500_000);
+        assert!(call("transient_simulate", &a).is_ok());
+    }
+
+    #[test]
+    fn sample_grid_and_sample_times_are_exclusive_and_validated() {
+        let mut a = rc_args();
+        a["sample_grid"] = json!({ "t_start": 0.0, "t_stop": 1e-3, "n": 3 });
+        let e = call("transient_simulate", &a).unwrap_err();
+        assert!(e.contains("not both"), "{e}");
+        a.as_object_mut().unwrap().remove("sample_times");
+        for (g, want) in [
+            (json!({ "t_start": 0.0, "t_stop": 1e-3 }), "n"),
+            (
+                json!({ "t_start": 0.0, "t_stop": 1e-3, "n": 0 }),
+                "sample_grid.n",
+            ),
+            (
+                json!({ "t_start": 0.0, "t_stop": 1e-3, "n": 1.5 }),
+                "sample_grid.n",
+            ),
+            (
+                json!({ "t_start": 2e-3, "t_stop": 1e-3, "n": 3 }),
+                "t_start",
+            ),
+            (json!({ "t_start": 0.0, "t_stop": 3.0, "n": 3 }), "t_stop"),
+            (
+                json!({ "t_start": -1.0, "t_stop": 1e-3, "n": 3 }),
+                "t_start",
+            ),
+        ] {
+            a["sample_grid"] = g;
+            let e = call("transient_simulate", &a).unwrap_err();
+            assert!(e.contains(want), "{want:?} not in {e:?}");
+        }
     }
 
     #[test]
