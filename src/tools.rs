@@ -668,11 +668,12 @@ fn base_specs() -> Vec<ToolSpec> {
                           (initial_state dc_operating_point): adaptive \
                           trapezoidal steps up to dt_max with exact switching events of switches, \
                           IGBTs and diodes (piecewise linear). Node \"0\" is ground. Returns the \
-                          probes at sample_times (samples.<probe>[k], linear between steps), \
+                          probes at sample_times or a uniform sample_grid {t_start, t_stop, n} (samples.<probe>[k], linear between steps; at most 1e6 points x probes), \
                           ringdown measures (measures.<name>.omega_d_rad_s in rad/s, alpha_per_s \
                           in 1/s), optional min/max-decimated waveforms (max_points), switching \
                           events (t_s, element, on, current_a, voltage_v), final_state per \
-                          capacitor (V) and inductor (A), step counts and warnings. Element \
+                          capacitor (V) and inductor (A), step counts, solver_stats {factorizations, \
+                          linear_solves, matrix_dim, nnz_lu} (counts of the linear solver) and warnings. Element \
                           current direction: from nodes[0] through the element to nodes[1]. \
                           Units: V, A, Ω, H, F, s, Hz.",
             input_schema: json!({
@@ -764,7 +765,17 @@ fn base_specs() -> Vec<ToolSpec> {
                             "required": ["name", "kind"]
                         }
                     },
-                    "sample_times": { "type": "array", "description": "Times at which every probe is reported, each in [0, t_stop] s", "maxItems": MAX_TIMES, "items": { "type": "number", "description": "Sample time in s" } },
+                    "sample_times": { "type": "array", "description": "Times at which every probe is reported, each in [0, t_stop] s. Alternative to sample_grid (give at most one); points x probes must be at most 1000000", "maxItems": MAX_SAMPLE_VALUES, "items": { "type": "number", "description": "Sample time in s" } },
+                    "sample_grid": {
+                        "type": "object",
+                        "description": "Uniform sample grid, alternative to sample_times (give at most one): n points from t_start to t_stop inclusive; points x probes must be at most 1000000",
+                        "properties": {
+                            "t_start": { "type": "number", "description": "First sample time in s, in [0, t_stop of the run]" },
+                            "t_stop": { "type": "number", "description": "Last sample time in s, >= t_start and <= t_stop of the run" },
+                            "n": { "type": "integer", "description": "Number of points (count), >= 1; n = 1 gives t_start only", "minimum": 1, "maximum": MAX_SAMPLE_VALUES }
+                        },
+                        "required": ["t_start", "t_stop", "n"]
+                    },
                     "measures": {
                         "type": "array",
                         "description": "Waveform measures. ringdown: d = probe - final_value; omega_d = π / mean spacing of the zero crossings of d (rad/s), alpha = -slope of ln|d| at the extrema of d (1/s)",
@@ -804,7 +815,9 @@ fn base_specs() -> Vec<ToolSpec> {
                           inductor_w, esr_w, total_w; b6: devices[] with reverse_recovery_w), \
                           element_losses[] (per switch / diode element: element, device, \
                           conduction_w, switching_w, reverse_recovery_w), circuit_balance (sources, dissipation, stored energy change in W), \
-                          iterations and warnings. Switching energies are evaluated on the \
+                          iterations, solver_stats {factorizations, linear_solves, matrix_dim, nnz_lu} \
+                          (counts of the final period integration, not summed over the shooting \
+                          iterations) and warnings. Switching energies are evaluated on the \
                           waveforms and not drawn from the circuit, so with library parts \
                           energy_residual_w is minus their switching loss. Units: V, A, Ω, H, \
                           F, s, Hz, °C, K/W, W.",
@@ -1024,6 +1037,10 @@ fn buck_thermal_path_schema(side: &str) -> Value {
 
 /// Largest accepted number of time points per call (keeps results small enough for an LLM).
 const MAX_TIMES: usize = 10_000;
+
+/// Largest number of returned sample values of `transient_simulate` (count): sample points
+/// times probes; also the cap of the `sample_times` list length and of `sample_grid.n`.
+const MAX_SAMPLE_VALUES: usize = 1_000_000;
 
 /// Session context of the tool calls (task V1-AI-01): the project open in the app.
 ///
