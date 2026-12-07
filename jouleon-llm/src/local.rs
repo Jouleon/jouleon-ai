@@ -140,6 +140,8 @@ impl LocalBackend {
         if options.n_ctx == 0 {
             return Err(LlmError::ModelLoad("n_ctx must be > 0".into()));
         }
+        // Catalogue models must still have their published SHA-256 (#221).
+        crate::models::verify_model_file(path).map_err(LlmError::ModelLoad)?;
         let backend = llama_backend()?;
         let params = LlamaModelParams::default().with_n_gpu_layers(options.n_gpu_layers);
         let model = LlamaModel::load_from_file(backend, path, &params)
