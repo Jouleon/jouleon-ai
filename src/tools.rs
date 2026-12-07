@@ -850,7 +850,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     },
                     "inductor": {
                         "type": "object",
-                        "description": "buck / half_bridge: optional core and winding loss model of the inductor L, keys of the project file's study.inductor (format version 6): v_e in m³, a_e in m², turns, core {type: steinmetz, k in W/m³, alpha, beta, fit_range?} or {type: library, material}, winding {r_dc_20 in Ω, alpha_t in 1/K, ac_factor {type: none | table {frequencies in Hz, factors} | dowell {layers, thickness in m, porosity, rho_20 in Ω·m}}}, thermal {r_th in K/W to t_ambient, default 25 °C}. Result inductor {p_core_w, p_winding_w, p_winding_extrapolated_w, winding_extrapolated, total_w, t_winding_c, iterations, f_0_hz, b_peak_t, i_rms_a, warnings}: iGSE of the simulated flux L·i/(N·A_e) and winding loss of the spectrum of the simulated current"
+                        "description": "buck / half_bridge: optional core and winding loss model of the inductor L, keys of the project file's study.inductor (format version 6): v_e in m³, a_e in m², turns, core {type: steinmetz, k in W/m³, alpha, beta, fit_range?} or {type: library, material}, winding {r_dc_20 in Ω, alpha_t in 1/K, ac_factor {type: none | table {frequencies in Hz, factors} | dowell {layers, thickness in m, porosity, rho_20 in Ω·m}}}, thermal {r_th in K/W to t_ambient, default 25 °C}. Result inductor {p_core_w, p_winding_w, p_winding_extrapolated_w, winding_extrapolated, total_w, t_winding_c, iterations, f_0_hz, b_peak_t, b_max_t (peak |B| in T), i_rms_a, warnings (fit range, DC bias, saturation against the library material's B_sat(T) at t_winding)}: iGSE of the simulated flux L·i/(N·A_e) and winding loss of the spectrum of the simulated current"
                     },
                     "high_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id (e.g. example-si-100v) or {\"r_on\": on-state resistance in Ω, >= 0, 0 = ideal}" },
                     "low_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id or {\"r_on\": on-state resistance in Ω}; both sides library parts or both resistive" },
@@ -1266,6 +1266,7 @@ fn component_source(s: &jouleon_library::Source) -> Value {
 const COMPONENT_UNITS: &[(&str, &str)] = &[
     // Switch / MosfetParams
     ("v_ds_max", "V"),
+    ("t_j_max", "°C"),
     ("r_ds_on_25", "Ω"),
     ("r_ds_on_tc", "1/K"),
     ("e_on_ref", "J"),
