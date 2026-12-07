@@ -126,6 +126,7 @@ pub(super) fn input_schema() -> Value {
                             "f": { "type": "number", "description": "sine, triangle: frequency in Hz, > 0" },
                             "b_peak": { "type": "number", "description": "sine: peak flux density in T, >= 0" },
                             "delta_b": { "type": "number", "description": "triangle: peak-to-peak flux density in T, >= 0" },
+                            "b_dc": { "type": "number", "description": "sine, triangle: DC (mean) flux density in T for the saturation check only, |B|max = |b_dc| + amplitude (default 0; the Steinmetz loss ignores it). piecewise_linear takes absolute b values instead" },
                             "duty": { "type": "number", "description": "triangle: rise fraction of the period in 1, 0 < duty < 1" },
                             "t": { "type": "array", "description": "piecewise_linear: corner times in s, strictly increasing, at least 3 points", "minItems": 3, "maxItems": MAX_POINTS, "items": { "type": "number", "description": "Time in s" } },
                             "b": { "type": "array", "description": "piecewise_linear: flux density at each corner in T, b[last] = b[0]", "minItems": 3, "maxItems": MAX_POINTS, "items": { "type": "number", "description": "Flux density in T" } }
@@ -195,7 +196,9 @@ pub(super) const DESCRIPTION: &str = "Inductor / transformer winding losses (mod
     p_core_w, f_eq_hz (triangle, piecewise_linear)}; winding {rho_ohm_m, r_dc_ohm, i_rms_a, p_dc_w, p_ac_w, p_winding_w, \
     harmonics[{n, f_hz, i_rms_a, f_r, p_w}], r_ac[{f_hz, f_r, r_ac_ohm}]}; total_w; warnings \
     (e.g. F_R table clamped, core outside the Steinmetz fit range of a library material or of \
-    core.fit_range; for a triangle or piecewise-linear flux the fit frequency range is checked \
+    core.fit_range, core saturated: largest |B| above B_sat(t_core) of a library material, checked \
+    when t_core is given; sine and triangle are zero-mean, so give flux.b_dc for a DC-biased \
+    inductor (|B|max = |b_dc| + B̂ or ΔB/2), piecewise_linear uses its absolute b values; for a triangle or piecewise-linear flux the fit frequency range is checked \
     at the iGSE equivalent frequency of each flux ramp, listed in core.f_eq_hz). Units: W, W/m³, \
     T, Hz, s, m, m³, Ω, Ω·m, A, °C, 1/K.";
 
@@ -318,9 +321,21 @@ fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
     // Core loss, fit-range warnings and, for triangle / piecewise-linear flux, the iGSE
     // equivalent frequencies of the ramps in Hz (the frequencies the fit range is checked at;
     // none for a constant flux).
-    let (loss, warnings, f_eq) = match flux.get("kind").and_then(Value::as_str) {
+    // Largest |B(t)| in T of the given flux for the saturation check (#275): sine |b_dc| + B̂,
+    // triangle |b_dc| + ΔB/2 (the loss itself is zero-mean Steinmetz, b_dc only shifts the
+    // peak); piecewise linear: the largest corner magnitude (absolute values, DC included).
+    let b_dc = match flux.get("b_dc") {
+        None => 0.0,
+        Some(_) => fnum("b_dc")?,
+    };
+    if !b_dc.is_finite() {
+        return Err(format!("flux: b_dc must be finite, got {b_dc}"));
+    }
+    let b_abs_max: f64;
+    let (loss, mut warnings, f_eq) = match flux.get("kind").and_then(Value::as_str) {
         Some("sine") => {
             let (f, b_peak) = (fnum("f")?, fnum("b_peak")?);
+            b_abs_max = b_dc.abs() + b_peak.abs();
             let loss = sp.core_loss_sine(f, b_peak, v_e).map_err(ce)?;
             let w = match fit {
                 Some(r) => r.check(f, b_peak, t_check).map_err(ce)?,
@@ -330,6 +345,7 @@ fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
         }
         Some("triangle") => {
             let (f, delta_b, duty) = (fnum("f")?, fnum("delta_b")?, fnum("duty")?);
+            b_abs_max = b_dc.abs() + 0.5 * delta_b.abs();
             let loss = sp.core_loss_triangle(f, delta_b, duty, v_e).map_err(ce)?;
             let w = match fit {
                 Some(r) => r.check_triangle(f, delta_b, duty, t_check).map_err(ce)?,
@@ -361,6 +377,7 @@ fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
                     b[last], b[0]
                 ));
             }
+            b_abs_max = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
             // The core drops the closing point; the period is the span of the corner times.
             let loss = sp.core_loss_closed_period(&t, &b, v_e).map_err(ce)?;
             let w = match fit {
@@ -376,6 +393,18 @@ fn core_result(c: &Value) -> Result<(Value, f64, Vec<LossWarning>), String> {
             ))
         }
     };
+    // Saturation against B_sat(t_core) of a library material with a B_sat table; needs the
+    // core temperature (no check without t_core).
+    if let (Some(id), Some(t)) = (c.get("material").and_then(Value::as_str), t_core) {
+        let table = jouleon_library::find_magnetic_material(id)
+            .map(|m| m.b_sat)
+            .unwrap_or_default();
+        if !table.is_empty() && b_abs_max.is_finite() {
+            let b_sat = jouleon_core::losses::b_sat_at(&table, t).map_err(ce)?;
+            warnings
+                .extend(jouleon_core::losses::saturation_warning(b_abs_max, b_sat).map_err(ce)?);
+        }
+    }
     let mut r = json!({
         "k_i": sp.k_i().map_err(ce)?,
         "p_v_w_per_m3": loss.p_v,
@@ -913,6 +942,66 @@ mod tests {
             let e = call("magnetics_losses", &args).unwrap_err();
             assert!(e.contains(msg), "{args}: {e}");
         }
+    }
+
+    #[test]
+    fn library_material_brings_its_saturation_flux_density() {
+        // example-ferrite: B_sat = 0.49 T at 25 °C, 0.39 T at 100 °C (linear in between,
+        // library data). Saturation needs t_core; the fit range is set wide so that only the
+        // saturation check can warn.
+        let core = |kind: Value, t_core: Option<f64>| {
+            let mut c = json!({ "core": { "material": "example-ferrite", "v_e": 3e-6,
+                "fit_range": {}, "flux": kind } });
+            if let Some(t) = t_core {
+                c["core"]["t_core"] = json!(t);
+            }
+            c
+        };
+        let sine = |b: f64| json!({ "kind": "sine", "f": 1e5, "b_peak": b });
+        let w = |a: &Value| call("magnetics_losses", a).unwrap()["warnings"].clone();
+        assert_eq!(w(&core(sine(0.48), Some(25.0))), json!([]));
+        let sat = w(&core(sine(0.50), Some(25.0)));
+        assert_eq!(sat.as_array().unwrap().len(), 1, "{sat}");
+        assert!(
+            sat[0].as_str().unwrap().starts_with("core saturates"),
+            "{sat}"
+        );
+        // At 100 °C B_sat = 0.39 T: 0.40 T saturates; at 62.5 °C B_sat = 0.44 T: 0.43 T does not.
+        assert_eq!(
+            w(&core(sine(0.40), Some(100.0))).as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(w(&core(sine(0.43), Some(62.5))), json!([]));
+        assert_eq!(
+            w(&core(sine(0.45), Some(62.5))).as_array().unwrap().len(),
+            1
+        );
+        // DC bias (buck inductor of buck-inductor.jouleon): B_dc = 0.45 T, ΔB = 0.09 T gives
+        // |B|max = 0.45 + 0.045 = 0.495 T > 0.49 T at 25 °C; without b_dc only 0.045 T.
+        let biased = |b_dc: Option<f64>| {
+            let mut f = json!({ "kind": "triangle", "f": 2e5, "delta_b": 0.09, "duty": 0.25 });
+            if let Some(b) = b_dc {
+                f["b_dc"] = json!(b);
+            }
+            f
+        };
+        assert_eq!(w(&core(biased(None), Some(25.0))), json!([]));
+        let sat = w(&core(biased(Some(0.45)), Some(25.0)));
+        assert_eq!(sat.as_array().unwrap().len(), 1, "{sat}");
+        assert!(sat[0].as_str().unwrap().contains("0.495"), "{sat}");
+        assert_eq!(
+            w(&core(biased(Some(-0.44)), Some(25.0))),
+            json!([]),
+            "0.44 + 0.045 = 0.485 T < 0.49 T"
+        );
+        // No core temperature: no saturation check.
+        assert_eq!(w(&core(sine(0.60), None)), json!([]));
+        // Triangle: |B|max = ΔB/2; piecewise linear: largest |corner|.
+        let tri = json!({ "kind": "triangle", "f": 1e5, "delta_b": 1.0, "duty": 0.5 });
+        assert_eq!(w(&core(tri, Some(25.0))).as_array().unwrap().len(), 1);
+        let pwl = json!({ "kind": "piecewise_linear", "t": [0.0, 2e-6, 1e-5],
+            "b": [-0.1, 0.5, -0.1] });
+        assert_eq!(w(&core(pwl, Some(25.0))).as_array().unwrap().len(), 1);
     }
 
     #[test]

@@ -130,8 +130,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           synchronous buck converter with electro-thermal coupling. The ripple is \
                           i_ripple or follows from the inductance l (CCM: (v_in - v_out)·D/(l·f_sw)); \
                           with both they must agree (rel 1e-3). Returns duty, i_ripple_a, per switch \
-                          conduction_w, switching_w, t_j_c, total_w, efficiency_switches_only and \
-                          warnings (e.g. beyond the CCM boundary i_ripple/2 > i_out, or i_ripple = 0 \
+                          conduction_w, switching_w, t_j_c, t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown), total_w, \
+                          efficiency_switches_only and warnings (e.g. t_j_c above t_j_max_c, beyond the CCM boundary i_ripple/2 > i_out, or i_ripple = 0 \
                           assumed because neither l nor i_ripple was given). \
                           Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
@@ -161,7 +161,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           both, or per switch high_side_id / high_side_device and low_side_id / \
                           low_side_device. Ripple: i_ripple or the inductance l (as buck_losses). \
                           Also returns the output power, the efficiency counting only the switch \
-                          losses, i_ripple_a and warnings (as buck_losses). \
+                          losses, i_ripple_a, per switch t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown) and warnings (as buck_losses, \
+                          including t_j_c above t_j_max_c). \
                           Units: V, A, H, Hz, °C, K/W, Ω, J, W.",
             input_schema: json!({
                 "type": "object",
@@ -191,7 +192,9 @@ fn base_specs() -> Vec<ToolSpec> {
             description: "Calculate conduction and switching losses and junction temperatures of a \
                           synchronous DC-DC half bridge (MOSFET leg with inductor) in buck or boost \
                           mode, with electro-thermal coupling. The sign of the inductor current at \
-                          each commutation decides which switch switches hard. Units: V, A, Hz, °C, K/W.",
+                          each commutation decides which switch switches hard. Per switch also \
+                          t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown); warnings list junction temperatures above it. \
+                          Units: V, A, Hz, °C, K/W.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -244,7 +247,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           (device, temperature-independent). Per device conduction_w, \
                           switching_w (turn-on + turn-off) and reverse_recovery_w in W as in \
                           evaluate_project; for the diodes switching_w still repeats \
-                          reverse_recovery_w (deprecated, removed after one release). \
+                          reverse_recovery_w (deprecated, removed after one release). Per device also \
+                          t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown); warnings list junction temperatures above it. \
                           Units: V, A, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
@@ -639,7 +643,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           electro-thermal steady state, exactly as the app does: parts from the \
                           project's embedded components (format 7) or the built-in library, buck / half bridge / B6 with per-device or shared \
                           heat-sink thermal setup. Returns per device (study order) conduction_w, \
-                          switching_w, reverse_recovery_w in W and t_j_c in °C, plus total_loss_w \
+                          switching_w, reverse_recovery_w in W, t_j_c in °C and t_j_max_c in °C (part \
+                          rating, null if unknown), plus total_loss_w \
                           in W, efficiency (dimensionless, semiconductors only; null where \
                           undefined) and t_sink_c in °C (null for per-device thermal paths), \
                           and for a buck with an inductor (format version 5) inductor \
@@ -647,7 +652,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           winding_extrapolated (F_R table clamped: show as a warning), \
                           t_winding_c, t_ref_c, iterations, warnings} (null without an inductor; \
                           total_loss_w includes it), and warnings (format version 6 and later: list of \
-                          texts, e.g. inductor core outside its Steinmetz fit range, buck beyond \
+                          texts, e.g. junction temperature above T_j,max, inductor core saturated \
+                          (peak flux density above B_sat) or outside its Steinmetz fit range, buck beyond \
                           the CCM boundary; the values are computed anyway). Format version 6 \
                           allows the buck ripple as the inductance operating_point.l (H). \
                           Use this tool (not buck_losses / half_bridge_losses / b6_losses) \
@@ -850,7 +856,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     },
                     "inductor": {
                         "type": "object",
-                        "description": "buck / half_bridge: optional core and winding loss model of the inductor L, keys of the project file's study.inductor (format version 6): v_e in m³, a_e in m², turns, core {type: steinmetz, k in W/m³, alpha, beta, fit_range?} or {type: library, material}, winding {r_dc_20 in Ω, alpha_t in 1/K, ac_factor {type: none | table {frequencies in Hz, factors} | dowell {layers, thickness in m, porosity, rho_20 in Ω·m}}}, thermal {r_th in K/W to t_ambient, default 25 °C}. Result inductor {p_core_w, p_winding_w, p_winding_extrapolated_w, winding_extrapolated, total_w, t_winding_c, iterations, f_0_hz, b_peak_t, i_rms_a, warnings}: iGSE of the simulated flux L·i/(N·A_e) and winding loss of the spectrum of the simulated current"
+                        "description": "buck / half_bridge: optional core and winding loss model of the inductor L, keys of the project file's study.inductor (format version 6): v_e in m³, a_e in m², turns, core {type: steinmetz, k in W/m³, alpha, beta, fit_range?} or {type: library, material}, winding {r_dc_20 in Ω, alpha_t in 1/K, ac_factor {type: none | table {frequencies in Hz, factors} | dowell {layers, thickness in m, porosity, rho_20 in Ω·m}}}, thermal {r_th in K/W to t_ambient, default 25 °C}. Result inductor {p_core_w, p_winding_w, p_winding_extrapolated_w, winding_extrapolated, total_w, t_winding_c, iterations, f_0_hz, b_peak_t, b_max_t (peak |B| in T), i_rms_a, warnings (fit range, DC bias, saturation against the library material's B_sat(T) at t_winding)}: iGSE of the simulated flux L·i/(N·A_e) and winding loss of the spectrum of the simulated current"
                     },
                     "high_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id (e.g. example-si-100v) or {\"r_on\": on-state resistance in Ω, >= 0, 0 = ideal}" },
                     "low_side": { "type": ["string", "object"], "description": "buck / half_bridge: library MOSFET id or {\"r_on\": on-state resistance in Ω}; both sides library parts or both resistive" },
@@ -1266,6 +1272,7 @@ fn component_source(s: &jouleon_library::Source) -> Value {
 const COMPONENT_UNITS: &[(&str, &str)] = &[
     // Switch / MosfetParams
     ("v_ds_max", "V"),
+    ("t_j_max", "°C"),
     ("r_ds_on_25", "Ω"),
     ("r_ds_on_tc", "1/K"),
     ("e_on_ref", "J"),
@@ -1395,6 +1402,7 @@ fn project_result_json(r: &jouleon_io::ProjectResult) -> Value {
             "switching_w": d.switching,
             "reverse_recovery_w": d.reverse_recovery,
             "t_j_c": d.t_j,
+            "t_j_max_c": d.t_j_max,
         })).collect::<Vec<_>>(),
         "total_loss_w": r.total_loss,
         "efficiency": r.efficiency,
@@ -1413,6 +1421,30 @@ fn project_result_json(r: &jouleon_io::ProjectResult) -> Value {
         })),
         "warnings": warning_texts(&r.warnings),
     })
+}
+
+/// T_j,max of library parts at their junction temperatures (#215): for every
+/// `(library id or None, t_j in °C)` the part's `t_j_max` in °C (`null` when unknown or not
+/// stated) and the display texts of the `JunctionTemperatureAboveMaximum` warnings
+/// (`jouleon_io::junction_limits`, comparison in `jouleon-core`).
+pub(super) fn junction_limit_json(
+    devices: &[(Option<&str>, f64)],
+) -> Result<(Vec<Value>, Vec<String>), String> {
+    let lib = jouleon_library::Library::default();
+    let mut limits = Vec::with_capacity(devices.len());
+    let mut warnings = Vec::new();
+    for (id, t_j) in devices {
+        match id {
+            Some(id) => {
+                let (l, w) =
+                    jouleon_io::junction_limits(&lib, [(*id, *t_j)]).map_err(|e| e.to_string())?;
+                limits.push(json!(l[0]));
+                warnings.extend(warning_texts(&w));
+            }
+            None => limits.push(Value::Null),
+        }
+    }
+    Ok((limits, warnings))
 }
 
 /// Display text of core loss-model warnings (`jouleon_io::loss_warning_message`).
@@ -1449,14 +1481,20 @@ fn buck_losses(args: &Value) -> Result<Value, String> {
             t_a,
         )
         .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
+    let (limits, t_j_warnings) = junction_limit_json(&[
+        (Some(hs.id.as_str()), r.t_j_high_side),
+        (Some(ls.id.as_str()), r.t_j_low_side),
+    ])?;
+    let mut warnings = buck_warnings(args, &op)?;
+    warnings.extend(t_j_warnings);
     Ok(json!({
         "duty": op.duty(),
         "i_ripple_a": op.i_ripple,
-        "high_side": { "conduction_w": r.losses.high_side.conduction, "switching_w": r.losses.high_side.switching, "t_j_c": r.t_j_high_side },
-        "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side },
+        "high_side": { "conduction_w": r.losses.high_side.conduction, "switching_w": r.losses.high_side.switching, "t_j_c": r.t_j_high_side, "t_j_max_c": limits[0] },
+        "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side, "t_j_max_c": limits[1] },
         "total_w": r.losses.total(),
         "efficiency_switches_only": buck_efficiency(&op, r.losses.total())?,
-        "warnings": buck_warnings(args, &op)?,
+        "warnings": warnings,
     }))
 }
 
@@ -1569,6 +1607,14 @@ fn buck_thermal(args: &Value) -> Result<Value, String> {
         }
     };
     let ((hs, hs_r_jc), (ls, ls_r_jc)) = (switch("high_side")?, switch("low_side")?);
+    // Library ids of the two switches (for T_j,max); None for inline devices.
+    let lib_id = |side: &str| -> Option<String> {
+        args.get(format!("{side}_id"))
+            .or_else(|| args.get("device_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let (hs_id, ls_id) = (lib_id("high_side"), lib_id("low_side"));
     let path = |key: &str, lib_r_jc: Option<f64>| -> Result<HeatsinkDevice, String> {
         let p = args
             .get(key)
@@ -1595,14 +1641,19 @@ fn buck_thermal(args: &Value) -> Result<Value, String> {
         .losses_coupled_shared_heatsink(&hs, &ls, &sink, t_a, &FixedPointOptions::default())
         .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
     let t = &r.temperatures;
+    let (limits, t_j_warnings) =
+        junction_limit_json(&[(hs_id.as_deref(), t.t_j[0]), (ls_id.as_deref(), t.t_j[1])])?;
     let side = |l: &Losses, k: usize| {
         json!({
             "conduction_w": l.conduction,
             "switching_w": l.switching,
             "t_j_c": t.t_j[k],
+            "t_j_max_c": limits[k],
             "t_case_c": t.t_case[k],
         })
     };
+    let mut warnings = buck_warnings(args, &op)?;
+    warnings.extend(t_j_warnings);
     let total = r.losses.total();
     Ok(json!({
         "duty": op.duty(),
@@ -1615,7 +1666,7 @@ fn buck_thermal(args: &Value) -> Result<Value, String> {
         "efficiency": buck_efficiency(&op, total)?,
         "iterations": r.iterations,
         "i_ripple_a": op.i_ripple,
-        "warnings": buck_warnings(args, &op)?,
+        "warnings": warnings,
     }))
 }
 
@@ -1648,11 +1699,20 @@ fn half_bridge_losses(args: &Value) -> Result<Value, String> {
             "t_j_c": t_j,
         })
     };
+    let (limits, warnings) = junction_limit_json(&[
+        (Some(hs.id.as_str()), r.t_j_high_side),
+        (Some(ls.id.as_str()), r.t_j_low_side),
+    ])?;
+    let mut high_side = side(&r.losses.high_side, r.t_j_high_side);
+    high_side["t_j_max_c"] = limits[0].clone();
+    let mut low_side = side(&r.losses.low_side, r.t_j_low_side);
+    low_side["t_j_max_c"] = limits[1].clone();
     Ok(json!({
         "duty": r.losses.duty,
-        "high_side": side(&r.losses.high_side, r.t_j_high_side),
-        "low_side": side(&r.losses.low_side, r.t_j_low_side),
+        "high_side": high_side,
+        "low_side": low_side,
         "total_w": r.losses.total(),
+        "warnings": warnings,
     }))
 }
 
@@ -1783,6 +1843,10 @@ fn b6_thermal(args: &Value) -> Result<Value, String> {
         .losses_coupled(&igbt, &diode, &sink, t_a, &FixedPointOptions::default())
         .map_err(|e| core_error(e, &B6_DEVICE_NAMES))?;
     let t = &r.temperatures;
+    // T_j,max of a library IGBT (device_id) for IGBTs and diodes; inline devices have none.
+    let lib = args.get("device_id").and_then(Value::as_str);
+    let (limits, t_j_warnings) =
+        junction_limit_json(&t.t_j.iter().map(|&x| (lib, x)).collect::<Vec<_>>())?;
     let out: Vec<Value> = B6_DEVICE_NAMES
         .iter()
         .enumerate()
@@ -1795,6 +1859,7 @@ fn b6_thermal(args: &Value) -> Result<Value, String> {
             };
             d["id"] = json!(name);
             d["t_j_c"] = json!(t.t_j[k]);
+            d["t_j_max_c"] = limits[k].clone();
             d["t_case_c"] = json!(t.t_case[k]);
             d
         })
@@ -1813,6 +1878,7 @@ fn b6_thermal(args: &Value) -> Result<Value, String> {
         "devices": out,
         "total_w": r.total(),
         "iterations": r.iterations,
+        "warnings": t_j_warnings,
     }))
 }
 
@@ -2620,6 +2686,42 @@ mod tests {
         let r = call("b6_losses", &b6_args()).unwrap();
         assert!(r["diode"]["reverse_recovery_w"].as_f64().unwrap() > 0.0);
         assert_eq!(r["diode"]["switching_w"], r["diode"]["reverse_recovery_w"]);
+    }
+
+    #[test]
+    fn junction_temperature_limit_is_reported_and_warned() {
+        // example-si-100v is rated T_j,max = 175 °C (library). With a very poor
+        // thermal path (R_th = 20 K/W) both switches end far above it.
+        let args = |r_th: f64| {
+            json!({ "v_in": 48, "v_out": 12, "i_out": 20, "i_ripple": 4, "f_sw": 200e3,
+                    "high_side": "example-si-100v", "low_side": "example-si-100v",
+                    "r_th_case_ambient": r_th })
+        };
+        let cool = call("buck_losses", &args(2.0)).unwrap();
+        assert_eq!(cool["high_side"]["t_j_max_c"], json!(175.0));
+        assert!(cool["high_side"]["t_j_c"].as_f64().unwrap() < 175.0);
+        let ok = cool["warnings"].as_array().unwrap();
+        assert!(
+            !ok.iter().any(|w| w.as_str().unwrap().contains("T_j,max")),
+            "{ok:?}"
+        );
+        match call("buck_losses", &args(20.0)) {
+            Ok(hot) => {
+                assert!(hot["high_side"]["t_j_c"].as_f64().unwrap() > 175.0, "{hot}");
+                let w = hot["warnings"].as_array().unwrap();
+                assert!(
+                    w.iter()
+                        .any(|w| w.as_str().unwrap().contains("T_j,max = 175")),
+                    "{w:?}"
+                );
+            }
+            // Thermal runaway is reported as an error, which is also acceptable.
+            Err(e) => assert!(e.contains("runaway") || e.contains("converge"), "{e}"),
+        }
+        let (limits, warnings) =
+            junction_limit_json(&[(Some("example-si-100v"), 176.0), (None, 500.0)]).unwrap();
+        assert_eq!(limits, vec![json!(175.0), Value::Null]);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]

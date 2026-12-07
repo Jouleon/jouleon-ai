@@ -1073,6 +1073,8 @@ fn k_snubber(v: &Value) -> Result<f64, String> {
 /// (`jouleon_io::Inductor`, SCHEMA.md), mapped to the core parameters by
 /// `jouleon_io::inductor_params` and its fit range by `jouleon_io::inductor_fit_range`.
 struct InductorArg {
+    /// The project inductor (for its library material's B_sat(T)).
+    ind: jouleon_io::Inductor,
     params: jouleon_core::losses::InductorParams,
     fit: Option<jouleon_core::losses::SteinmetzFitRange>,
     r_th: f64,
@@ -1089,6 +1091,7 @@ fn inductor_arg(v: &Value) -> Result<InductorArg, String> {
         params: jouleon_io::inductor_params(&ind).map_err(|e| format!("inductor: {e}"))?,
         fit: jouleon_io::inductor_fit_range(&ind).map_err(|e| format!("inductor: {e}"))?,
         r_th: ind.thermal.r_th,
+        ind,
     })
 }
 
@@ -1099,6 +1102,11 @@ fn inductor_result(r: &PeriodicResult, ind: &InductorArg, t_ambient: f64) -> Res
         .inductor_losses_coupled("L", &ind.params, ind.r_th, t_ambient, ind.fit.as_ref())
         .map_err(|e| format!("inductor: {}", core_error(e, &[])))?;
     let l = &w.losses;
+    let mut warnings = l.warnings.clone();
+    warnings.extend(
+        jouleon_io::inductor_saturation_warnings(&ind.ind, l.b_max, w.t_winding)
+            .map_err(|e| format!("inductor: {e}"))?,
+    );
     Ok(json!({
         "p_core_w": l.losses.p_core,
         "p_winding_w": l.losses.p_winding,
@@ -1109,8 +1117,9 @@ fn inductor_result(r: &PeriodicResult, ind: &InductorArg, t_ambient: f64) -> Res
         "iterations": w.iterations,
         "f_0_hz": l.f_0,
         "b_peak_t": l.b_peak,
+        "b_max_t": l.b_max,
         "i_rms_a": l.i_rms,
-        "warnings": l.warnings.iter().map(jouleon_io::loss_warning_message).collect::<Vec<_>>(),
+        "warnings": warnings.iter().map(jouleon_io::loss_warning_message).collect::<Vec<_>>(),
     }))
 }
 
@@ -1581,10 +1590,15 @@ mod tests {
         assert_eq!(i["p_winding_w"], json!(w.losses.losses.p_winding));
         assert_eq!(i["t_winding_c"], json!(w.t_winding));
         assert_eq!(i["b_peak_t"], json!(w.losses.b_peak));
-        assert_eq!(
-            i["warnings"].as_array().unwrap().len(),
-            w.losses.warnings.len()
+        assert_eq!(i["b_max_t"], json!(w.losses.b_max));
+        // The core's warnings plus the saturation check against B_sat(T) of the library
+        // material at the winding temperature.
+        let mut want = w.losses.warnings.clone();
+        want.extend(
+            jouleon_io::inductor_saturation_warnings(&ind, w.losses.b_max, w.t_winding).unwrap(),
         );
+        let want: Vec<String> = want.iter().map(jouleon_io::loss_warning_message).collect();
+        assert_eq!(i["warnings"], json!(want));
         // Bad inductor data fails before the simulation; not for the B6 template.
         a["inductor"]["thermal"]["reference"] = json!("heatsink");
         let e = call("periodic_steady_state", &a).unwrap_err();
