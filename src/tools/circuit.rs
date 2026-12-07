@@ -33,6 +33,7 @@ pub(super) fn solver_stats(r: &SwitchingResult) -> Value {
         "linear_solves": r.linear_solves,
         "matrix_dim": r.matrix_dim,
         "nnz_lu": r.nnz_lu,
+        "steps_sdirk": r.steps_sdirk,
     })
 }
 /// Largest `max_points` per returned waveform (count).
@@ -393,7 +394,7 @@ fn sample_times(args: &Value, t_stop: f64) -> Result<Vec<f64>, String> {
 }
 
 /// `transient_simulate`: core [`Circuit::switching_transient`] from the element initial
-/// conditions, probes sampled with [`SwitchingResult::value_at`].
+/// conditions, probes sampled with [`SwitchingResult::interpolate`].
 pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
     let net = netlist(args)?;
     run_transient(&net, args, Vec::new())
@@ -514,7 +515,7 @@ fn run_transient(
     let mut samples = Map::new();
     let mut waveforms = Map::new();
     for ((name, _), y) in probes.iter().zip(&values) {
-        let s: Vec<f64> = times.iter().map(|&t| res.value_at(y, t)).collect();
+        let s = res.interpolate_all(y, &times);
         samples.insert(name.clone(), json!(s));
         if max_points > 0 {
             let keep = decimate_min_max(&res.times, y, max_points);
@@ -1290,10 +1291,10 @@ mod tests {
             .unwrap();
         let v = res.voltage(out);
         for (k, t) in [0.0, 3.3e-4, 1e-3, 2e-3].into_iter().enumerate() {
-            assert_eq!(r["samples"]["v_c"][k], json!(res.value_at(&v, t)));
+            assert_eq!(r["samples"]["v_c"][k], json!(res.interpolate(&v, t)));
             assert_eq!(
                 r["samples"]["i_r"][k],
-                json!(res.value_at(&res.element_currents[1], t))
+                json!(res.interpolate(&res.element_currents[1], t))
             );
         }
         assert_eq!(r["final_state"]["C1"], json!(res.final_state[0]));
@@ -1393,7 +1394,7 @@ mod tests {
         let res = c.switching_transient(&opts, Some(&x0)).unwrap();
         let v = res.voltage(out);
         for (k, t) in [0.0, 3.3e-4, 1e-3, 2e-3].into_iter().enumerate() {
-            assert_eq!(r["samples"]["v_c"][k], json!(res.value_at(&v, t)));
+            assert_eq!(r["samples"]["v_c"][k], json!(res.interpolate(&v, t)));
         }
         // Started in equilibrium: the capacitor sits at the source voltage, no RC charge.
         assert_eq!(r["final_state"]["C1"], json!(res.final_state[0]));

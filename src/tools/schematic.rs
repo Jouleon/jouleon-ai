@@ -224,7 +224,7 @@ mod tests {
         let res = n.circuit.switching_transient(&opts_core, None).unwrap();
         let k = n.circuit.nodes.len();
         let v = res.voltage(jouleon_core::circuit::NodeId(k));
-        assert_eq!(r["samples"]["v_last"][1], json!(res.value_at(&v, 2e-5)));
+        assert_eq!(r["samples"]["v_last"][1], json!(res.interpolate(&v, 2e-5)));
         assert_eq!(r["steps_accepted"], json!(res.steps_accepted));
         for p in &n.probes {
             assert!(r["samples"].get(&p.name).is_some(), "{}", p.name);

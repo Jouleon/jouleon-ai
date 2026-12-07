@@ -666,14 +666,14 @@ fn base_specs() -> Vec<ToolSpec> {
             description: "Time-domain simulation (mode 2/3) of a netlist from the element initial \
                           conditions (v0, i0, SPICE UIC) or from the DC operating point \
                           (initial_state dc_operating_point): adaptive \
-                          trapezoidal steps up to dt_max with exact switching events of switches, \
+                          trapezoidal steps up to dt_max (fourth-order SDIRK steps where the error control sets a shorter step in a circuit without switches and diodes with DC or sine sources) with exact switching events of switches, \
                           IGBTs and diodes (piecewise linear). Node \"0\" is ground. Returns the \
-                          probes at sample_times or a uniform sample_grid {t_start, t_stop, n} (samples.<probe>[k], linear between steps; at most 1e6 points x probes), \
+                          probes at sample_times or a uniform sample_grid {t_start, t_stop, n} (samples.<probe>[k], local cubic interpolation between steps within the segment between two events, linear with a step, pulse or PWL source; at most 1e6 points x probes), \
                           ringdown measures (measures.<name>.omega_d_rad_s in rad/s, alpha_per_s \
                           in 1/s), optional min/max-decimated waveforms (max_points), switching \
                           events (t_s, element, on, current_a, voltage_v), final_state per \
                           capacitor (V) and inductor (A), step counts, solver_stats {factorizations, \
-                          linear_solves, matrix_dim, nnz_lu} (counts of the linear solver) and warnings. Element \
+                          linear_solves, matrix_dim, nnz_lu, steps_sdirk} (counts of the linear solver; steps_sdirk = fourth-order SDIRK steps of a circuit without switches and diodes) and warnings. Element \
                           current direction: from nodes[0] through the element to nodes[1]. \
                           Units: V, A, Ω, H, F, s, Hz.",
             input_schema: json!({
@@ -815,7 +815,7 @@ fn base_specs() -> Vec<ToolSpec> {
                           inductor_w, esr_w, total_w; b6: devices[] with reverse_recovery_w), \
                           element_losses[] (per switch / diode element: element, device, \
                           conduction_w, switching_w, reverse_recovery_w), circuit_balance (sources, dissipation, stored energy change in W), \
-                          iterations, solver_stats {factorizations, linear_solves, matrix_dim, nnz_lu} \
+                          iterations, solver_stats {factorizations, linear_solves, matrix_dim, nnz_lu, steps_sdirk} \
                           (counts of the final period integration, not summed over the shooting \
                           iterations) and warnings. Switching energies are evaluated on the \
                           waveforms and not drawn from the circuit, so with library parts \
