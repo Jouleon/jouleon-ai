@@ -24,7 +24,17 @@ use super::{b6_device, core_error, num, B6_DEVICE_NAMES, MAX_SAMPLE_VALUES};
 use jouleon_core::circuit::waveform::{decimate_min_max, ringdown};
 
 /// Largest number of circuit elements of one `transient_simulate` call (count).
-pub(super) const MAX_ELEMENTS: usize = 10_000;
+pub(super) const MAX_ELEMENTS: usize = 100_000;
+
+/// `solver_stats` output object: the linear-solver counters of one core integration.
+pub(super) fn solver_stats(r: &SwitchingResult) -> Value {
+    json!({
+        "factorizations": r.factorizations,
+        "linear_solves": r.linear_solves,
+        "matrix_dim": r.matrix_dim,
+        "nnz_lu": r.nnz_lu,
+    })
+}
 /// Largest `max_points` per returned waveform (count).
 pub(super) const MAX_POINTS: usize = 100_000;
 /// Default and largest number of returned switching events (count).
@@ -576,6 +586,7 @@ fn run_transient(
         "steps_accepted": res.steps_accepted,
         "steps_rejected": res.steps_rejected,
         "points": res.times.len(),
+        "solver_stats": solver_stats(&res),
         "warnings": warnings,
     });
     if max_points > 0 {
@@ -1139,6 +1150,7 @@ fn common(r: &PeriodicResult) -> Value {
             "period_integrations": r.solution.period_integrations,
             "thermal": r.thermal_iterations,
         },
+        "solver_stats": solver_stats(&r.solution.waveforms),
         "warnings": warnings,
     })
 }
@@ -1286,6 +1298,12 @@ mod tests {
         }
         assert_eq!(r["final_state"]["C1"], json!(res.final_state[0]));
         assert_eq!(r["steps_accepted"], json!(res.steps_accepted));
+        let st = &r["solver_stats"];
+        assert!(st["factorizations"].as_u64().unwrap() >= 1);
+        assert!(st["linear_solves"].as_u64().unwrap() >= st["factorizations"].as_u64().unwrap());
+        assert!(st["matrix_dim"].as_u64().unwrap() > 0);
+        assert!(st["nnz_lu"].as_u64().unwrap() > 0);
+        assert_eq!(st["factorizations"], json!(res.factorizations));
         assert_eq!(r["points"], json!(res.times.len()));
         assert!(r.get("waveforms").is_none());
         assert_eq!(r["warnings"], json!([]));
@@ -1579,6 +1597,10 @@ mod tests {
     #[test]
     fn periodic_buck_passes_core_values_through() {
         let r = call("periodic_steady_state", &buck_args()).unwrap();
+        let st = &r["solver_stats"];
+        assert!(st["factorizations"].as_u64().unwrap() >= 1);
+        assert!(st["linear_solves"].as_u64().unwrap() >= 1);
+        assert!(st["matrix_dim"].as_u64().unwrap() > 0);
         let t = buck_template(
             TemplateDevice::Resistive { r_on: 0.01 },
             TemplateDevice::Resistive { r_on: 0.008 },

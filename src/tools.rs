@@ -672,7 +672,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           ringdown measures (measures.<name>.omega_d_rad_s in rad/s, alpha_per_s \
                           in 1/s), optional min/max-decimated waveforms (max_points), switching \
                           events (t_s, element, on, current_a, voltage_v), final_state per \
-                          capacitor (V) and inductor (A), step counts and warnings. Element \
+                          capacitor (V) and inductor (A), step counts, solver_stats {factorizations, \
+                          linear_solves, matrix_dim, nnz_lu} (counts of the linear solver) and warnings. Element \
                           current direction: from nodes[0] through the element to nodes[1]. \
                           Units: V, A, Ω, H, F, s, Hz.",
             input_schema: json!({
@@ -814,7 +815,9 @@ fn base_specs() -> Vec<ToolSpec> {
                           inductor_w, esr_w, total_w; b6: devices[] with reverse_recovery_w), \
                           element_losses[] (per switch / diode element: element, device, \
                           conduction_w, switching_w, reverse_recovery_w), circuit_balance (sources, dissipation, stored energy change in W), \
-                          iterations and warnings. Switching energies are evaluated on the \
+                          iterations, solver_stats {factorizations, linear_solves, matrix_dim, nnz_lu} \
+                          (counts of the final period integration, not summed over the shooting \
+                          iterations) and warnings. Switching energies are evaluated on the \
                           waveforms and not drawn from the circuit, so with library parts \
                           energy_residual_w is minus their switching loss. Units: V, A, Ω, H, \
                           F, s, Hz, °C, K/W, W.",
