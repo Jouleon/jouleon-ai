@@ -13,9 +13,9 @@
 //! The core's result structs are returned as they serialise, with a `units` map.
 
 use jouleon_core::losses::{
-    propose_design, AirGap, BsatPoint, Conductor, DesignMaterial, DesignProposal, DesignTarget,
-    Excitation, FieldSolverOverrides, MagneticDesign, MagneticDesignResult, WindingDesign,
-    COPPER_RHO_20, COPPER_TC,
+    propose_design_with_limits, AirGap, BsatPoint, Conductor, DesignLimits, DesignMaterial,
+    DesignProposal, DesignTarget, Excitation, FieldSolverOverrides, MagneticDesign,
+    MagneticDesignResult, SteinmetzFitRange, WindingDesign, COPPER_RHO_20, COPPER_TC,
 };
 use serde_json::{json, Value};
 
@@ -41,19 +41,23 @@ pub(super) const DESCRIPTION: &str = "Magnetics designer for an inductor (gapped
      loss (iGSE / Steinmetz), winding loss (Dowell F_R or the project's F_R table), McLyman \
      temperature rise. action propose: turns / air-gap proposal for an inductance target \
      l_target (H): every N up to n_max with B_peak < k_sat·B_sat and gross fill < fill_limit, \
-     sorted by total loss (a proposal only; nothing is changed). Input forms: project (the buck \
+     sorted by total loss (a proposal only; nothing is changed); limits.t_max (°C) rejects \
+     candidates hotter than that. Validity warnings (B_peak above B_sat, DC bias, Steinmetz \
+     fit range of the material, B_sat table, McLyman ΔT range) do not stop the calculation: \
+     show them to the user. Input forms: project (the buck \
      inductor of a Jouleon project with study.inductor.design; omit project to use the open \
      project; excitation = the buck operating point: triangle with I_dc = i_out, ripple \
      i_ripple, D = v_out/v_in, ambient = thermal.t_ambient) or standalone (core and material: \
      magnetic library ids, e.g. example-ee-core / example-toroid and example-ferrite; \
-     conductor; turns and gap for evaluate; excitation: buck {v_in, v_out, i_out, f_sw, \
+     conductor; turns and gap for evaluate; fringing defaults to off for a toroid core and \
+     on otherwise; excitation: buck {v_in, v_out, i_out, f_sw, \
      i_ripple or l}, triangle or sine; t_ambient). Returns for evaluate \
      result {reluctance {r_core, r_gap, fringing_factor, l, a_l}, layout {layers, \
      turns_per_layer, porosity, a_cu, r_dc_20, fill_cu, fill_outer}, i_peak, i_rms, b_peak, \
      b_dc, b_ac, b_sat, saturation_margin, p_v_core, p_core, p_winding, p_total, r_dc, \
-     f_r_fundamental, j_rms, delta_t, t, iterations} and units; for propose smallest_turns, \
-     candidates [{turns, l_g, result}] (best first, at most max_candidates), candidates_total \
-     and units. Units: H, A, T, W, W/m³, Ω, A/m², K, °C, m, Hz, 1/H.";
+     f_r_fundamental, j_rms, delta_t, t, iterations, warnings (structured)}, warnings (display \
+     texts) and units; for propose smallest_turns, candidates [{turns, l_g, result, warnings}] \
+     (best first, at most max_candidates), candidates_total and units. Units: H, A, T, W, W/m³, Ω, A/m², K, °C, m, Hz, 1/H.";
 
 /// Input schema of `magnetics_design`.
 pub(super) fn input_schema() -> Value {
@@ -96,7 +100,26 @@ pub(super) fn input_schema() -> Value {
             },
             "turns": { "type": "integer", "description": "Standalone, evaluate: number of turns (count), >= 1", "minimum": 1 },
             "gap": { "type": "number", "description": "Standalone, evaluate: total air gap l_g in m, >= 0", "default": 0.0 },
-            "fringing": { "type": "boolean", "description": "Standalone: fringing factor of the gap on (true) or F = 1 (false)", "default": true },
+            "fringing": { "type": "boolean", "description": "Standalone: fringing factor of the gap on (true) or F = 1 (false); default false for a toroid core, true otherwise" },
+            "limits": {
+                "type": "object",
+                "description": "Further requirements and model ranges",
+                "properties": {
+                    "t_max": { "type": "number", "description": "action propose: highest allowed component temperature in °C (insulation class, ferrite limit); hotter candidates are rejected" },
+                    "fit_range": {
+                        "type": "object",
+                        "description": "Standalone: Steinmetz fit range of the material for the warnings, every bound optional (default: the library material's; the project form uses the project's material)",
+                        "properties": {
+                            "f_min": { "type": "number", "description": "Lowest frequency in Hz" },
+                            "f_max": { "type": "number", "description": "Highest frequency in Hz" },
+                            "b_peak_min": { "type": "number", "description": "Lowest peak flux density in T" },
+                            "b_peak_max": { "type": "number", "description": "Highest peak flux density in T" },
+                            "t_min": { "type": "number", "description": "Lowest core temperature in °C" },
+                            "t_max": { "type": "number", "description": "Highest core temperature in °C" }
+                        }
+                    }
+                }
+            },
             "layers": { "type": "integer", "description": "Standalone: number of layers (count); default from the window", "minimum": 1 },
             "porosity": { "type": "number", "description": "Standalone: Dowell porosity in 1, (0, 1]; default from the layout" },
             "rho_20": { "type": "number", "description": "Standalone: conductor resistivity at 20 °C in Ω·m (default copper)" },
@@ -172,8 +195,42 @@ fn target(args: &Value, t_default: Option<f64>) -> Result<DesignTarget, String> 
     })
 }
 
+/// Display texts of a result's validity warnings (`jouleon_io::design_warning_message`).
+fn warning_texts(r: &MagneticDesignResult) -> Vec<String> {
+    r.warnings
+        .iter()
+        .map(jouleon_io::design_warning_message)
+        .collect()
+}
+
 fn evaluate_json(r: &MagneticDesignResult) -> Result<Value, String> {
-    Ok(json!({ "action": "evaluate", "result": to_json(r)?, "units": units() }))
+    Ok(json!({
+        "action": "evaluate",
+        "result": to_json(r)?,
+        "warnings": warning_texts(r),
+        "units": units(),
+    }))
+}
+
+/// `limits` of the call: `t_max` in °C and the standalone `fit_range` (`None`: not given).
+fn limits(args: &Value) -> Result<(Option<f64>, Option<SteinmetzFitRange>), String> {
+    let Some(l) = args.get("limits") else {
+        return Ok((None, None));
+    };
+    if !l.is_object() {
+        return Err("limits must be an object {t_max, fit_range}".into());
+    }
+    let t_max = l
+        .get("t_max")
+        .map(|_| num(l, "t_max", None).map_err(|e| format!("limits: {e}")))
+        .transpose()?;
+    let fit = match l.get("fit_range") {
+        None => None,
+        Some(v) => {
+            Some(serde_json::from_value(v.clone()).map_err(|e| format!("limits.fit_range: {e}"))?)
+        }
+    };
+    Ok((t_max, fit))
 }
 
 fn proposal_json(p: &DesignProposal, max: usize) -> Result<Value, String> {
@@ -181,7 +238,11 @@ fn proposal_json(p: &DesignProposal, max: usize) -> Result<Value, String> {
         .candidates
         .iter()
         .take(max)
-        .map(to_json)
+        .map(|c| {
+            let mut v = to_json(c)?;
+            v["warnings"] = json!(warning_texts(&c.result));
+            Ok::<_, String>(v)
+        })
         .collect::<Result<_, _>>()?;
     Ok(json!({
         "action": "propose",
@@ -194,13 +255,20 @@ fn proposal_json(p: &DesignProposal, max: usize) -> Result<Value, String> {
 }
 
 /// The standalone form's design (with `turns`, 1 for a proposal), excitation and ambient.
-fn standalone(args: &Value, propose: bool) -> Result<(MagneticDesign, Excitation, f64), String> {
+///
+/// The fit range is `limits.fit_range` or the library material's.
+#[allow(clippy::type_complexity)]
+fn standalone(
+    args: &Value,
+    propose: bool,
+) -> Result<(MagneticDesign, Excitation, f64, Option<SteinmetzFitRange>), String> {
     let core_id = args
         .get("core")
         .and_then(Value::as_str)
         .ok_or("standalone form needs core (library core id)")?;
-    let core = jouleon_library::find_magnetic_core(core_id)
-        .ok_or_else(|| format!("core: unknown magnetic core \"{core_id}\""))?
+    let lib_core = jouleon_library::find_magnetic_core(core_id)
+        .ok_or_else(|| format!("core: unknown magnetic core \"{core_id}\""))?;
+    let core = lib_core
         .core_geometry()
         .map_err(|e| format!("library: {e}"))?;
     let mat_id = args
@@ -252,7 +320,7 @@ fn standalone(args: &Value, propose: bool) -> Result<(MagneticDesign, Excitation
             fringing: args
                 .get("fringing")
                 .and_then(Value::as_bool)
-                .unwrap_or(true),
+                .unwrap_or_else(|| lib_core.fringing_by_default()),
         },
         winding: WindingDesign {
             turns,
@@ -273,7 +341,11 @@ fn standalone(args: &Value, propose: bool) -> Result<(MagneticDesign, Excitation
         (None, true) => f64::NAN, // taken from target.t_ambient (required then)
         (None, false) => return Err("standalone form needs t_ambient in °C".into()),
     };
-    Ok((design, excitation, t_ambient))
+    let fit = match limits(args)?.1 {
+        Some(f) => Some(f),
+        None => Some(m.core_fit_range().map_err(|e| format!("library: {e}"))?),
+    };
+    Ok((design, excitation, t_ambient, fit))
 }
 
 /// The standalone excitation: `triangle` / `sine` as the core's `Excitation`, or `buck`, the
@@ -318,12 +390,16 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
         MAX_CANDIDATES,
     )?;
     let core_err = |e: jouleon_core::Error| e.to_string();
+    let (t_max, fit_arg) = limits(args)?;
+    if t_max.is_some() && !propose {
+        return Err("limits.t_max applies to action propose only".into());
+    }
     if args.get("core").is_some() {
-        let (design, excitation, t_a) = standalone(args, propose)?;
+        let (design, excitation, t_a, fit) = standalone(args, propose)?;
         if propose {
             let t_default = Some(t_a).filter(|t| t.is_finite());
             let tgt = target(args, t_default)?;
-            let p = propose_design(
+            let p = propose_design_with_limits(
                 &design.core,
                 &design.material,
                 &design.winding,
@@ -331,12 +407,24 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
                 None,
                 &excitation,
                 &tgt,
+                &DesignLimits {
+                    t_max,
+                    fit_range: fit,
+                },
             )
             .map_err(core_err)?;
             return proposal_json(&p, max);
         }
-        let r = design.evaluate(&excitation, t_a).map_err(core_err)?;
+        let r = design
+            .evaluate_with_fit_range(&excitation, t_a, fit.as_ref())
+            .map_err(core_err)?;
         return evaluate_json(&r);
+    }
+    if fit_arg.is_some() {
+        return Err(
+            "limits.fit_range is for the standalone form; a project uses its material's fit range"
+                .into(),
+        );
     }
     let doc = project_arg(args)?;
     if propose {
@@ -345,7 +433,8 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
             | jouleon_io::ThermalSetup::SharedHeatsink { t_ambient, .. } => *t_ambient,
         };
         let tgt = target(args, Some(t_default))?;
-        let p = jouleon_io::propose_magnetics_design(&doc, &tgt).map_err(|e| e.to_string())?;
+        let p = jouleon_io::propose_magnetics_design_with_t_max(&doc, &tgt, t_max)
+            .map_err(|e| e.to_string())?;
         return proposal_json(&p, max);
     }
     let r = jouleon_io::evaluate_magnetics_design(&doc).map_err(|e| e.to_string())?;
@@ -357,8 +446,9 @@ mod tests {
     use crate::tools::call;
     use crate::tools::mission::tests::example;
     use jouleon_core::losses::{
-        propose_design, AirGap, Conductor, DesignTarget, Excitation, FieldSolverOverrides,
-        MagneticDesign, WindingDesign, COPPER_RHO_20, COPPER_TC,
+        propose_design_with_limits, AirGap, Conductor, DesignLimits, DesignTarget, Excitation,
+        FieldSolverOverrides, MagneticDesign, SteinmetzFitRange, WindingDesign, COPPER_RHO_20,
+        COPPER_TC,
     };
     use serde_json::{json, Value};
 
@@ -415,9 +505,123 @@ mod tests {
     fn standalone_evaluate_passes_the_core_result_through() {
         let r = call("magnetics_design", &standalone("evaluate")).unwrap();
         let (d, ex) = core_design(10);
-        let want = d.evaluate(&ex, 40.0).unwrap();
+        let want = d
+            .evaluate_with_fit_range(&ex, 40.0, Some(&ferrite_fit()))
+            .unwrap();
         assert_eq!(r["result"], serde_json::to_value(&want).unwrap());
         assert_eq!(r["units"]["b_peak"], json!("T"));
+        let texts: Vec<String> = want
+            .warnings
+            .iter()
+            .map(jouleon_io::design_warning_message)
+            .collect();
+        assert_eq!(r["warnings"], json!(texts));
+    }
+
+    fn ferrite_fit() -> SteinmetzFitRange {
+        jouleon_library::find_magnetic_material("example-ferrite")
+            .unwrap()
+            .core_fit_range()
+            .unwrap()
+    }
+
+    /// The library material's Steinmetz fit range is checked by default: at 2 MHz the
+    /// operating point is above f_max of example-ferrite, which gives a warning text; an own
+    /// fit range replaces it.
+    #[test]
+    fn standalone_warns_outside_the_fit_range() {
+        let f_max = ferrite_fit().f_max.expect("example-ferrite states f_max");
+        let mut a = standalone("evaluate");
+        a["excitation"]["f"] = json!(2.0 * f_max);
+        let r = call("magnetics_design", &a).unwrap();
+        let w = r["warnings"].as_array().unwrap();
+        assert!(
+            w.iter().any(|w| w.as_str().unwrap().contains("fit range")),
+            "{w:?}"
+        );
+        a["limits"] = json!({ "fit_range": { "f_max": 4.0 * f_max } });
+        let r = call("magnetics_design", &a).unwrap();
+        let w = r["warnings"].as_array().unwrap();
+        assert!(
+            !w.iter().any(|w| w.as_str().unwrap().contains("frequency")),
+            "{w:?}"
+        );
+    }
+
+    /// B = L·I/(N·A_e) above B_sat: the gapless EE core at 20 A DC saturates (small ripple, so
+    /// the core loss stays finite) and the result says so in its warnings.
+    #[test]
+    fn saturation_is_a_warning_in_the_tool_result() {
+        let mut a = standalone("evaluate");
+        a["gap"] = json!(0.0);
+        a["excitation"]["delta_i"] = json!(0.05);
+        let r = call("magnetics_design", &a).unwrap();
+        let b_peak = r["result"]["b_peak"].as_f64().unwrap();
+        let b_sat = r["result"]["b_sat"].as_f64().unwrap();
+        assert!(b_peak > b_sat, "{b_peak} {b_sat}");
+        let w = r["warnings"].as_array().unwrap();
+        assert!(
+            w.iter()
+                .any(|w| w.as_str().unwrap().contains("core saturates")),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn toroid_fringing_is_off_by_default() {
+        let mut a = standalone("evaluate");
+        a["core"] = json!("example-toroid");
+        a["gap"] = json!(0.0005);
+        a["turns"] = json!(10);
+        let r = call("magnetics_design", &a).unwrap();
+        assert_eq!(r["result"]["reluctance"]["fringing_factor"], json!(1.0));
+        a["fringing"] = json!(true);
+        let r = call("magnetics_design", &a).unwrap();
+        assert!(
+            r["result"]["reluctance"]["fringing_factor"]
+                .as_f64()
+                .unwrap()
+                > 1.0
+        );
+        let r = call("magnetics_design", &standalone("evaluate")).unwrap();
+        assert!(
+            r["result"]["reluctance"]["fringing_factor"]
+                .as_f64()
+                .unwrap()
+                > 1.0
+        );
+    }
+
+    /// limits.t_max rejects exactly the candidates hotter than it.
+    #[test]
+    fn propose_respects_t_max() {
+        let all = call("magnetics_design", &standalone("propose")).unwrap();
+        let temps: Vec<f64> = all["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["result"]["t"].as_f64().unwrap())
+            .collect();
+        assert!(temps.len() >= 2, "{temps:?}");
+        let mut sorted = temps.clone();
+        sorted.sort_by(f64::total_cmp);
+        let t_max = (sorted[0] + sorted[sorted.len() - 1]) / 2.0;
+        let mut a = standalone("propose");
+        a["limits"] = json!({ "t_max": t_max });
+        a["max_candidates"] = json!(1000);
+        let r = call("magnetics_design", &a).unwrap();
+        for c in r["candidates"].as_array().unwrap() {
+            assert!(c["result"]["t"].as_f64().unwrap() <= t_max);
+        }
+        assert!(
+            r["candidates_total"].as_u64().unwrap() < all["candidates_total"].as_u64().unwrap()
+        );
+        // t_max is a proposal requirement only.
+        let mut a = standalone("evaluate");
+        a["limits"] = json!({ "t_max": 100.0 });
+        assert!(call("magnetics_design", &a)
+            .unwrap_err()
+            .contains("propose"));
     }
 
     #[test]
@@ -439,7 +643,7 @@ mod tests {
     fn standalone_propose_passes_the_core_proposal_through() {
         let r = call("magnetics_design", &standalone("propose")).unwrap();
         let (d, ex) = core_design(1);
-        let want = propose_design(
+        let want = propose_design_with_limits(
             &d.core,
             &d.material,
             &d.winding,
@@ -454,14 +658,28 @@ mod tests {
                 gapped: true,
                 t_ambient: 40.0,
             },
+            &DesignLimits {
+                t_max: None,
+                fit_range: Some(ferrite_fit()),
+            },
         )
         .unwrap();
         assert_eq!(r["smallest_turns"], json!(want.smallest_turns));
         assert_eq!(r["candidates_total"], json!(want.candidates.len()));
+        let c0 = &want.candidates[0];
+        assert_eq!(r["candidates"][0]["turns"], json!(c0.turns));
+        assert_eq!(r["candidates"][0]["l_g"], json!(c0.l_g));
         assert_eq!(
-            r["candidates"][0],
-            serde_json::to_value(&want.candidates[0]).unwrap()
+            r["candidates"][0]["result"],
+            serde_json::to_value(&c0.result).unwrap()
         );
+        let texts: Vec<String> = c0
+            .result
+            .warnings
+            .iter()
+            .map(jouleon_io::design_warning_message)
+            .collect();
+        assert_eq!(r["candidates"][0]["warnings"], json!(texts));
     }
 
     #[test]
