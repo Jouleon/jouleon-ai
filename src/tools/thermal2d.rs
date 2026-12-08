@@ -14,7 +14,7 @@ use jouleon_fem2d::templates::thermal::{
     MAX_THERMAL_REFINEMENT,
 };
 use jouleon_fem2d::thermal::{
-    eddy_heat_source, heat_flux_density, solve_electro_thermal, solve_thermal,
+    eddy_heat_source, heat_flux_density, heat_flux_field_map, solve_electro_thermal, solve_thermal,
     solve_thermal_axisymmetric, thermal_field_maps, BoundarySelection, ConductorMaterial,
     ElectroThermalOptions, ElectroThermalProblem, ElectroThermalSolution, ThermalBoundary,
     ThermalCondition, ThermalGeometry, ThermalProblem, ThermalSolution,
@@ -64,7 +64,7 @@ pub(super) const DESCRIPTION: &str = "2D steady-state heat conduction (FEM F6, p
      the domain)}], source_w_per_m (total heat), energy_balance_error_w_per_m, points \
      [{x_m, y_m, t_c}], vertices, triangles; with a current electro_thermal {current_rms_a, \
      frequency_hz, r_ohm_per_m, loss_w_per_m or l_h_per_m, conductors [{material, \
-     sigma_s_per_m, t_mean_c}], iterations}; with field_map the temperature map (layout of \
+     sigma_s_per_m, t_mean_c}], iterations}; with field_map the temperature map (field_map_quantity heat_flux_density: |q| in W/m² per triangle; layout of \
      field2d_field_map). Custom models: a material's own alpha (model JSON) is used for it, alpha (argument) \
      is the default of the others; the coupling runs when either is given. heat_flux: true adds \
      heat_flux {max_w_per_m2, x_m, y_m} (largest |q| = |-lambda grad T| of a triangle and its \
@@ -191,6 +191,7 @@ pub(super) fn input_schema() -> Value {
             "required": ["dt", "steps", "t_initial"]
         },
         "field_map": { "type": "boolean", "description": "Also return the temperature field map (triangle means, nodal values, isotherms with contours)", "default": false },
+        "field_map_quantity": { "type": "string", "enum": ["temperature", "heat_flux_density"], "description": "Triangle quantity of field_map: temperature in °C or the heat flux density |q| = λ·|∇T| in W/m²; the nodal block and the isotherms stay the temperature", "default": "temperature" },
         "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]; custom: replaces the model's fineness", "default": 1.0 },
         "refinement": { "type": "integer", "description": "Uniform refinements of the mesh (count), templates 0 to 4, custom 0 to 3 (added to the model's)", "default": 0, "minimum": 0, "maximum": MAX_THERMAL_REFINEMENT }
     }));
@@ -364,7 +365,21 @@ fn result_json(s: &Solved<'_>, args: &Value, pts: &[Point2]) -> Result<Value, St
         .unwrap_or(false)
     {
         let (max_triangles, contours) = map_options(args)?;
-        let maps = thermal_field_maps(s.mesh, sol, s.refinement_levels).map_err(fem)?;
+        let mut maps = thermal_field_maps(s.mesh, sol, s.refinement_levels).map_err(fem)?;
+        match args.get("field_map_quantity").map(|q| q.as_str().ok_or(q)) {
+            None | Some(Ok("temperature")) => {}
+            // |q| per triangle over the temperature isotherms (v2.9.0).
+            Some(Ok("heat_flux_density")) => {
+                maps.map =
+                    heat_flux_field_map(s.mesh, s.lambda, sol, s.refinement_levels).map_err(fem)?;
+            }
+            Some(Ok(q)) => {
+                return Err(format!(
+                    "field_map_quantity must be temperature or heat_flux_density, got {q}"
+                ))
+            }
+            Some(Err(q)) => return Err(format!("field_map_quantity must be a string, got {q}")),
+        }
         out["field_map"] = maps_json(maps, max_triangles, contours)?;
     }
     Ok(out)
@@ -1159,6 +1174,34 @@ mod tests {
         )
         .unwrap();
         assert!(r.get("source_w").is_none() && r["boundaries"][0].get("heat_w").is_none());
+    }
+
+    #[test]
+    fn heat_flux_map_of_a_slab_is_lambda_times_the_gradient() {
+        // Plane wall: |q| = λ·ΔT/d = 50·80/0.01 W/m² everywhere (Fourier, Incropera §3.1);
+        // P1 is exact for a linear temperature.
+        let r = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": wall(false), "field_map": true,
+                     "field_map_quantity": "heat_flux_density", "contours": 3 }),
+        )
+        .unwrap();
+        let m = &r["field_map"];
+        assert_eq!(m["quantity"], json!("heat_flux_density"));
+        assert_eq!(m["unit"], json!("W/m^2"));
+        let want = 50.0 * 80.0 / 0.01;
+        for key in ["min", "max"] {
+            let v = m[key].as_f64().unwrap();
+            assert!((v / want - 1.0).abs() < 1e-9, "{key} {v} vs {want}");
+        }
+        assert_eq!(m["nodal"]["quantity"], json!("temperature"));
+        let e = call(
+            "field2d_thermal",
+            &json!({ "template": "custom", "model": wall(false), "field_map": true,
+                     "field_map_quantity": "flux" }),
+        )
+        .unwrap_err();
+        assert!(e.contains("field_map_quantity"), "{e}");
     }
 
     #[test]
