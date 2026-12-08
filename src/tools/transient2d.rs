@@ -22,9 +22,7 @@ use jouleon_fem2d::bh::BhCurve;
 use jouleon_fem2d::custom::BuiltModel;
 use jouleon_fem2d::templates::transient::TransientModel;
 use jouleon_fem2d::templates::{solid_round_wire, stranded_coax_loop};
-use jouleon_fem2d::transient::{
-    drive, run_current_driven, FieldCircuitDevice, TransientFieldResult, TransientProblem,
-};
+use jouleon_fem2d::transient::{drive, FieldCircuitDevice, TransientFieldResult};
 use jouleon_fem2d::MaterialId;
 use jouleon_fem2d::Mesh;
 use serde_json::{json, Value};
@@ -45,14 +43,17 @@ const MAX_POINTS: usize = 5_000;
 const MAX_PWL: usize = 1_000;
 
 /// Description of `field2d_transient`.
-pub(super) const DESCRIPTION: &str = "2D transient magnetic field solver (FEM F5, planar, \
-     backward Euler, starts de-energised at t = 0) of one winding: solid conductors with eddy \
+pub(super) const DESCRIPTION: &str = "2D transient magnetic field solver (FEM F5, planar or \
+     axisymmetric, backward Euler, starts de-energised at t = 0) of one winding: solid conductors with eddy \
      currents and stranded turns. Templates: solid_round_wire (geometry radius, r_return = \
      coaxial return with A = 0; materials sigma, mu_r; mesh graded for the skin depth at \
      f_mesh), stranded_coax_loop (geometry r_inner, r_outer_inner, r_outer_outer, turns; \
      uniform current density, winding resistance r_dc), custom (model with conductors; coil \
      selects the winding, its stranded parts use r_dc; materials with a bh_curve [[H in A/m, B \
-     in T], ...] are non-linear, each step solved by Newton; result nonlinear true). length_z is the model depth (custom: \
+     in T], ...] are non-linear, each step solved by Newton; result nonlinear true; an axisymmetric custom \
+     model (model_kind axisymmetric) is a body of revolution: conducting regions outside the \
+     winding are closed rings with their own eddy current, values are whole-body (Wb, H, W), \
+     result axisymmetric true and length_z_m null). length_z is the model depth (custom: \
      the model's). Modes: current_driven (default; the winding current follows waveform: \
      sine {amplitude, f, offset, phase}, step {value, t0} or pwl {points [[t, i]]}) and \
      voltage_step (DC source v_step switched on at t = 0 in series with r_series and the \
@@ -152,6 +153,8 @@ pub(super) fn input_schema() -> Value {
 enum Model {
     Template(Box<(TransientModel, Mesh)>),
     Custom(Box<(BuiltModel, jouleon_fem2d::custom::CustomTransient)>),
+    /// Axisymmetric custom model (v2.9.0): whole-body ports, ψ = r·A_φ.
+    CustomAxi(Box<(BuiltModel, jouleon_fem2d::custom::CustomAxiTransient)>),
 }
 
 impl Model {
@@ -159,6 +162,7 @@ impl Model {
         match self {
             Model::Template(t) => &t.1,
             Model::Custom(c) => c.0.mesh(),
+            Model::CustomAxi(c) => c.0.mesh(),
         }
     }
 
@@ -167,14 +171,36 @@ impl Model {
         match self {
             Model::Template(_) => &[],
             Model::Custom(c) => &c.1.bh,
+            Model::CustomAxi(c) => &c.1.bh,
         }
     }
 
-    fn problem(&self) -> TransientProblem<'_> {
+    /// Model depth l_z in m; `None` for an axisymmetric model (whole-body values).
+    fn length_z(&self) -> Option<f64> {
         match self {
-            Model::Template(t) => t.0.problem(&t.1),
-            Model::Custom(c) => c.1.problem(c.0.mesh()),
+            Model::Template(t) => Some(t.0.problem(&t.1).length_z),
+            Model::Custom(c) => Some(c.1.length_z),
+            Model::CustomAxi(_) => None,
         }
+    }
+
+    /// The field-circuit device of the model (linear or with the B-H curves).
+    fn device(&self, average_from: f64) -> Result<FieldCircuitDevice<'_>, String> {
+        let fem = |e: jouleon_core::Error| e.to_string();
+        match self {
+            Model::Template(t) => {
+                FieldCircuitDevice::new_nonlinear(&t.0.problem(&t.1), &[], average_from)
+            }
+            Model::Custom(c) => {
+                FieldCircuitDevice::new_nonlinear(&c.1.problem(c.0.mesh()), &c.1.bh, average_from)
+            }
+            Model::CustomAxi(c) => FieldCircuitDevice::new_axisymmetric(
+                &c.1.problem(c.0.mesh()),
+                &c.1.bh,
+                average_from,
+            ),
+        }
+        .map_err(fem)
     }
 }
 
@@ -252,6 +278,12 @@ fn build(template: &str, args: &Value, f_default: f64) -> Result<Model, String> 
                 .cloned()
                 .ok_or("model: the model has no conductors (F5 needs a coil)")?,
         };
+        if let jouleon_fem2d::ModelKind::Axisymmetric = built.kind() {
+            let tr = built
+                .transient_axisymmetric(&[(coil, r_dc)])
+                .map_err(|e| format!("model: {e}"))?;
+            return Ok(Model::CustomAxi(Box::new((built, tr))));
+        }
         let tr = built
             .transient(&[(coil, r_dc)])
             .map_err(|e| format!("model: {e}"))?;
@@ -400,22 +432,15 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
         _ => 0.0,
     };
     let fem = |e: jouleon_core::Error| e.to_string();
-    let problem = model.problem();
     let rec: TransientFieldResult = match &wf {
         Some(wf) => {
             let currents: Vec<Vec<f64>> =
                 (1..=steps).map(|k| vec![wf.value(k as f64 * h)]).collect();
-            if model.bh().is_empty() {
-                run_current_driven(&problem, h, &currents, average_from).map_err(fem)?
-            } else {
-                let mut dev = FieldCircuitDevice::new_nonlinear(&problem, model.bh(), average_from)
-                    .map_err(fem)?;
-                drive(&mut dev, h, &currents).map_err(fem)?
-            }
+            let mut dev = model.device(average_from)?;
+            drive(&mut dev, h, &currents).map_err(fem)?
         }
         None => {
-            let mut dev = FieldCircuitDevice::new_nonlinear(&problem, model.bh(), average_from)
-                .map_err(fem)?;
+            let mut dev = model.device(average_from)?;
             let mut circuit = Circuit::new();
             let n_in = circuit.add_node("in");
             circuit.voltage_source("V1", n_in, NodeId::GROUND, Waveform::Dc { value: v_step });
@@ -470,15 +495,17 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
     let p_mean_num = (!window.is_empty()).then(|| window.iter().sum::<f64>() / window.len() as f64);
     let p_mean = p_mean_num.map_or(Value::Null, |p| json!(p));
     let last = t.len() - 1;
-    let length_z = problem.length_z;
+    // Axisymmetric models give whole-body values: the "per metre" outputs use l_z = 1.
+    let length_z = model.length_z().unwrap_or(1.0);
     let mut out = json!({
         "template": template,
+        "axisymmetric": model.length_z().is_none(),
         "nonlinear": !model.bh().is_empty(),
         "mode": mode,
         "h_s": h,
         "steps": steps,
         "t_end_s": t[last],
-        "length_z_m": length_z,
+        "length_z_m": model.length_z(),
         "vertices": rec.vertices,
         "triangles": rec.triangles,
         "waveforms": {
@@ -559,6 +586,7 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::tools::call;
+    use jouleon_fem2d::transient::run_current_driven;
 
     const MU0: f64 = 1.256_637_062_12e-6;
 
@@ -728,6 +756,49 @@ mod tests {
         assert_eq!(rn["nonlinear"], json!(true));
         let (wn, wl) = (rn["w_end_j"].as_f64().unwrap(), rec.w_mag_j[3]);
         assert!((wn - wl).abs() <= 1e-6 * wl, "{wn} vs {wl}");
+    }
+
+    /// One-turn stranded loop (R = 20 mm, a = 2 mm) in an air box r <= 60 mm, |z| <= 60 mm.
+    fn axi_loop() -> Value {
+        json!({
+            "version": 1,
+            "model_kind": { "kind": "axisymmetric" },
+            "materials": [ { "name": "air" }, { "name": "cu", "sigma": 5.8e7 } ],
+            "shapes": [
+                { "name": "box", "material": "air", "type": "rectangle", "x0": 0.0, "y0": -0.06, "x1": 0.06, "y1": 0.06 },
+                { "name": "wire", "material": "cu", "type": "circle", "center": [0.02, 0.0], "radius": 0.002 }
+            ],
+            "boundary_conditions": [ { "name": "wall", "on": { "shape": "box" }, "condition": { "type": "dirichlet", "value": 0.0 } } ],
+            "conductors": [
+                { "name": "loop", "coil": "loop", "shapes": ["wire"], "direction": "positive", "kind": "stranded", "turns": 1.0 }
+            ],
+            "mesh": { "max_element_size": 0.004 }
+        })
+    }
+
+    #[test]
+    fn axisymmetric_custom_model_gives_whole_body_energy() {
+        // A stranded loop without conducting regions: the field follows the current step at
+        // once, so W = L·I²/2 with L from the static axisymmetric F2 (independent path).
+        let a = json!({
+            "template": "custom", "model": axi_loop(), "r_dc": 0.0,
+            "waveform": { "kind": "step", "value": 3.0 }, "h": 1e-6, "t_stop": 2e-6
+        });
+        let r = call("field2d_transient", &a).unwrap();
+        assert_eq!(r["axisymmetric"], json!(true));
+        assert_eq!(r["length_z_m"], Value::Null);
+        let built = serde_json::from_value::<jouleon_fem2d::custom::CustomModel>(axi_loop())
+            .unwrap()
+            .build()
+            .unwrap();
+        let l = jouleon_fem2d::axisymmetric::axisymmetric_inductance_matrix(
+            &built.axisymmetric_problem().unwrap(),
+        )
+        .unwrap()
+        .l_h[0][0];
+        let w = r["w_end_j"].as_f64().unwrap();
+        let want = 0.5 * l * 9.0;
+        assert!((w - want).abs() <= 1e-9 * want, "{w} vs {want}");
     }
 
     #[test]

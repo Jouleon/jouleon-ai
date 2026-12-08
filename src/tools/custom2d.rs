@@ -7,7 +7,7 @@ use jouleon_fem2d::custom::MaterialProperty;
 use jouleon_fem2d::eddy::solve_eddy_current;
 use jouleon_fem2d::electrostatics::capacitance_matrix;
 use jouleon_fem2d::magnetostatics::{coil_dc_resistance, inductance_matrix};
-use jouleon_fem2d::nonlinear::{inductance_curve, NewtonOptions};
+use jouleon_fem2d::nonlinear::{inductance_curve, inductance_curve_axisymmetric, NewtonOptions};
 use jouleon_fem2d::ModelKind;
 use serde_json::{json, Value};
 
@@ -74,19 +74,50 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
                 "frequency {f} Hz: axisymmetric models support only f = 0 (static)"
             ));
         }
-        if args.get("bh_currents").is_some() {
-            return Err("bh_currents: the non-linear L(I) needs a planar model".into());
-        }
         let r = axisymmetric_inductance_matrix(&built.axisymmetric_problem().map_err(fem)?)
             .map_err(fem)?;
         let entry = json!({ "f_hz": 0.0, "l_matrix_h": r.l_h });
-        return Ok(json!({
+        let mut out = json!({
             "results": vec![entry; frequencies.len()],
             "coils": names,
             "length_z_m": Value::Null,
             "vertices": r.vertices,
             "triangles": r.triangles,
-        }));
+        });
+        if let Some(currents) = bh_currents(args)? {
+            // Whole-body values (Wb, H) of the axisymmetric solver (v2.9.0).
+            let problem = built.axisymmetric_nonlinear_problem().map_err(fem)?;
+            let curves = names
+                .iter()
+                .enumerate()
+                .map(|(k, n)| {
+                    let c = inductance_curve_axisymmetric(
+                        &problem,
+                        k,
+                        &currents,
+                        &NewtonOptions::default(),
+                    )
+                    .map_err(fem)?;
+                    Ok(json!({
+                        "coil": n,
+                        "points": c.points.iter().map(|p| json!({
+                            "current_a": p.current_a,
+                            "flux_linkage_wb": p.flux_linkage_wb_per_m,
+                            "l_apparent_h": p.l_apparent_h_per_m,
+                            "l_differential_h": p.l_differential_h_per_m,
+                        })).collect::<Vec<_>>(),
+                        "newton_iterations": c.newton_iterations,
+                    }))
+                })
+                .collect::<Result<Vec<Value>, String>>()?;
+            out["inductance_curves"] = json!(curves);
+            out["nonlinear_materials"] = json!(built
+                .bh_curves()
+                .iter()
+                .map(|(m, _)| built.model().materials[m.0 as usize].name.clone())
+                .collect::<Vec<_>>());
+        }
+        return Ok(out);
     }
     if formulation == Some("axisymmetric") {
         return Err("the model is planar; formulation must be planar".into());
@@ -343,6 +374,48 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("bh_currents"), "{e}");
+    }
+
+    #[test]
+    fn axisymmetric_bh_currents_give_whole_body_values() {
+        // Vacuum-line B-H on the air of a one-turn loop: L(I) equals the linear axisymmetric
+        // inductance (independent solver path), in H of the whole body.
+        let mu0 = 4e-7 * std::f64::consts::PI;
+        let m = json!({
+            "version": 1,
+            "model_kind": { "kind": "axisymmetric" },
+            "materials": [
+                { "name": "air", "bh_curve": [[0.0, 0.0], [1e6, mu0 * 1e6], [2e6, mu0 * 2e6]] },
+                { "name": "copper", "sigma": 5.8e7 }
+            ],
+            "shapes": [
+                { "name": "box", "material": "air", "type": "rectangle", "x0": 0.0, "y0": -0.06, "x1": 0.06, "y1": 0.06 },
+                { "name": "wire", "material": "copper", "type": "circle", "center": [0.02, 0.0], "radius": 0.002 }
+            ],
+            "boundary_conditions": [ { "name": "wall", "on": { "shape": "box" }, "condition": { "type": "dirichlet", "value": 0.0 } } ],
+            "conductors": [
+                { "name": "loop", "coil": "loop", "shapes": ["wire"], "direction": "positive", "kind": "stranded", "turns": 1 }
+            ],
+            "mesh": { "max_element_size": 0.004 }
+        });
+        let r = call(
+            "field2d_extract_rl",
+            &json!({ "template": "custom", "model": m.clone(), "bh_currents": [1.0, 10.0] }),
+        )
+        .unwrap();
+        let b = built(m);
+        let l = jouleon_fem2d::axisymmetric::axisymmetric_inductance_matrix(
+            &b.axisymmetric_problem().unwrap(),
+        )
+        .unwrap()
+        .l_h[0][0];
+        let c = &r["inductance_curves"][0];
+        for p in c["points"].as_array().unwrap() {
+            for key in ["l_apparent_h", "l_differential_h"] {
+                let v = p[key].as_f64().unwrap();
+                assert!((v - l).abs() <= 1e-6 * l, "{key} {v} vs {l}");
+            }
+        }
     }
 
     #[test]
