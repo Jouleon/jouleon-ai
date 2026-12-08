@@ -27,6 +27,7 @@ mod optimizer;
 mod schematic;
 mod thermal2d;
 mod topology;
+mod transformer;
 mod transient2d;
 
 /// Description of a tool with a JSON schema for its input.
@@ -104,6 +105,16 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "rainflow",
             description: mission::RAINFLOW_DESCRIPTION,
             input_schema: mission::rainflow_schema(),
+        },
+        ToolSpec {
+            name: "lifetime_estimate",
+            description: mission::LIFETIME_DESCRIPTION,
+            input_schema: mission::lifetime_schema(),
+        },
+        ToolSpec {
+            name: "transformer_design",
+            description: transformer::DESCRIPTION,
+            input_schema: transformer::input_schema(),
         },
     ]);
     specs
@@ -1193,6 +1204,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "schematic_simulate" => schematic::schematic_simulate(args),
         "simulate_mission" => mission::simulate_mission_tool(args),
         "rainflow" => mission::rainflow_tool(args),
+        "lifetime_estimate" => mission::lifetime_estimate(args),
+        "transformer_design" => transformer::transformer_design(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }

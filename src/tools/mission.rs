@@ -9,7 +9,8 @@
 
 use jouleon_core::circuit::waveform::decimate_min_max;
 use jouleon_core::mission::{
-    rainflow, simulate_mission, Ambient, Interpolation, LoadProfile, MissionOptions, RainflowCycle,
+    rainflow_hysteresis, rainflow_repeating, reversals_hysteresis, simulate_mission, Ambient,
+    Interpolation, LifetimeModel, LoadProfile, MissionOptions, RainflowCycle,
 };
 use jouleon_core::thermal::{ThermalScheme, ThermalTransient};
 use serde_json::{json, Value};
@@ -43,8 +44,13 @@ pub(super) const DESCRIPTION: &str = "Simulation mode 4 of a Jouleon project (fo
      delta_t_j_max_k (largest rainflow range) and the largest cycles {range_k, mean_c, count}; \
      the channels, steps, duration_s and the time series {time_s, t_j_c[device][k], \
      losses_w[device][k], t_ambient_c[k]} min/max-decimated to about max_points points \
-     (points_total gives the full count). The buck inductor is not part of mode 4. Units: s, \
-     °C, K, W, J.";
+     (points_total gives the full count). A buck inductor is an extra device \"inductor\" (last; \
+     one-node RC model with its r_th and c_th, its winding temperature in t_j_c). With \
+     load_profile.rainflow_hysteresis (K) reversals smaller than the gate are filtered before \
+     the rainflow count; with load_profile.lifetime (LESIT or Bayerer/CIPS 2008) every \
+     semiconductor gets lifetime {damage (Miner sum of one mission), repetitions (missions to \
+     failure), life_s, cycles, cycles_outside_range}; the top-level rainflow_hysteresis and \
+     lifetime override the profile's for this call (also with load_profile_csv). Units: s, °C, K, W, J.";
 
 /// Input schema of `load_profile_simulate`.
 pub(super) fn input_schema() -> Value {
@@ -63,15 +69,38 @@ pub(super) fn input_schema() -> Value {
                     "repeat": { "type": "integer", "description": "Repetitions of the profile (count), >= 1", "default": 1, "minimum": 1 },
                     "h_max": { "type": "number", "description": "Largest time step in s, > 0 (default 0.1 s)" },
                     "c_sink": { "type": "number", "description": "Heat capacity of the shared heat sink in J/K, >= 0 (default 0)" },
-                    "record_every": { "type": "integer", "description": "Record every n-th step (count), >= 1", "minimum": 1 }
+                    "record_every": { "type": "integer", "description": "Record every n-th step (count), >= 1", "minimum": 1 },
+                    "rainflow_hysteresis": { "type": "number", "description": "Rainflow hysteresis gate in K, >= 0: smaller reversals are filtered before counting (default 0)" },
+                    "lifetime": lifetime_model_schema()
                 },
                 "required": ["channels", "time", "values"]
             },
+            "rainflow_hysteresis": { "type": "number", "description": "Rainflow hysteresis gate in K, >= 0, overriding the profile's for this call" },
+            "lifetime": lifetime_model_schema(),
             "load_profile_csv": { "type": "string", "description": "Load profile as CSV text instead of load_profile: header `time [s];load_current [A];…` (`;`-separated, SI unit in brackets), one row per sample time; step interpolation, repeat 1" },
             "max_points": { "type": "integer", "description": "Points per returned time series (count), min/max-decimated; 0 = no time series, else >= 4", "default": DEFAULT_MAX_POINTS, "minimum": 0, "maximum": MAX_POINTS },
             "max_cycles": { "type": "integer", "description": "Largest rainflow cycles returned per device (count)", "default": DEFAULT_MAX_CYCLES, "minimum": 0, "maximum": MAX_CYCLES }
         },
         "required": ["project"]
+    })
+}
+
+/// Schema of a `jouleon_core::mission::LifetimeModel`.
+pub(super) fn lifetime_model_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Power-cycling lifetime model of the semiconductors. lesit {a, alpha, e_a}: N_f = a*dT^alpha*exp(e_a/(k_B*T_m)) (Held et al. 1997; defaults a = 302500, alpha = -5.039, e_a = 9.89e-20 J); bayerer {t_on, i_bond, v_block, d_bond}: CIPS 2008 fit (K = 9.30e14) with T_j,min",
+        "properties": {
+            "model": { "type": "string", "enum": ["lesit", "bayerer"], "description": "Model" },
+            "a": { "type": "number", "description": "lesit: scale factor A, cycles to failure at a 1 K range (count)" },
+            "alpha": { "type": "number", "description": "lesit: exponent of the range in 1 (< 0)" },
+            "e_a": { "type": "number", "description": "lesit: activation energy in J" },
+            "t_on": { "type": "number", "description": "bayerer: heating time per cycle in s (fit range 1 to 15 s)" },
+            "i_bond": { "type": "number", "description": "bayerer: current per bond wire in A" },
+            "v_block": { "type": "number", "description": "bayerer: blocking voltage class in V" },
+            "d_bond": { "type": "number", "description": "bayerer: bond wire diameter in m" }
+        },
+        "required": ["model"]
     })
 }
 
@@ -150,6 +179,21 @@ pub(super) fn load_profile_simulate(args: &Value) -> Result<Value, String> {
         }
         (None, None) => {}
     }
+    if args.get("rainflow_hysteresis").is_some() || args.get("lifetime").is_some() {
+        let lp = doc
+            .project
+            .load_profile
+            .as_mut()
+            .ok_or("the project has no load profile (give load_profile or load_profile_csv)")?;
+        if args.get("rainflow_hysteresis").is_some() {
+            lp.rainflow_hysteresis = Some(num(args, "rainflow_hysteresis", None)?);
+        }
+        if let Some(l) = args.get("lifetime") {
+            lp.lifetime =
+                Some(serde_json::from_value(l.clone()).map_err(|e| format!("lifetime: {e}"))?);
+        }
+        lp.validate().map_err(|e| e.to_string())?;
+    }
     let m = jouleon_io::evaluate_mission(&doc).map_err(|e| e.to_string())?;
     let r = &m.result;
     let devices: Vec<Value> = m
@@ -162,6 +206,15 @@ pub(super) fn load_profile_simulate(args: &Value) -> Result<Value, String> {
             d["t_j_max_c"] = json!(r.t_j_max.get(k));
             d["t_j_min_c"] = json!(r.t_j_min.get(k));
             d["energy_j"] = json!(r.energy.get(k));
+            if let Some(Some(l)) = m.lifetime.get(k) {
+                d["lifetime"] = json!({
+                    "damage": l.damage,
+                    "repetitions": l.repetitions,
+                    "life_s": l.life,
+                    "cycles": l.cycles,
+                    "cycles_outside_range": l.cycles_outside_range,
+                });
+            }
             d
         })
         .collect();
@@ -250,14 +303,16 @@ pub(super) const RAINFLOW_DESCRIPTION: &str = "Rainflow cycle counting (ASTM E10
      the reversals are extracted, then every range is counted as a full (count 1) or half \
      (count 0.5) cycle. Returns cycles [{range, mean, count}] in counting order (range in the \
      unit of the series, K for a temperature; mean in the unit of the series, °C), \
-     cycles_total (sum of the counts) and reversals (count).";
+     cycles_total (sum of the counts) and reversals (count). With hysteresis > 0 (in the unit \
+     of the series, K) reversals whose swing is smaller than the gate are filtered first.";
 
 /// Input schema of `rainflow`.
 pub(super) fn rainflow_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "series": { "type": "array", "description": "Samples in time order (finite), e.g. a junction temperature in °C; at most 1000000", "items": { "type": "number", "description": "Sample value in °C for a temperature series (any unit works; ranges and means are in the same unit)" } }
+            "series": { "type": "array", "description": "Samples in time order (finite), e.g. a junction temperature in °C; at most 1000000", "items": { "type": "number", "description": "Sample value in °C for a temperature series (any unit works; ranges and means are in the same unit)" } },
+            "hysteresis": { "type": "number", "description": "Hysteresis gate in K (for a temperature; else the unit of the series), >= 0, default 0 (no filter)" }
         },
         "required": ["series"]
     })
@@ -386,11 +441,108 @@ pub(super) fn rainflow_tool(args: &Value) -> Result<Value, String> {
         .iter()
         .map(|v| v.as_f64().ok_or("series: every entry must be a number"))
         .collect::<Result<_, _>>()?;
-    let cycles = rainflow(&x).map_err(|e| core_error(e, &[]))?;
+    let h = num(args, "hysteresis", Some(0.0))?;
+    let cycles = rainflow_hysteresis(&x, h).map_err(|e| core_error(e, &[]))?;
+    let reversals = reversals_hysteresis(&x, h).map_err(|e| core_error(e, &[]))?;
     Ok(json!({
         "cycles": cycles,
         "cycles_total": cycles.iter().map(|c| c.count).sum::<f64>(),
-        "reversals": jouleon_core::mission::reversals(&x).len(),
+        "reversals": reversals.len(),
+    }))
+}
+
+/// Description of `lifetime_estimate`.
+pub(super) const LIFETIME_DESCRIPTION: &str = "Power-cycling lifetime of a semiconductor from \
+     junction-temperature cycles (Miner damage sum). Input: a lifetime model (lesit or \
+     bayerer, see the schema), the cycles either as a list [{range in K, mean in °C, count 1 \
+     or 0.5}] (e.g. from rainflow or load_profile_simulate) or as a T_j series in °C that is \
+     rainflow-counted here (optional hysteresis gate in K; by default as one pass of the \
+     history repeated until failure, residue closed), and the duration in s of the \
+     history the cycles come from. Returns damage (Miner sum of one pass, 1), repetitions \
+     (passes to failure, null without damage), life_s (repetitions·duration_s), cycles (counted \
+     cycle weight), cycles_outside_range (weight outside the model's fit range: \
+     extrapolated) and n_f [cycles to failure per input cycle, null for range 0]. The model \
+     evaluation lives in jouleon-core (mission::LifetimeModel). Units: K, °C, s.";
+
+/// Input schema of `lifetime_estimate`.
+pub(super) fn lifetime_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "model": lifetime_model_schema(),
+            "cycles": { "type": "array", "description": "Temperature cycles (alternative to series)", "items": { "type": "object", "properties": {
+                "range": { "type": "number", "description": "Cycle range ΔT_j in K, >= 0" },
+                "mean": { "type": "number", "description": "Cycle mean T_j in °C" },
+                "count": { "type": "number", "description": "Cycle weight in 1: 1 for a full cycle, 0.5 for a half cycle" }
+            }, "required": ["range", "mean", "count"] } },
+            "series": { "type": "array", "description": "Junction temperature samples in °C in time order (alternative to cycles), at most 1000000", "items": { "type": "number", "description": "T_j in °C" } },
+            "hysteresis": { "type": "number", "description": "series: rainflow hysteresis gate in K, >= 0", "default": 0.0 },
+            "repeating": { "type": "boolean", "description": "series: count one pass of the history repeated until failure (residue closed into full cycles, ASTM E1049-85 §5.4.5 idea), as life_s assumes; false counts the single pass (residue as half cycles)", "default": true },
+            "duration_s": { "type": "number", "description": "Duration of the history in s, > 0" }
+        },
+        "required": ["model", "duration_s"]
+    })
+}
+
+/// `lifetime_estimate`.
+pub(super) fn lifetime_estimate(args: &Value) -> Result<Value, String> {
+    let model: LifetimeModel =
+        serde_json::from_value(args.get("model").cloned().ok_or("missing object: model")?)
+            .map_err(|e| format!("model: {e}"))?;
+    model.validate().map_err(|e| core_error(e, &[]))?;
+    let cycles: Vec<RainflowCycle> = match (args.get("cycles"), args.get("series")) {
+        (Some(_), Some(_)) => return Err("give either cycles or series, not both".into()),
+        (Some(c), None) => serde_json::from_value(c.clone()).map_err(|e| format!("cycles: {e}"))?,
+        (None, Some(_)) => {
+            let series = array(args, "series")?;
+            if series.len() > MAX_RAINFLOW_SAMPLES {
+                return Err(format!(
+                    "series: at most {MAX_RAINFLOW_SAMPLES} samples, got {}",
+                    series.len()
+                ));
+            }
+            let x: Vec<f64> = series
+                .iter()
+                .map(|v| v.as_f64().ok_or("series: every entry must be a number"))
+                .collect::<Result<_, _>>()?;
+            let h = num(args, "hysteresis", Some(0.0))?;
+            let rev = reversals_hysteresis(&x, h).map_err(|e| core_error(e, &[]))?;
+            if args
+                .get("repeating")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
+                rainflow_repeating(&rev)
+            } else {
+                rainflow_hysteresis(&x, h).map_err(|e| core_error(e, &[]))?
+            }
+        }
+        (None, None) => return Err("give the cycles or a T_j series".into()),
+    };
+    if cycles.len() > MAX_RAINFLOW_SAMPLES {
+        return Err(format!("cycles: at most {MAX_RAINFLOW_SAMPLES} entries"));
+    }
+    let duration = num(args, "duration_s", None)?;
+    let r = model
+        .miner_damage(&cycles, duration)
+        .map_err(|e| core_error(e, &[]))?;
+    let n_f: Vec<Option<f64>> = cycles
+        .iter()
+        .map(|c| {
+            model
+                .cycles_to_failure(c.range, c.mean)
+                .map(|n| n.is_finite().then_some(n))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|e| core_error(e, &[]))?;
+    Ok(json!({
+        "damage": r.damage,
+        "repetitions": r.repetitions,
+        "life_s": r.life,
+        "cycles": r.cycles,
+        "cycles_outside_range": r.cycles_outside_range,
+        "n_f": n_f,
+        "units": { "damage": "1", "repetitions": "1", "life_s": "s", "cycles": "1", "n_f": "cycles" }
     }))
 }
 
@@ -606,5 +758,58 @@ pub(super) mod tests {
         assert!(e.contains("modulation_index") || e.contains("B6"), "{e}");
         let e = err(json!({ "project": project, "max_points": 2 }));
         assert!(e.contains("max_points"), "{e}");
+    }
+
+    #[test]
+    fn rainflow_hysteresis_filters_small_reversals() {
+        // ASTM E1049-85 example: with a 4.5 gate the reversals are [-3, 5, -4, 4, -2] (5 by
+        // hand: every swing < 4.5 removed).
+        let x = json!([-2.0, 1.0, -3.0, 5.0, -1.0, 3.0, -4.0, 4.0, -2.0]);
+        let r = call("rainflow", &json!({ "series": x, "hysteresis": 4.5 })).unwrap();
+        assert_eq!(r["reversals"], 5);
+        let r0 = call("rainflow", &json!({ "series": x })).unwrap();
+        assert_eq!(r0["reversals"], 9);
+    }
+
+    #[test]
+    fn lifetime_estimate_matches_hand_lesit_and_defaults() {
+        // LESIT by hand: N_f(ΔT = 60 K, T_m = 80 °C) = 302500·60^-5.039·exp(9.89e-20 /
+        // (1.380649e-23·353.15)) = 213724.6 (core test value); one full and one half cycle.
+        let n_f =
+            302_500.0 * 60.0_f64.powf(-5.039) * (9.89e-20_f64 / (1.380_649e-23 * 353.15)).exp();
+        assert!((n_f - 213_724.6).abs() < 0.1, "{n_f}");
+        let r = call(
+            "lifetime_estimate",
+            &json!({
+                "model": { "model": "lesit" },
+                "cycles": [ { "range": 60.0, "mean": 80.0, "count": 1.0 },
+                            { "range": 60.0, "mean": 80.0, "count": 0.5 } ],
+                "duration_s": 10.0
+            }),
+        )
+        .unwrap();
+        let d = 1.5 / n_f;
+        assert!((r["damage"].as_f64().unwrap() - d).abs() < 1e-9 * d);
+        assert!((r["life_s"].as_f64().unwrap() - 10.0 / d).abs() < 1e-6 * 10.0 / d);
+        assert_eq!(r["cycles"], 1.5);
+        assert!((r["n_f"][0].as_f64().unwrap() - n_f).abs() < 1e-6 * n_f);
+        // A series: rainflow counted here. A single rise 40 → 100 °C is one half cycle of one
+        // pass, and one full cycle per pass when the history repeats (the default).
+        let a =
+            json!({ "model": { "model": "lesit" }, "series": [40.0, 100.0], "duration_s": 1.0 });
+        assert_eq!(call("lifetime_estimate", &a).unwrap()["cycles"], 1.0);
+        let mut b = a.clone();
+        b["repeating"] = json!(false);
+        assert_eq!(call("lifetime_estimate", &b).unwrap()["cycles"], 0.5);
+        assert!(call(
+            "lifetime_estimate",
+            &json!({ "model": { "model": "lesit" }, "duration_s": 1.0 })
+        )
+        .is_err());
+        assert!(call(
+            "lifetime_estimate",
+            &json!({ "model": { "model": "nope" }, "series": [1.0], "duration_s": 1.0 })
+        )
+        .is_err());
     }
 }

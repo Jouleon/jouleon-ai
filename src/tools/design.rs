@@ -98,6 +98,28 @@ pub(super) fn input_schema() -> Value {
                 },
                 "required": ["type"]
             },
+            "mu_bias": {
+                "type": "object",
+                "description": "Standalone: permeability roll-off with the DC field strength (default: the library material's). rolloff {h_half in A/m, exponent}: mu = mu_r/(1 + (H/h_half)^exponent); table {h in A/m from 0, ratio in (0, 1] non-increasing}",
+                "properties": {
+                    "type": { "type": "string", "enum": ["rolloff", "table"], "description": "Roll-off form" },
+                    "h_half": { "type": "number", "description": "rolloff: field strength in A/m where mu falls to mu_r/2, > 0" },
+                    "exponent": { "type": "number", "description": "rolloff: exponent c in 1, > 0" },
+                    "h": { "type": "array", "items": { "type": "number", "description": "Field strength in A/m" }, "description": "table: field strengths in A/m, strictly increasing, starting at 0" },
+                    "ratio": { "type": "array", "items": { "type": "number", "description": "mu/mu_r in 1" }, "description": "table: mu/mu_r per field strength" }
+                },
+                "required": ["type"]
+            },
+            "steinmetz_t": {
+                "type": "object",
+                "description": "Standalone: core-loss temperature factor c_T = ct0 - ct1*T + ct2*T^2 (T in °C), multiplies the Steinmetz loss (default: the library material's)",
+                "properties": {
+                    "ct0": { "type": "number", "description": "Constant term in 1" },
+                    "ct1": { "type": "number", "description": "Linear coefficient in K^-1" },
+                    "ct2": { "type": "number", "description": "Quadratic coefficient in K^-2" }
+                },
+                "required": ["ct0", "ct1", "ct2"]
+            },
             "turns": { "type": "integer", "description": "Standalone, evaluate: number of turns (count), >= 1", "minimum": 1 },
             "gap": { "type": "number", "description": "Standalone, evaluate: total air gap l_g in m, >= 0", "default": 0.0 },
             "fringing": { "type": "boolean", "description": "Standalone: fringing factor of the gap on (true) or F = 1 (false); default false for a toroid core, true otherwise" },
@@ -128,7 +150,7 @@ pub(super) fn input_schema() -> Value {
                 "type": "object",
                 "description": "Standalone: winding current",
                 "properties": {
-                    "type": { "type": "string", "enum": ["buck", "triangle", "sine"], "description": "buck {v_in, v_out, i_out, f_sw, i_ripple or l} (the buck inductor current in CCM, as a project's operating point); triangle {f, i_dc, delta_i, duty}; sine {f, i_dc, i_peak_ac}" },
+                    "type": { "type": "string", "enum": ["buck", "triangle", "sine", "triangle_dcm"], "description": "buck {v_in, v_out, i_out, f_sw, i_ripple or l} (the buck inductor current in CCM, as a project's operating point); triangle {f, i_dc, delta_i, duty}; sine {f, i_dc, i_peak_ac}; triangle_dcm {f, i_peak, d_rise, d_fall} (discontinuous conduction: 0 → i_peak during d_rise·T, back to 0 during d_fall·T, then 0)" },
                     "v_in": { "type": "number", "description": "buck: input voltage in V" },
                     "v_out": { "type": "number", "description": "buck: output voltage in V" },
                     "i_out": { "type": "number", "description": "buck: output (inductor DC) current in A" },
@@ -139,7 +161,10 @@ pub(super) fn input_schema() -> Value {
                     "i_dc": { "type": "number", "description": "DC (mean) current in A" },
                     "delta_i": { "type": "number", "description": "triangle: peak-to-peak ripple in A, >= 0" },
                     "duty": { "type": "number", "description": "triangle: rise fraction D in 1, 0 < D < 1 (buck: v_out/v_in)" },
-                    "i_peak_ac": { "type": "number", "description": "sine: AC peak current in A, >= 0" }
+                    "i_peak_ac": { "type": "number", "description": "sine: AC peak current in A, >= 0" },
+                    "i_peak": { "type": "number", "description": "triangle_dcm: peak current in A, >= 0" },
+                    "d_rise": { "type": "number", "description": "triangle_dcm: rise fraction in 1, > 0" },
+                    "d_fall": { "type": "number", "description": "triangle_dcm: fall fraction in 1, > 0, d_rise + d_fall <= 1" }
                 },
                 "required": ["type"]
             },
@@ -158,7 +183,8 @@ fn units() -> Value {
         "b_peak": "T", "b_dc": "T", "b_ac": "T", "b_sat": "T", "saturation_margin": "1",
         "p_v_core": "W/m³", "p_core": "W", "p_winding": "W", "p_total": "W", "r_dc": "Ω",
         "f_r_fundamental": "1", "j_rms": "A/m²", "delta_t": "K", "t": "°C", "l_g": "m",
-        "turns": "1", "iterations": "1"
+        "turns": "1", "iterations": "1", "l_dc": "H", "l_secant": "H", "h_dc": "A/m",
+        "mu_ratio_peak": "1", "k_bias": "1", "c_t": "1"
     })
 }
 
@@ -295,6 +321,15 @@ fn standalone(
         },
         b_sat,
         steinmetz: m.steinmetz_params().map_err(|e| format!("library: {e}"))?,
+        mu_bias: match args.get("mu_bias") {
+            Some(_) => Some(from_arg(args, "mu_bias")?),
+            None => m.mu_bias.clone(),
+        },
+        steinmetz_t: match args.get("steinmetz_t") {
+            Some(_) => Some(from_arg(args, "steinmetz_t")?),
+            None => m.steinmetz_t,
+        },
+        bias_loss: m.bias_loss.clone(),
     };
     let conductor: Conductor = from_arg(args, "conductor")?;
     let int = |key: &str| -> Result<Option<u32>, String> {
