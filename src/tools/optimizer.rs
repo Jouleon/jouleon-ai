@@ -36,7 +36,10 @@ pub(super) const DESCRIPTION: &str = "Design optimisation of a Jouleon project (
      evaluations, failed_evaluations} and predicted (the evaluate_project result with the \
      proposed values); sweep returns axes [{parameter, unit, values}], points [{x, objective, \
      constraints, feasible, error}] (row-major, last axis fastest), failed and best_index \
-     (feasible point with the lowest objective, null if none). Tell the user the proposal \
+     (feasible point with the lowest objective, null if none); with the optional sweep input \
+     outputs (keys total_loss W, efficiency 1, p_out W, t_j_max °C, t_sink °C, loss:<device> W, \
+     t_j:<device> °C, or \"all\") also outputs [{key, unit}] and per point values {key: value \
+     or null}. Tell the user the proposal \
      must be confirmed in the app before it is applied. Units: see the parameters; W, °C, K, T.";
 
 /// Input schema of `optimize_design`.
@@ -83,6 +86,11 @@ pub(super) fn input_schema() -> Value {
             },
             "points": { "type": "integer", "description": "sweep: values per axis (count), 2 to 101", "default": DEFAULT_POINTS, "minimum": 2, "maximum": MAX_POINTS },
             "spacing": { "type": "string", "enum": ["linear", "log"], "description": "sweep: equal steps or equal ratios (log needs lower > 0)", "default": "linear" },
+            "outputs": {
+                "type": "array",
+                "description": "sweep: extra outputs per point, keys total_loss (W), efficiency (1), p_out (W), t_j_max (°C), t_sink (°C), loss:<device> (W), t_j:<device> (°C) with the device's placement id, or \"all\"; omitted: only objective and constraints",
+                "items": { "type": "string" }
+            },
             "max_history": { "type": "integer", "description": "optimize: return the last evaluations as history [{x, objective, feasible, error}] (count)", "default": 0, "minimum": 0, "maximum": MAX_HISTORY }
         },
         "required": ["project"]
@@ -154,7 +162,32 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
             Some("log") => Spacing::Log,
             Some(other) => return Err(format!("spacing must be linear or log, got {other:?}")),
         };
-        let r = jouleon_io::sweep(&doc, &settings, points, spacing).map_err(|e| e.to_string())?;
+        let wanted: Option<Vec<String>> = match args.get("outputs") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| format!("outputs must be a list of output keys: {e}"))?,
+            ),
+        };
+        let run = jouleon_io::sweep_run(&doc, &settings, points, spacing, &mut |_| {
+            jouleon_core::circuit::Control::Continue
+        })
+        .map_err(|e| e.to_string())?;
+        // Selected outputs (in the run's order); an unknown key is an error.
+        let selected: Vec<usize> = match &wanted {
+            None => Vec::new(),
+            Some(keys) if keys.iter().any(|k| k == "all") => (0..run.outputs.len()).collect(),
+            Some(keys) => keys
+                .iter()
+                .map(|k| {
+                    run.output(k).ok_or_else(|| {
+                        let known: Vec<&str> = run.outputs.iter().map(|o| o.key.as_str()).collect();
+                        format!("unknown output {k:?} (outputs: {})", known.join(", "))
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        let r = &run.records;
         let best = r
             .points
             .iter()
@@ -169,17 +202,37 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
             .zip(&r.axis_values)
             .map(|(p, v)| json!({ "parameter": p.parameter.name(), "unit": p.parameter.unit(), "values": v }))
             .collect();
-        return Ok(json!({
+        let mut points_json: Vec<Value> = r.points.iter().map(record_json).collect();
+        if wanted.is_some() {
+            for (pj, pt) in points_json.iter_mut().zip(&run.points) {
+                let values: serde_json::Map<String, Value> = selected
+                    .iter()
+                    .map(|&k| (run.outputs[k].key.clone(), json!(pt.values[k])))
+                    .collect();
+                pj["values"] = Value::Object(values);
+            }
+        }
+        let outputs: Option<Vec<Value>> = wanted.as_ref().map(|_| {
+            selected
+                .iter()
+                .map(|&k| json!({ "key": run.outputs[k].key, "unit": run.outputs[k].unit }))
+                .collect()
+        });
+        let mut out = json!({
             "mode": "sweep",
             "objective": name(&settings.objective),
             "objective_unit": objective_unit(settings.objective),
             "constraints": constraint_units,
             "axes": axes,
-            "points": r.points.iter().map(record_json).collect::<Vec<_>>(),
+            "points": points_json,
             "failed": r.failed(),
             "best_index": best,
             "note": "proposal only: the project is not changed; apply a point in the app after the user confirms",
-        }));
+        });
+        if let Some(o) = outputs {
+            out["outputs"] = Value::Array(o);
+        }
+        return Ok(out);
     }
     let max_history = count(args, "max_history", 0, MAX_HISTORY)?;
     let o = jouleon_io::optimize(&doc, &settings).map_err(|e| e.to_string())?;
@@ -296,6 +349,47 @@ mod tests {
                 assert!(r["points"][k]["objective"].as_f64() <= p["objective"].as_f64());
             }
         }
+    }
+
+    #[test]
+    fn sweep_returns_the_selected_outputs() {
+        let project = example("buck-optimizer.jouleon");
+        let plain = call(
+            "optimize_design",
+            &json!({ "project": project, "mode": "sweep", "points": 3 }),
+        )
+        .unwrap();
+        assert!(plain.get("outputs").is_none());
+        assert!(plain["points"][0].get("values").is_none());
+        let r = call(
+            "optimize_design",
+            &json!({ "project": project, "mode": "sweep", "points": 3,
+                     "outputs": ["total_loss", "p_out", "t_j:high_side"] }),
+        )
+        .unwrap();
+        // Objective and constraints are unchanged by the extra outputs.
+        assert_eq!(r["points"][1]["objective"], plain["points"][1]["objective"]);
+        assert_eq!(
+            r["outputs"],
+            json!([
+                { "key": "total_loss", "unit": "W" },
+                { "key": "p_out", "unit": "W" },
+                { "key": "t_j:high_side", "unit": "°C" }
+            ])
+        );
+        // Objective total_loss: the same number as the output total_loss.
+        assert_eq!(
+            r["points"][1]["values"]["total_loss"],
+            r["points"][1]["objective"]
+        );
+        // P_out = V_out·I_out = 12 V · 30 A = 360 W (by hand).
+        assert_eq!(r["points"][1]["values"]["p_out"], json!(360.0));
+        let e = call(
+            "optimize_design",
+            &json!({ "project": project, "mode": "sweep", "outputs": ["nope"] }),
+        )
+        .unwrap_err();
+        assert!(e.contains("unknown output"), "{e}");
     }
 
     #[test]

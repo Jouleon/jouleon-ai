@@ -53,10 +53,11 @@ fn resonant_tools_are_listed_once_with_units_and_a_direction_enum() {
             let d = p["description"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{name}.{k}"));
-            // Every numeric input names its unit (V, A, Ω, H, F, J, s, Hz, in 1, °C).
+            // Every numeric input names its unit (V, A, Ω, H, F, J, s, Hz, in 1, °C). " in s"
+            // added in v2.11.0 for the dead time t_dead (the first time input of these tools).
             if p["type"] == "number" {
                 assert!(
-                    [" V", " A", " Ω", " H", " F", " Hz", " in 1", " °C"]
+                    [" V", " A", " Ω", " H", " F", " Hz", " in 1", " in s", " °C"]
                         .iter()
                         .any(|u| d.contains(u)),
                     "{name}.{k} has no unit: {d}"
@@ -258,4 +259,58 @@ fn k_snubber_and_secondary_leakage_are_optional_and_validated() {
     assert!(call("periodic_steady_state", &t)
         .unwrap_err()
         .contains("t_dead"));
+}
+
+/// v2.11.0 (#246): optional `c_oss` / `t_dead` add the ZVS transition of the driving bridge.
+/// The expected charge and residual voltage follow the closed form of the plan (sinusoidal
+/// FHA tank current Î·sin(φ − ωt) after the turn-off, two C_oss per leg), evaluated here from
+/// the tool's own φ and tank RMS, not from the core function under test.
+#[test]
+fn resonant_tools_report_the_zvs_transition_with_c_oss_and_dead_time() {
+    let ideal = call("cllc_losses", &cllc(380.0, 170e3, "forward")).unwrap();
+    assert!(ideal.get("zvs_transition").is_none(), "{ideal}");
+
+    let (c, t_d, f_sw, v) = (500e-12, 50e-9, 170e3, 400.0);
+    let mut a = cllc(380.0, f_sw, "forward");
+    a["c_oss"] = json!(c);
+    a["t_dead"] = json!(t_d);
+    let r = call("cllc_losses", &a).unwrap();
+    let phi = f(&r, "/phi_rad");
+    assert!(phi > 0.0, "{r}");
+    let i_hat = f(&r, "/primary_tank_rms_a") * 2f64.sqrt();
+    let w = 2.0 * PI * f_sw;
+    let t_0 = phi / w;
+    assert!(
+        t_d < t_0,
+        "test assumes the swing ends inside the positive current"
+    );
+    let q = i_hat / w * ((phi - w * t_d).cos() - phi.cos());
+    let v_r = (v - q / (2.0 * c)).max(0.0);
+    let rel = |x: f64, y: f64| ((x - y) / y.abs().max(1e-30)).abs();
+    assert!(rel(f(&r, "/zvs_transition/q_required_c"), 2.0 * c * v) < 1e-9);
+    assert!(rel(f(&r, "/zvs_transition/q_available_c"), q.min(2.0 * c * v)) < 1e-6);
+    assert!(
+        v_r > 0.0,
+        "test case is meant to be an incomplete swing: {r}"
+    );
+    {
+        assert!(rel(f(&r, "/zvs_transition/v_residual_v"), v_r) < 1e-6);
+        assert!(rel(f(&r, "/zvs_transition/e_on_j"), c * v_r * v_r) < 1e-6);
+        // Each primary (driving) switch gains f·C_oss·V_r² of switching loss.
+        let d = f(&r, "/primary/a_upper/switching_w") - f(&ideal, "/primary/a_upper/switching_w");
+        assert!(rel(d, f_sw * c * v_r * v_r) < 1e-6, "{d}");
+    }
+}
+
+/// Review v2.11.0: a dead time of half the period or more is rejected.
+#[test]
+fn resonant_tools_reject_a_dead_time_of_half_a_period() {
+    let mut a = cllc(380.0, 170e3, "forward");
+    a["c_oss"] = json!(100e-12);
+    a["t_dead"] = json!(0.5 / 170e3);
+    assert!(call("cllc_losses", &a).is_err());
+    let mut b = cll(36.0, 102e3, "forward");
+    b["c_oss"] = json!(100e-12);
+    b["t_dead"] = json!(0.6 / 102e3);
+    assert!(call("bidirectional_cll_losses", &b).is_err());
 }

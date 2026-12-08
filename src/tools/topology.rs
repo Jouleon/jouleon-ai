@@ -181,7 +181,9 @@ pub(super) fn flyback_description() -> String {
         "Mode-1 losses of a flyback converter, CCM or DCM from l_m, with an optional leakage \
          inductance l_lk and RCD clamp at v_clamp (clamp voltage across the clamp capacitor, > \
          n·v_out; the drain peaks at v_in + v_clamp). Returns mode, duty, i_m_on_avg_a (mean \
-         primary magnetizing current during the on-time), i_m_valley_a, i_m_peak_a, clamp_w and \
+         primary magnetizing current during the on-time), i_m_valley_a, i_m_peak_a, duty_eff \
+         (power-transfer fraction), t_commutation_s (CCM turn-on commutation of the leakage), \
+         i_m_turn_on_a (magnetizing current at the switch turn-on), clamp_w and \
          per position switch and rectifier the switch quantities. With l_lk > 0 the switch and \
          the rectifier turn on at zero current (leakage limits di/dt). {RESULT_CONVENTION}"
     )
@@ -263,7 +265,11 @@ const RESONANT_RESULT: &str = "First-harmonic approximation (FHA, an approximati
     at zero current), i_off_a (FHA tank current at the turn-off instant, > 0 is a hard turn-off; a hard \
     turn-on loss when i_on_a > 0; 0 for the receiving bridge), v_block_v (DC voltage of the bridge), conduction_w, switching_w; plus \
     total_w, efficiency_switches_only (null without power flow) and warnings. Ideal model: \
-    no dead time, output capacitances, winding or core losses. Units: V, A, Ω, H, F, J, s, \
+    no winding or core losses; dead time and output capacitance only with c_oss and t_dead > 0, \
+    then the result has zvs_transition {q_required_c, q_available_c, zvs_margin, \
+    t_transition_s (null: swing incomplete), v_residual_v, e_on_j} applied to the FHA current \
+    (a warning when the margin is within the FHA error; for phi <= 0 e_on_j is informative only, \
+    the hard turn-on uses e_on_ref). t_dead must be below 1/(2·f_sw). Units: V, A, Ω, H, F, J, s, \
     Hz, rad, W, °C.";
 
 pub(super) fn cllc_description() -> String {
@@ -292,6 +298,8 @@ pub(super) fn cllc_schema() -> Value {
             "direction": direction_schema(),
             "primary_device": mosfet_schema("MOSFET of the four primary switches"),
             "secondary_device": mosfet_schema("MOSFET of the four secondary switches"),
+            "c_oss": num_prop("Charge-equivalent output capacitance per switch of the driving bridge in F, >= 0 (default 0: ideal, no ZVS transition model)"),
+            "t_dead": num_prop("Dead time of the driving bridge in s, >= 0 (default 0: ideal, no ZVS transition model)"),
             "t_j": t_j_schema()
         },
         "required": ["v_in", "v_out", "n", "l_r1", "c_r1", "l_r2", "c_r2", "l_m", "f_sw", "primary_device", "secondary_device"]
@@ -323,6 +331,8 @@ pub(super) fn bidirectional_cll_schema() -> Value {
             "direction": direction_schema(),
             "primary_device": mosfet_schema("MOSFET of the four primary switches"),
             "secondary_device": mosfet_schema("MOSFET of the four secondary switches"),
+            "c_oss": num_prop("Charge-equivalent output capacitance per switch of the driving bridge in F, >= 0 (default 0: ideal, no ZVS transition model)"),
+            "t_dead": num_prop("Dead time of the driving bridge in s, >= 0 (default 0: ideal, no ZVS transition model)"),
             "t_j": t_j_schema()
         },
         "required": ["v_in", "v_out", "n", "c_s", "l_s", "l_p", "f_sw", "primary_device", "secondary_device"]
@@ -634,6 +644,8 @@ pub(super) fn cllc_args(args: &Value) -> Result<CllcArgs, String> {
             l_m: num(args, "l_m", None)?,
             f_sw: num(args, "f_sw", None)?,
             direction: direction_arg(args)?,
+            c_oss: num(args, "c_oss", Some(0.0))?,
+            t_dead: num(args, "t_dead", Some(0.0))?,
         },
         primary: mosfet_arg(args, "primary_device")?,
         secondary: mosfet_arg(args, "secondary_device")?,
@@ -660,6 +672,8 @@ pub(super) fn bidirectional_cll_args(args: &Value) -> Result<BidirectionalCllArg
             l_p: num(args, "l_p", None)?,
             f_sw: num(args, "f_sw", None)?,
             direction: direction_arg(args)?,
+            c_oss: num(args, "c_oss", Some(0.0))?,
+            t_dead: num(args, "t_dead", Some(0.0))?,
         },
         primary: mosfet_arg(args, "primary_device")?,
         secondary: mosfet_arg(args, "secondary_device")?,
@@ -853,6 +867,9 @@ pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
         "i_m_on_avg_a": w.i_m_on_avg,
         "i_m_valley_a": w.i_valley,
         "i_m_peak_a": w.i_peak,
+        "duty_eff": w.duty_eff,
+        "t_commutation_s": w.t_commutation,
+        "i_m_turn_on_a": w.i_m_turn_on,
         "clamp_w": l.p_clamp,
         "switch": position(
             w.i_switch_avg,
@@ -987,6 +1004,22 @@ fn resonant_result(
              turn on at zero voltage"
                 .into(),
         );
+    }
+    if let Some(z) = &r.zvs {
+        m.insert(
+            "zvs_transition".into(),
+            json!({
+                "q_required_c": z.q_required,
+                "q_available_c": z.q_available,
+                "zvs_margin": z.zvs_margin,
+                "t_transition_s": z.t_transition,
+                "v_residual_v": z.v_residual,
+                "e_on_j": z.e_on,
+            }),
+        );
+        if let Some(w) = z.warning() {
+            warnings.push(w);
+        }
     }
     m.insert("warnings".into(), json!(warnings));
     Value::Object(m)
