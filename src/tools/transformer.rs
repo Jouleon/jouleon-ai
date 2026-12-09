@@ -145,6 +145,15 @@ mod tests {
     use crate::tools::call;
     use serde_json::json;
 
+    /// v2.12.0 review finding 3: `l_m`, `l_leak`, `c_t`, `delta_t` keep their table units in
+    /// the engineering display.
+    #[test]
+    fn engineering_display_agrees_with_the_units_table() {
+        let r = call("transformer_design", &json!({ "example": true })).unwrap();
+        let bad = crate::assistant::units::units_table_disagreements(&r);
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
     #[test]
     fn example_evaluates_and_its_design_round_trips() {
         let r = call("transformer_design", &json!({ "example": true })).unwrap();

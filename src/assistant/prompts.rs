@@ -86,7 +86,141 @@ impl Language {
             }
         }
     }
+
+    /// Message to the model when it was about to answer after `list_components` listed `id`,
+    /// which the user's message names, and no call fetched or used it: fetch the record before
+    /// answering. `id` is the library id as the tool result spells it.
+    pub fn fetch_component_hint(self, id: &str) -> String {
+        match self {
+            Language::English => format!(
+                "Jouleon: my message names the component {id}, but you only listed the \
+                 components. Call get_component with id \"{id}\" now and answer with the values \
+                 of its record."
+            ),
+            Language::German => format!(
+                "Jouleon: Meine Nachricht nennt das Bauteil {id}, aber du hast die Bauteile nur \
+                 aufgelistet. Rufe jetzt get_component mit id \"{id}\" auf und antworte mit den \
+                 Werten aus seinem Datensatz."
+            ),
+        }
+    }
+
+    /// Message to the model after it reported that no tool fits ([`crate::NO_TOOL`]) although
+    /// its reason names `tool`, a tool it is offered: call that tool if it answers the
+    /// question, otherwise report again that no tool fits. A 7B model refused with "... we can
+    /// use the thermal_step_response tool to approximate ..." (v2.12.0 eval, tj-step); a
+    /// correct refusal can name a tool too ("buck_losses only models a buck, not a flyback"),
+    /// so the hint is a question with an exit, never an order to call the tool.
+    pub fn named_tool_hint(self, tool: &str) -> String {
+        match self {
+            Language::English => format!(
+                "Jouleon: you named the tool {tool}. If {tool} can answer my question, call it \
+                 now with the values from my message; if it cannot, report again that no tool \
+                 fits."
+            ),
+            Language::German => format!(
+                "Jouleon: Du hast das Tool {tool} genannt. Wenn {tool} meine Frage beantworten \
+                 kann, rufe es jetzt mit den Werten aus meiner Nachricht auf; wenn nicht, melde \
+                 erneut, dass kein Tool passt."
+            ),
+        }
+    }
+
+    /// Message to the model when it was about to answer although its call of `tool` failed
+    /// with `error` and no later call of `tool` succeeded: correct the arguments with the
+    /// values of the user's message and call `tool` again, or say that it cannot answer. A 7B
+    /// model left out the Foster network the question gave and answered in prose after the
+    /// error (v2.12.0 eval, tj-step). `error` is the tool's own message, quoted (at most
+    /// 300 characters, a trailing full stop removed); its numbers come
+    /// from a tool message of the conversation, so the guard gains no new source.
+    pub fn failed_call_hint(self, tool: &str, error: &str) -> String {
+        let error = error.trim().trim_end_matches('.');
+        let error: String = if error.chars().count() > MAX_QUOTED_ERROR_CHARS {
+            let cut: String = error.chars().take(MAX_QUOTED_ERROR_CHARS).collect();
+            format!("{cut} ...")
+        } else {
+            error.to_string()
+        };
+        match self {
+            Language::English => format!(
+                "Jouleon: {tool} failed: {error}. Correct the arguments with the values from my \
+                 message and call {tool} again; if it cannot answer my question, say so."
+            ),
+            Language::German => format!(
+                "Jouleon: {tool} ist fehlgeschlagen: {error}. Korrigiere die Argumente mit den \
+                 Werten aus meiner Nachricht und rufe {tool} erneut auf; wenn es meine Frage \
+                 nicht beantworten kann, sage das."
+            ),
+        }
+    }
+
+    /// Message to the model, right after a user message that contains a Jouleon project as
+    /// JSON: pass it unchanged as `project` to the project tool that fits the question.
+    /// `offered` are the names of the tools the model is offered; the hint lists, with their
+    /// purpose, those that take a project ([`PROJECT_TOOL_PURPOSES`], `evaluate_project`
+    /// first), so it never names a tool the model cannot call and never orders one tool
+    /// whatever the user asks (an optimisation goes to `optimize_design`, system prompt
+    /// rule 8). A 7B model copied a pasted project's values into `buck_losses` (v2.12.0
+    /// eval, project-eval). `None` if no offered tool takes a project.
+    pub fn pasted_project_hint(self, offered: &[&str]) -> Option<String> {
+        let tools: Vec<String> = PROJECT_TOOL_PURPOSES
+            .iter()
+            .filter(|(name, _, _)| offered.contains(name))
+            .map(|(name, en, de)| match self {
+                Language::English => format!("{name} {en}"),
+                Language::German => format!("{name} {de}"),
+            })
+            .collect();
+        if tools.is_empty() {
+            return None;
+        }
+        let tools = tools.join(", ");
+        Some(match self {
+            Language::English => format!(
+                "Jouleon: my message contains a Jouleon project (JSON with format_version and \
+                 study). Pass the JSON object unchanged as project to the project tool that \
+                 fits my question ({tools}); do not copy its values into a tool without \
+                 project."
+            ),
+            Language::German => format!(
+                "Jouleon: Meine Nachricht enthält ein Jouleon-Projekt (JSON mit format_version \
+                 und study). Übergib das JSON-Objekt unverändert als project an das \
+                 Projekt-Tool, das zu meiner Frage passt ({tools}); übertrage seine Werte nicht \
+                 in ein Tool ohne project."
+            ),
+        })
+    }
 }
+
+/// Longest tool error, in characters, that [`Language::failed_call_hint`] quotes.
+pub(crate) const MAX_QUOTED_ERROR_CHARS: usize = 300;
+
+/// The tools that take a Jouleon project as `project` ([`super::context::PROJECT_TOOLS`]),
+/// in the order [`Language::pasted_project_hint`] lists them, with their purpose in English
+/// and German.
+pub(crate) const PROJECT_TOOL_PURPOSES: [(&str, &str, &str); 5] = [
+    (
+        "evaluate_project",
+        "to evaluate losses and temperatures",
+        "zum Auswerten von Verlusten und Temperaturen",
+    ),
+    ("optimize_design", "to optimise", "zum Optimieren"),
+    (
+        "load_profile_simulate",
+        "for a load profile or drive cycle",
+        "für ein Lastprofil oder einen Fahrzyklus",
+    ),
+    (
+        "magnetics_design",
+        "to design the inductor",
+        "zum Auslegen der Drossel",
+    ),
+    (
+        "validate_project",
+        "to check the project",
+        "zum Prüfen des Projekts",
+    ),
+];
 
 /// English system prompt.
 pub const SYSTEM_PROMPT_EN: &str = "\
@@ -98,7 +232,10 @@ differences. Every number in your answer must come from a tool result or from th
 message. If you need a value, call a tool.
 2. Call the tools with SI units: V, A, W, Ω, H, F, J, s, Hz, K/W, J/K, S/m, m, T; temperatures \
 in °C. Only convert the user's values by their SI prefix (200 kHz = 200000 Hz, 10 mm = 0.01 m, \
-15 µH = 0.000015 H).
+15 µH = 0.000015 H). Tool results may show values with SI prefixes (4 mΩ, 22 µH); in tool \
+arguments write the plain SI number (0.004, 0.000022). Pass every value of the user's message \
+that the tool takes (ambient temperature, Steinmetz k, alpha and beta, every frequency asked, \
+0 for DC); never leave a given value to a default.
 3. Cite the tool results: name the tool you called and quote its values with their units. You \
 may round to fewer significant digits.
 4. Pass on tool warnings and errors as they are. Never replace an error with a guess.
@@ -106,7 +243,8 @@ may round to fewer significant digits.
 6. Never invent datasheet values for real part numbers. Use the component library \
 (list_components, get_component) or ask the user for the values.
 7. A Jouleon project (JSON with format_version, parts, thermal and study) in the user's message \
-is evaluated with evaluate_project: pass the JSON object unchanged as project.
+is evaluated with evaluate_project: pass the JSON object unchanged as project. Never copy its \
+values or part ids (such as high_side) into buck_losses or another tool.
 8. Drive cycles and load profiles: load_profile_simulate. Inductor design (turns, air gap, \
 saturation): magnetics_design. Optimising a parameter such as f_sw: optimize_design. Its \
 result is only a proposal: say that the project is not changed and that the user applies it \
@@ -124,7 +262,11 @@ Differenzen. Jede Zahl in deiner Antwort muss aus einem Tool-Ergebnis oder aus d
 Benutzers stammen. Brauchst du einen Wert, rufe ein Tool auf.
 2. Rufe die Tools in SI-Einheiten auf: V, A, W, Ω, H, F, J, s, Hz, K/W, J/K, S/m, m, T; \
 Temperaturen in °C. Rechne Werte des Benutzers nur über ihren SI-Präfix um (200 kHz = 200000 Hz, \
-10 mm = 0.01 m, 15 µH = 0.000015 H). In Tool-Argumenten ist der Dezimaltrenner ein Punkt.
+10 mm = 0.01 m, 15 µH = 0.000015 H). In Tool-Argumenten ist der Dezimaltrenner ein Punkt. \
+Tool-Ergebnisse können Werte mit SI-Präfix zeigen (4 mΩ, 22 µH); in Tool-Argumenten schreibst \
+du die reine SI-Zahl (0.004, 0.000022). Übergib jeden Wert aus der Nachricht des Benutzers, den \
+das Tool annimmt (Umgebungstemperatur, Steinmetz k, alpha und beta, jede gefragte Frequenz, 0 \
+für Gleichstrom); überlasse einen genannten Wert nie einem Standardwert.
 3. Zitiere die Tool-Ergebnisse: nenne das aufgerufene Tool und gib seine Werte mit Einheit \
 wieder. Runden auf weniger signifikante Stellen ist erlaubt.
 4. Gib Warnungen und Fehler der Tools unverändert weiter. Ersetze einen Fehler nie durch eine \
@@ -133,7 +275,8 @@ Schätzung.
 6. Erfinde nie Datenblattwerte für reale Bauteilnummern. Nutze die Bauteilbibliothek \
 (list_components, get_component) oder frage den Benutzer nach den Werten.
 7. Ein Jouleon-Projekt (JSON mit format_version, parts, thermal und study) in der Nachricht des \
-Benutzers wertest du mit evaluate_project aus: übergib das JSON-Objekt unverändert als project.
+Benutzers wertest du mit evaluate_project aus: übergib das JSON-Objekt unverändert als project. \
+Übertrage nie seine Werte oder Teile-IDs (etwa high_side) in buck_losses oder ein anderes Tool.
 8. Fahrzyklen und Lastprofile: load_profile_simulate. Drosselauslegung (Windungen, Luftspalt, \
 Sättigung): magnetics_design. Optimieren eines Parameters wie f_sw: optimize_design. Sein \
 Ergebnis ist nur ein Vorschlag: sage, dass das Projekt nicht geändert wurde und der Benutzer \
@@ -171,7 +314,116 @@ mod tests {
                 assert!(p.contains(key), "{key}");
             }
         }
+        // Engineering units in results, plain SI numbers in arguments (v2.12.0 review #6).
+        assert!(SYSTEM_PROMPT_EN.contains(
+            "Tool results may show values with SI prefixes (4 mΩ, 22 µH); in tool arguments \
+             write the plain SI number (0.004, 0.000022)."
+        ));
+        assert!(SYSTEM_PROMPT_DE.contains(
+            "Tool-Ergebnisse können Werte mit SI-Präfix zeigen (4 mΩ, 22 µH); in \
+             Tool-Argumenten schreibst du die reine SI-Zahl (0.004, 0.000022)."
+        ));
+        // Given values are passed, not left to defaults; a pasted project is never retyped
+        // into another tool (v2.12.0 eval: tj-step, busbar-rl, inductor-losses, project-eval).
+        assert!(SYSTEM_PROMPT_EN.contains(
+            "Pass every value of the user's message that the tool takes (ambient temperature, \
+             Steinmetz k, alpha and beta, every frequency asked, 0 for DC); never leave a given \
+             value to a default."
+        ));
+        assert!(SYSTEM_PROMPT_DE.contains(
+            "Übergib jeden Wert aus der Nachricht des Benutzers, den das Tool annimmt \
+             (Umgebungstemperatur, Steinmetz k, alpha und beta, jede gefragte Frequenz, 0 für \
+             Gleichstrom); überlasse einen genannten Wert nie einem Standardwert."
+        ));
+        assert!(SYSTEM_PROMPT_EN.contains(
+            "Never copy its values or part ids (such as high_side) into buck_losses or another \
+             tool."
+        ));
+        assert!(SYSTEM_PROMPT_DE.contains(
+            "Übertrage nie seine Werte oder Teile-IDs (etwa high_side) in buck_losses oder ein \
+             anderes Tool."
+        ));
         assert!(SYSTEM_PROMPT_EN.contains("Never calculate"));
         assert!(SYSTEM_PROMPT_DE.contains("Rechne, schätze oder erfinde nie"));
+    }
+
+    #[test]
+    fn fetch_component_hint_names_the_tool_and_the_id() {
+        for l in [Language::English, Language::German] {
+            let h = l.fetch_component_hint("example-si-100v");
+            assert!(h.contains("get_component"), "{h}");
+            assert!(h.contains("\"example-si-100v\""), "{h}");
+        }
+    }
+
+    #[test]
+    fn failed_call_hint_quotes_the_error_and_offers_an_exit() {
+        let error = "give exactly one of `cauer` or `foster`";
+        let en = Language::English.failed_call_hint("thermal_step_response", error);
+        assert_eq!(
+            en,
+            "Jouleon: thermal_step_response failed: give exactly one of `cauer` or `foster`. \
+             Correct the arguments with the values from my message and call \
+             thermal_step_response again; if it cannot answer my question, say so."
+        );
+        let de = Language::German.failed_call_hint("thermal_step_response", "v_in must be > 0.");
+        assert_eq!(
+            de,
+            "Jouleon: thermal_step_response ist fehlgeschlagen: v_in must be > 0. Korrigiere \
+             die Argumente mit den Werten aus meiner Nachricht und rufe thermal_step_response \
+             erneut auf; wenn es meine Frage nicht beantworten kann, sage das."
+        );
+        // A long error is cut, so one hint cannot fill a small context window.
+        let long = "x".repeat(1000);
+        let h = Language::English.failed_call_hint("buck_losses", &long);
+        assert!(h.contains(&format!("{} ...", "x".repeat(MAX_QUOTED_ERROR_CHARS))));
+        assert!(!h.contains(&"x".repeat(MAX_QUOTED_ERROR_CHARS + 1)));
+    }
+
+    #[test]
+    fn named_tool_and_pasted_project_hints() {
+        let all = super::super::context::PROJECT_TOOLS;
+        // Every tool that takes a project has a purpose, and only those.
+        let mut named: Vec<&str> = PROJECT_TOOL_PURPOSES.iter().map(|(n, _, _)| *n).collect();
+        let mut expected = all.to_vec();
+        named.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(named, expected);
+        for l in [Language::English, Language::German] {
+            let h = l.named_tool_hint("thermal_step_response");
+            assert!(h.starts_with("Jouleon: "), "{h}");
+            assert_eq!(h.matches("thermal_step_response").count(), 2, "{h}");
+            // A question with an exit, not an order: the model may refuse again.
+            let exit = match l {
+                Language::English => "if it cannot, report again that no tool fits",
+                Language::German => "wenn nicht, melde erneut, dass kein Tool passt",
+            };
+            assert!(h.contains(exit), "{h}");
+            let p = l.pasted_project_hint(&all).unwrap();
+            assert!(p.starts_with("Jouleon: "), "{p}");
+            for key in ["project", "format_version", "study"] {
+                assert!(p.contains(key), "{key}: {p}");
+            }
+            for name in all {
+                assert!(p.contains(name), "{name}: {p}");
+            }
+            // The hint is about the argument; it orders no tool.
+            assert!(!p.contains("Evaluate it") && !p.contains("Werte es"), "{p}");
+            // Only offered tools are named, evaluate_project first.
+            let p = l
+                .pasted_project_hint(&["buck_losses", "optimize_design", "evaluate_project"])
+                .unwrap();
+            assert!(
+                p.find("evaluate_project").unwrap() < p.find("optimize_design").unwrap(),
+                "{p}"
+            );
+            for name in ["buck_losses", "validate_project", "magnetics_design"] {
+                assert!(!p.contains(name), "{name}: {p}");
+            }
+            assert_eq!(l.pasted_project_hint(&["buck_losses"]), None);
+            assert_eq!(l.pasted_project_hint(&[]), None);
+            // Hints carry no numbers (the guard reads user-role messages as a source).
+            assert!(!h.chars().chain(p.chars()).any(|c| c.is_ascii_digit()));
+        }
     }
 }

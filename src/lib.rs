@@ -98,6 +98,11 @@ pub struct GenerateOptions {
     /// tool calls and the [`NO_TOOL`] escape for this turn, no answer text. Backends that cannot
     /// constrain their output (cloud) ignore it. Default false.
     pub require_tool_call: bool,
+    /// Seed of the random sampler for this turn (used by local backends when `temperature >
+    /// 0`); `None` = the backend's own seed (for `jouleon-llm`'s local backend
+    /// `LocalOptions::seed`, default [`DEFAULT_SEED`]). Lets the eval repeat a prompt with
+    /// several seeds. Backends without a seeded sampler (cloud) ignore it. Default `None`.
+    pub seed: Option<u32>,
 }
 
 impl Default for GenerateOptions {
@@ -106,9 +111,15 @@ impl Default for GenerateOptions {
             max_tokens: 1024,
             temperature: 0.2,
             require_tool_call: false,
+            seed: None,
         }
     }
 }
+
+/// Default seed of the random sampler of local backends (`jouleon-llm`'s `LocalOptions::seed`)
+/// and base seed of the assistant eval (`assistant::eval`, seeds base + 0, 1, ...). The bytes
+/// spell "JOUL".
+pub const DEFAULT_SEED: u32 = 0x4A4F_554C;
 
 /// Name of the pseudo tool call a backend returns when [`GenerateOptions::require_tool_call`] is
 /// set and the model finds no suitable tool. Its arguments are `{"reason": "<text>"}`. It is
@@ -174,4 +185,12 @@ pub trait LlmBackend: Send {
         options: &GenerateOptions,
         on_token: &mut dyn FnMut(&str) -> bool,
     ) -> Result<ModelTurn, LlmError>;
+
+    /// Length in tokens (count) of the prompt of the last [`LlmBackend::next_turn`] call, as the
+    /// backend's tokenizer counts it (also when that call failed with
+    /// [`LlmError::ContextOverflow`]); `None` before the first call or when the backend does not
+    /// count tokens (the default). The eval reports it to size the context window.
+    fn last_prompt_tokens(&self) -> Option<usize> {
+        None
+    }
 }

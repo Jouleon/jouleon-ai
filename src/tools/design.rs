@@ -14,13 +14,13 @@
 
 use jouleon_core::losses::{
     propose_design_with_limits, AirGap, BsatPoint, Conductor, DesignLimits, DesignMaterial,
-    DesignProposal, DesignTarget, Excitation, FieldSolverOverrides, MagneticDesign,
+    DesignProposal, DesignTarget, DesignWarning, Excitation, FieldSolverOverrides, MagneticDesign,
     MagneticDesignResult, SteinmetzFitRange, WindingDesign, COPPER_RHO_20, COPPER_TC,
 };
 use serde_json::{json, Value};
 
 use super::mission::count;
-use super::{num, project_arg, project_schema};
+use super::{num, project_arg, project_schema, ResultWarnings};
 
 /// Default and largest number of returned proposal candidates (count).
 const DEFAULT_MAX_CANDIDATES: usize = 10;
@@ -56,7 +56,10 @@ pub(super) const DESCRIPTION: &str = "Magnetics designer for an inductor (gapped
      turns_per_layer, porosity, a_cu, r_dc_20, fill_cu, fill_outer}, i_peak, i_rms, b_peak, \
      b_dc, b_ac, b_sat, saturation_margin, p_v_core, p_core, p_winding, p_total, r_dc, \
      f_r_fundamental, j_rms, delta_t, t, iterations, warnings (structured)}, warnings (display \
-     texts) and units; for propose smallest_turns, candidates [{turns, l_g, result, warnings}] \
+     texts), warning_details (one object per loss-model warning in warnings, same order: code \
+     plus the raw values with their unit in the key, e.g. {code: flux_density_above_saturation, \
+     b_max_t, b_sat_t}; designer-only warnings have none) and units; for propose smallest_turns, \
+     candidates [{turns, l_g, result, warnings, warning_details}] \
      (best first, at most max_candidates), candidates_total and units. Units: H, A, T, W, W/m³, Ω, A/m², K, °C, m, Hz, 1/H.";
 
 /// Input schema of `magnetics_design`.
@@ -221,21 +224,29 @@ fn target(args: &Value, t_default: Option<f64>) -> Result<DesignTarget, String> 
     })
 }
 
-/// Display texts of a result's validity warnings (`jouleon_io::design_warning_message`).
-fn warning_texts(r: &MagneticDesignResult) -> Vec<String> {
-    r.warnings
-        .iter()
-        .map(jouleon_io::design_warning_message)
-        .collect()
+/// A result's validity warnings: display texts (`jouleon_io::design_warning_message`) and the
+/// `warning_details` of the wrapped loss-model warnings (`DesignWarning::Loss`, same order;
+/// the designer's own warnings are text-only here and structured in `result.warnings`).
+fn design_warnings(r: &MagneticDesignResult) -> ResultWarnings {
+    let mut out = ResultWarnings::default();
+    for w in &r.warnings {
+        let loss = match w {
+            DesignWarning::Loss { warning } => Some(warning),
+            _ => None,
+        };
+        out.text_with_detail(jouleon_io::design_warning_message(w), loss);
+    }
+    out
 }
 
 fn evaluate_json(r: &MagneticDesignResult) -> Result<Value, String> {
-    Ok(json!({
+    let mut out = json!({
         "action": "evaluate",
         "result": to_json(r)?,
-        "warnings": warning_texts(r),
         "units": units(),
-    }))
+    });
+    design_warnings(r).insert_into(&mut out);
+    Ok(out)
 }
 
 /// `limits` of the call: `t_max` in °C and the standalone `fit_range` (`None`: not given).
@@ -266,7 +277,7 @@ fn proposal_json(p: &DesignProposal, max: usize) -> Result<Value, String> {
         .take(max)
         .map(|c| {
             let mut v = to_json(c)?;
-            v["warnings"] = json!(warning_texts(&c.result));
+            design_warnings(&c.result).insert_into(&mut v);
             Ok::<_, String>(v)
         })
         .collect::<Result<_, _>>()?;
@@ -478,6 +489,7 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::DesignWarning;
     use crate::tools::call;
     use crate::tools::mission::tests::example;
     use jouleon_core::losses::{
@@ -536,6 +548,28 @@ mod tests {
         (design, ex)
     }
 
+    /// v2.12.0 review finding 3: the engineering display never shows a designer key with a
+    /// unit other than the designer's own `units` table (`c_t`, `delta_t`, `k_bias`, …).
+    #[test]
+    fn engineering_display_agrees_with_the_units_table() {
+        let table = json!({ "units": super::units() });
+        let bad = crate::assistant::units::units_table_disagreements(&table);
+        assert!(bad.is_empty(), "{bad:#?}");
+        let r = call("magnetics_design", &standalone("evaluate")).unwrap();
+        let bad = crate::assistant::units::units_table_disagreements(&r);
+        assert!(bad.is_empty(), "{bad:#?}");
+        // The keys of finding 5 are formatted with the table unit, not left raw.
+        let shown = crate::assistant::units::engineering(&r);
+        for key in ["b_dc", "b_sat", "b_ac", "p_core", "p_total", "r_dc", "l_dc"] {
+            let raw = r["result"][key].as_f64().unwrap();
+            let unit = r["units"][key].as_str().unwrap();
+            let want = crate::assistant::units::format_engineering(raw, unit)
+                .map_or_else(|| r["result"][key].clone(), Value::String);
+            assert_eq!(shown["result"][key], want, "{key}");
+        }
+        assert!(shown["result"]["b_sat"].is_string(), "{}", shown["result"]);
+    }
+
     #[test]
     fn standalone_evaluate_passes_the_core_result_through() {
         let r = call("magnetics_design", &standalone("evaluate")).unwrap();
@@ -551,6 +585,42 @@ mod tests {
             .map(jouleon_io::design_warning_message)
             .collect();
         assert_eq!(r["warnings"], json!(texts));
+        // warning_details (#170): the wrapped loss-model warnings, same order.
+        let details: Vec<Value> = want
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                DesignWarning::Loss { warning } => Some(jouleon_io::loss_warning_json(warning)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(r["warning_details"], json!(details));
+    }
+
+    /// The designer's own warnings (B_sat table, McLyman ΔT) are text-only; each wrapped
+    /// loss-model warning has its structured entry.
+    #[test]
+    fn warning_details_hold_only_the_loss_warnings() {
+        let mut a = standalone("evaluate");
+        a["gap"] = json!(0.0);
+        a["excitation"]["delta_i"] = json!(0.05);
+        let r = call("magnetics_design", &a).unwrap();
+        let w = r["result"]["warnings"].as_array().unwrap();
+        let n_loss = w.iter().filter(|w| w["type"] == "loss").count();
+        let d = r["warning_details"].as_array().unwrap();
+        assert_eq!(d.len(), n_loss, "{r}");
+        assert_eq!(r["warnings"].as_array().unwrap().len(), w.len());
+        let sat = d
+            .iter()
+            .find(|d| d["code"] == "flux_density_above_saturation")
+            .expect("saturation detail");
+        // Same quantities as the result's B_peak = |B_dc| + B_ac and B_sat(T) (raw values).
+        let close = |a: &Value, b: &Value| {
+            let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+            (a - b).abs() <= 1e-12 * b.abs()
+        };
+        assert!(close(&sat["b_max_t"], &r["result"]["b_peak"]), "{r}");
+        assert!(close(&sat["b_sat_t"], &r["result"]["b_sat"]), "{r}");
     }
 
     fn ferrite_fit() -> SteinmetzFitRange {
@@ -715,6 +785,19 @@ mod tests {
             .map(jouleon_io::design_warning_message)
             .collect();
         assert_eq!(r["candidates"][0]["warnings"], json!(texts));
+        let n_loss = c0
+            .result
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, DesignWarning::Loss { .. }))
+            .count();
+        assert_eq!(
+            r["candidates"][0]["warning_details"]
+                .as_array()
+                .unwrap()
+                .len(),
+            n_loss
+        );
     }
 
     #[test]

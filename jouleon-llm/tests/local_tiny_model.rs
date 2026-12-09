@@ -286,6 +286,7 @@ fn required_tool_call_never_yields_an_answer() {
             max_tokens: 1200,
             temperature,
             require_tool_call: true,
+            ..GenerateOptions::default()
         };
         let mut streamed = String::new();
         let turn = backend

@@ -25,4 +25,6 @@ pub mod local;
 pub mod cloud;
 
 #[cfg(test)]
+mod compact_grammar_tests;
+#[cfg(test)]
 mod gbnf_match;

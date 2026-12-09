@@ -20,7 +20,7 @@ use jouleon_core::circuit::{
 use jouleon_core::coupling::FixedPointOptions;
 use serde_json::{json, Map, Value};
 
-use super::{b6_device, core_error, num, B6_DEVICE_NAMES, MAX_SAMPLE_VALUES};
+use super::{b6_device, core_error, num, ResultWarnings, B6_DEVICE_NAMES, MAX_SAMPLE_VALUES};
 use jouleon_core::circuit::waveform::{decimate_min_max, ringdown};
 
 /// Largest number of circuit elements of one `transient_simulate` call (count).
@@ -1107,7 +1107,7 @@ fn inductor_result(r: &PeriodicResult, ind: &InductorArg, t_ambient: f64) -> Res
         jouleon_io::inductor_saturation_warnings(&ind.ind, l.b_max, w.t_winding)
             .map_err(|e| format!("inductor: {e}"))?,
     );
-    Ok(json!({
+    let mut out = json!({
         "p_core_w": l.losses.p_core,
         "p_winding_w": l.losses.p_winding,
         "p_winding_extrapolated_w": l.losses.p_winding_extrapolated,
@@ -1119,8 +1119,9 @@ fn inductor_result(r: &PeriodicResult, ind: &InductorArg, t_ambient: f64) -> Res
         "b_peak_t": l.b_peak,
         "b_max_t": l.b_max,
         "i_rms_a": l.i_rms,
-        "warnings": warnings.iter().map(jouleon_io::loss_warning_message).collect::<Vec<_>>(),
-    }))
+    });
+    ResultWarnings::from_losses(&warnings).insert_into(&mut out);
+    Ok(out)
 }
 
 fn common(r: &PeriodicResult) -> Value {
@@ -1597,8 +1598,10 @@ mod tests {
         want.extend(
             jouleon_io::inductor_saturation_warnings(&ind, w.losses.b_max, w.t_winding).unwrap(),
         );
+        let details: Vec<Value> = want.iter().map(jouleon_io::loss_warning_json).collect();
         let want: Vec<String> = want.iter().map(jouleon_io::loss_warning_message).collect();
         assert_eq!(i["warnings"], json!(want));
+        assert_eq!(i["warning_details"], json!(details));
         // Bad inductor data fails before the simulation; not for the B6 template.
         a["inductor"]["thermal"]["reference"] = json!("heatsink");
         let e = call("periodic_steady_state", &a).unwrap_err();

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Example prompts of the 2.0 tools (V20-AI-01), format of tests/assistant/prompts.json plus project_file: the project open in the app while the prompt is asked (examples/projects or this folder). They need the full tool set.",
+  "description": "Example prompts of the 2.0 tools (V20-AI-01), format of tests/assistant/prompts.json plus project_file: the project open in the app while the prompt is asked (examples/projects or this folder). They run with the full and with the compact tool set (the compact set has pruned optimize_design, load_profile_simulate and magnetics_design since v2.12.0, #287).",
   "prompts": [
     {
       "id": "optimise-f-sw",

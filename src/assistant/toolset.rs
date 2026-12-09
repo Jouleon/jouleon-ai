@@ -13,8 +13,9 @@ pub enum ToolSet {
     #[default]
     Full,
     /// [`COMPACT_TOOLS`] with short descriptions and schemas without rarely used optional
-    /// fields (small local models, 4k to 8k token context). Covers the example prompts
-    /// (`tests/assistant/prompts.json`).
+    /// fields (small local models, 12k token context of the local backend). Covers the
+    /// example prompts (`tests/assistant/prompts.json` and
+    /// `crates/jouleon-ai/tests/assistant/prompts_v2.json`).
     Compact,
 }
 
@@ -27,29 +28,49 @@ struct CompactTool {
     /// properties may be removed; the tool still accepts them.
     drop: &'static [&'static str],
     /// Enum values removed, as `(property path, value)`; only values whose use needs a dropped
-    /// property (e.g. template `coaxial_coils` needs `coils`).
+    /// property (e.g. template `coaxial_coils` needs `coils`). The parent's `allOf` condition
+    /// `if {leaf: const value}` goes with the value.
     drop_enum: &'static [(&'static str, &'static str)],
+    /// Optional properties made required in the compact schema only, as property paths (as
+    /// in `drop`): the leaf is added to its parent's `required`, so the grammar of a small
+    /// model cannot leave it out. The tool itself and the MCP schema are unchanged.
+    require: &'static [&'static str],
+    /// Shorter descriptions of properties, as `(property path, description)`: for
+    /// descriptions that name dropped properties or enum values, and for the long `project`
+    /// description. The tool and the MCP schema are unchanged.
+    describe: &'static [(&'static str, &'static str)],
 }
 
-/// The compact set, chosen to answer the milestone's example prompts with the smallest
-/// schemas:
+/// The compact set, chosen to answer the example prompts of both prompt files with the
+/// smallest schemas (#287; description and schema text together below 24 000 bytes):
 ///
 /// - `list_components`, `get_component`: the component library (never invent datasheet
 ///   values).
 /// - `buck_losses`, `half_bridge_losses`, `b6_losses`: losses of the three standard topologies
 ///   at one operating point; their schemas are small.
-/// - `thermal_impedance`, `thermal_step_response`: Z_th(t) and T_j(t) of a Foster network.
+/// - `thermal_impedance`, `thermal_step_response`: Z_th(t) and T_j(t) of a Foster network;
+///   `thermal_step_response` requires `t_ambient` here so a given ambient is not replaced by
+///   the 25 °C default.
 /// - `evaluate_project`: everything a saved project describes (shared heat sinks, inductor);
-///   replaces `buck_thermal` / `b6_thermal` whose inline thermal schemas are large.
+///   replaces `buck_thermal` / `b6_thermal` whose inline thermal schemas are large, and the
+///   seven other topology tools (`boost_losses` ... `bidirectional_cll_losses`).
 /// - `field2d_extract_rl`, `magnetics_losses`: one field and one magnetics tool, without the
-///   axisymmetric, convergence-study and fit-range options.
+///   axisymmetric, convergence-study, fit-range, F_R-model and harmonic-tail options;
+///   `field2d_extract_rl` requires `frequencies` here so the model cannot fall back to the
+///   DC default when the question names a frequency.
+/// - `optimize_design`, `load_profile_simulate`, `magnetics_design`: the 2.0 project tools
+///   (system prompt rule 8), pruned to the open project with its own sections (optimizer
+///   parameters and objective; the project's load profile) and to the standalone designer
+///   with round wire and a buck or triangle current.
+/// - `propose_component`: the app's datasheet import.
 ///
-/// Left out: the 2.0 project tools (`load_profile_simulate`, `magnetics_design`,
-/// `optimize_design`; together about 7 000 characters, beyond the compact budget) and the
-/// schematic tools, which need [`ToolSet::Full`]; circuit simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas
-/// of 6 000+ characters), the other field tools (capacitance, current flow, R_ac sweep, field
-/// map, convergence), `foster_to_cauer`, `shared_heatsink_temperatures`, `validate_project`,
-/// `buck_thermal` and `b6_thermal`.
+/// Left out ([`ToolSet::Full`] only): the schematic tools (a small model cannot author a
+/// schematic object), `simulate_mission`, `rainflow`, `lifetime_estimate`,
+/// `transformer_design`, the topology tools other than buck, half bridge and B6, circuit
+/// simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas of 6 000+
+/// characters), the other field tools (capacitance, current flow, R_ac sweep, field map,
+/// convergence, `field2d_thermal`, `field2d_transient`), `foster_to_cauer`,
+/// `shared_heatsink_temperatures`, `validate_project`, `buck_thermal` and `b6_thermal`.
 pub const COMPACT_TOOLS: &[&str] = &[
     "list_components",
     "get_component",
@@ -62,7 +83,19 @@ pub const COMPACT_TOOLS: &[&str] = &[
     "field2d_extract_rl",
     "magnetics_losses",
     "propose_component",
+    "optimize_design",
+    "load_profile_simulate",
+    "magnetics_design",
 ];
+
+/// Compact description of the `project` argument (the full one lists every format version).
+const PROJECT_DESCRIPTION: &str = "Jouleon project as JSON object (format_version, parts, \
+                                   thermal, study), passed unchanged; numbers in SI units";
+
+/// Compact description of the switch ids of `buck_losses` and `half_bridge_losses`: a 7B model
+/// copied the part ids of a pasted project (`high_side`) into them (v2.12.0 eval, project-eval).
+const SWITCH_ID_DESCRIPTION: &str = "Library component id (list_components), never a part id \
+                                     of a project";
 
 const COMPACT: &[CompactTool] = &[
     CompactTool {
@@ -71,6 +104,8 @@ const COMPACT: &[CompactTool] = &[
                       v_ces_max in V, r_ds_on_25 in Ω, i_c_nom in A, r_th_jc in K/W.",
         drop: &[],
         drop_enum: &[],
+        require: &[],
+        describe: &[],
     },
     CompactTool {
         name: "get_component",
@@ -78,6 +113,8 @@ const COMPACT: &[CompactTool] = &[
                       Units: SI (V, A, Ω, J, K/W, s, °C).",
         drop: &[],
         drop_enum: &[],
+        require: &[],
+        describe: &[],
     },
     CompactTool {
         name: "buck_losses",
@@ -87,6 +124,11 @@ const COMPACT: &[CompactTool] = &[
                       evaluate_project. Units: V, A, H, Hz, °C, K/W, W.",
         drop: &[],
         drop_enum: &[],
+        require: &[],
+        describe: &[
+            ("high_side", SWITCH_ID_DESCRIPTION),
+            ("low_side", SWITCH_ID_DESCRIPTION),
+        ],
     },
     CompactTool {
         name: "half_bridge_losses",
@@ -95,14 +137,22 @@ const COMPACT: &[CompactTool] = &[
                       Jouleon project JSON use evaluate_project. Units: V, A, Hz, °C, K/W.",
         drop: &[],
         drop_enum: &[],
+        require: &[],
+        describe: &[
+            ("high_side", SWITCH_ID_DESCRIPTION),
+            ("low_side", SWITCH_ID_DESCRIPTION),
+        ],
     },
     CompactTool {
         name: "b6_losses",
-        description: "Three-phase B6 inverter, sinusoidal PWM: conduction and switching losses \
-                      (W) of one IGBT and one diode at junction temperature t_j (°C) and the \
-                      bridge total. Library IGBT by device_id. Units: V, A, Hz, °C, W.",
+        description: "Three-phase B6 inverter, sinusoidal PWM, library IGBT by device_id, at \
+                      junction temperature t_j (°C). Losses (W) of one IGBT {conduction_w, \
+                      switching_w} and one diode {conduction_w, reverse_recovery_w; its \
+                      switching_w repeats it}; total_w = whole bridge. Units: V, A, Hz, °C, W.",
         drop: &["device"],
         drop_enum: &[],
+        require: &[],
+        describe: &[],
     },
     CompactTool {
         name: "thermal_impedance",
@@ -110,6 +160,8 @@ const COMPACT: &[CompactTool] = &[
                       and R_th in K/W. Units: K/W, s.",
         drop: &[],
         drop_enum: &[],
+        require: &[],
+        describe: &[],
     },
     CompactTool {
         name: "thermal_step_response",
@@ -118,6 +170,13 @@ const COMPACT: &[CompactTool] = &[
                       K/W, s.",
         drop: &["cauer"],
         drop_enum: &[],
+        // The full schema defaults to 25 °C: a 7B model left out the ambient the question
+        // gave (v2.12.0 eval, tj-step).
+        require: &["t_ambient"],
+        describe: &[(
+            "t_ambient",
+            "Ambient (initial) temperature in °C as the question gives it; 25 if it names none",
+        )],
     },
     CompactTool {
         name: "evaluate_project",
@@ -129,6 +188,8 @@ const COMPACT: &[CompactTool] = &[
                       Units: V, A, H, Hz, °C, K/W, W.",
         drop: &[],
         drop_enum: &[],
+        require: &[],
+        describe: &[("project", PROJECT_DESCRIPTION)],
     },
     CompactTool {
         name: "field2d_extract_rl",
@@ -149,21 +210,160 @@ const COMPACT: &[CompactTool] = &[
             "bh_currents",
         ],
         drop_enum: &[("template", "coaxial_coils"), ("template", "custom")],
+        require: &["frequencies"],
+        // The full description ("f > 0 for ... busbar") read as "no DC for a busbar" to a 7B
+        // model, which then left out the DC point the question asked for (v2.12.0 eval,
+        // busbar-rl).
+        describe: &[
+            ("template", "Geometry template, by the conductor's shape"),
+            (
+                "frequencies",
+                "Frequencies in Hz, one result each, every template; 0 = DC. Every frequency \
+                 the question names: [0, 100000] for DC and 100 kHz; include 0 whenever DC \
+                 (Gleichstrom) is asked",
+            ),
+        ],
     },
     CompactTool {
         name: "magnetics_losses",
-        description: "Inductor/transformer losses: core loss (iGSE, Steinmetz k in W/m³, \
-                      alpha, beta; V_e in m³; flux sine {f, b_peak} or triangle {f, delta_b, \
-                      duty}, Hz and T) and winding loss (R_dc,20 in Ω, temperature in °C). \
-                      Units: W, W/m³, m³, T, Hz, Ω, °C.",
+        description: "Inductor/transformer losses: core loss (iGSE; given Steinmetz k in \
+                      W/m³, alpha, beta go to core.steinmetz, core.material only for a library \
+                      material the user names; V_e in m³; flux sine {f, b_peak} or triangle \
+                      {f, delta_b, duty}, Hz and T) and winding loss (R_dc,20 in Ω, temperature \
+                      in °C). Units: W, W/m³, m³, T, Hz, Ω, °C.",
         drop: &[
             "core/fit_range",
             "core/t_core",
             "core/flux/t",
             "core/flux/b",
             "winding/report_frequencies",
+            "winding/f_r",
+            "winding/current/tail",
+            "winding/current/harmonics",
+            "winding/current/tail_rms_sq",
+            "core/flux/b_dc",
+        ],
+        drop_enum: &[("core/flux/kind", "piecewise_linear")],
+        require: &[],
+        // A 7B model passed the library material from the example in the full description
+        // although the question gave k, alpha and beta (v2.12.0 eval, inductor-losses, #173).
+        describe: &[
+            (
+                "core/steinmetz",
+                "Steinmetz k in W/m³ (f in Hz, B in T), alpha, beta: whenever the question \
+                 gives them",
+            ),
+            (
+                "core/material",
+                "Library material id, only if the user names one and gives no k, alpha, beta",
+            ),
+            (
+                "core/flux",
+                "Flux density B(t) of one period: sine {f, b_peak}; triangle {f, delta_b, duty} \
+                 (rise by delta_b during duty·T, e.g. a buck inductor)",
+            ),
+            (
+                "winding/current",
+                "Winding current; absent: only R_dc is returned",
+            ),
+            (
+                "winding/current/kind",
+                "dc {i}; sine {f, i_rms}; harmonics {f_0, i_dc, i_rms} (harmonic k at k·f_0); \
+                 triangle {i_dc, delta_i, duty, f} (buck inductor current: rises by delta_i \
+                 during duty·T)",
+            ),
+        ],
+    },
+    CompactTool {
+        name: "optimize_design",
+        description: "Optimise the open Jouleon project: minimise objective (total_loss W, \
+                      efficiency, max_junction_temperature °C) over parameters within lower and \
+                      upper bounds (SI). Proposal only, the project is not changed. Units: W, °C, \
+                      Hz, A, V, H.",
+        drop: &[
+            "max_history",
+            "mode",
+            "points",
+            "spacing",
+            "outputs",
+            "optimizer/constraints",
+            "optimizer/method",
+            "optimizer/max_evaluations",
+            "optimizer/penalty_weight",
+            "optimizer/x_tol",
         ],
         drop_enum: &[],
+        require: &[],
+        describe: &[("project", PROJECT_DESCRIPTION)],
+    },
+    CompactTool {
+        name: "load_profile_simulate",
+        description: "Junction temperatures of the open Jouleon project over its load profile \
+                      (drive cycle) per device: t_j_max_c, t_j_min_c, energy_j, rainflow \
+                      delta_t_j_max_k. Units: s, °C, K, W, J.",
+        drop: &[
+            "lifetime",
+            "load_profile",
+            "load_profile_csv",
+            "max_cycles",
+            "rainflow_hysteresis",
+        ],
+        drop_enum: &[],
+        require: &[],
+        describe: &[("project", PROJECT_DESCRIPTION)],
+    },
+    CompactTool {
+        name: "magnetics_design",
+        description: "Inductor designer. propose: turns and air gap for target.l_target (H), \
+                      a proposal only; evaluate: given turns. core, material: library ids; \
+                      conductor round {d, d_outer} in m; excitation buck or triangle. Units: H, \
+                      A, V, Hz, T, W, m, °C.",
+        drop: &[
+            "project",
+            "alpha_t",
+            "b_sat",
+            "fringing",
+            "layers",
+            "limits",
+            "max_candidates",
+            "mu_bias",
+            "mu_r",
+            "porosity",
+            "rho_20",
+            "steinmetz_t",
+            "conductor/d_strand",
+            "conductor/strands",
+            "conductor/thickness",
+            "conductor/width",
+            "conductor/insulation",
+            "excitation/d_fall",
+            "excitation/d_rise",
+            "excitation/i_peak",
+            "excitation/i_peak_ac",
+            "gap",
+            "target/fill_limit",
+            "target/gapped",
+            "target/k_sat",
+            "target/n_max",
+            "target/t_ambient",
+        ],
+        drop_enum: &[
+            ("conductor/type", "foil"),
+            ("conductor/type", "litz"),
+            ("excitation/type", "sine"),
+            ("excitation/type", "triangle_dcm"),
+        ],
+        // The full schema defaults to evaluate, which fails without turns: a small model that
+        // leaves action out of a propose call gets an error (v2.12.0 review finding 4).
+        require: &["action"],
+        describe: &[
+            ("conductor/type", "round {d, d_outer}"),
+            (
+                "excitation/type",
+                "buck {v_in, v_out, i_out, f_sw, i_ripple or l} (the buck inductor current in \
+                 CCM); triangle {f, i_dc, delta_i, duty}",
+            ),
+        ],
     },
     CompactTool {
         name: "propose_component",
@@ -173,6 +373,8 @@ const COMPACT: &[CompactTool] = &[
                       as printed (mΩ, nC, µJ, K/W); the tool converts to SI.",
         drop: &[],
         drop_enum: &[],
+        require: &[],
+        describe: &[],
     },
 ];
 
@@ -191,6 +393,14 @@ impl ToolSet {
                     }
                     for (path, value) in c.drop_enum {
                         drop_enum_value(&mut spec.input_schema, path, value);
+                    }
+                    for path in c.require {
+                        require_property(&mut spec.input_schema, path);
+                    }
+                    for (path, text) in c.describe {
+                        if let Some(Value::Object(p)) = property_mut(&mut spec.input_schema, path) {
+                            p.insert("description".into(), Value::from(*text));
+                        }
                     }
                     Some(spec)
                 })
@@ -226,17 +436,45 @@ fn drop_property(schema: &mut Value, path: &str) {
     }
 }
 
-/// Removes `value` from the `enum` of the property at `path` (as in [`drop_property`]).
-fn drop_enum_value(schema: &mut Value, path: &str, value: &str) {
+/// The property at `path` (as in [`drop_property`]); `""` is the schema itself.
+fn property_mut<'a>(schema: &'a mut Value, path: &str) -> Option<&'a mut Value> {
     let mut node = schema;
-    for part in path.split('/') {
-        let Some(next) = node.get_mut("properties").and_then(|p| p.get_mut(part)) else {
-            return;
-        };
-        node = next;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        node = node.get_mut("properties")?.get_mut(part)?;
     }
-    if let Some(Value::Array(values)) = node.get_mut("enum") {
+    Some(node)
+}
+
+/// Adds the leaf of `path` (as in [`drop_property`]) to its parent's `required` list.
+fn require_property(schema: &mut Value, path: &str) {
+    let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+    let Some(Value::Object(obj)) = property_mut(schema, parent) else {
+        return;
+    };
+    let required = obj
+        .entry("required")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Value::Array(names) = required {
+        if !names.iter().any(|n| n == leaf) {
+            names.push(Value::from(leaf));
+        }
+    }
+}
+
+/// Removes `value` from the `enum` of the property at `path` (as in [`drop_property`]), and
+/// from the parent's `allOf` the conditions `if {leaf: const value} then ...` that only apply
+/// to it.
+fn drop_enum_value(schema: &mut Value, path: &str, value: &str) {
+    if let Some(Value::Array(values)) =
+        property_mut(schema, path).and_then(|node| node.get_mut("enum"))
+    {
         values.retain(|v| v != value);
+    }
+    let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+    if let Some(Value::Array(conditions)) =
+        property_mut(schema, parent).and_then(|node| node.get_mut("allOf"))
+    {
+        conditions.retain(|c| c["if"]["properties"][leaf]["const"] != value);
     }
 }
 
@@ -266,12 +504,16 @@ mod tests {
         }
     }
 
-    fn required_at<'a>(schema: &'a Value, path: &str) -> Vec<&'a str> {
+    fn property<'a>(schema: &'a Value, path: &str) -> &'a Value {
         let mut node = schema;
         for part in path.split('/').filter(|p| !p.is_empty()) {
             node = &node["properties"][part];
         }
-        node["required"]
+        node
+    }
+
+    fn required_at<'a>(schema: &'a Value, path: &str) -> Vec<&'a str> {
+        property(schema, path)["required"]
             .as_array()
             .into_iter()
             .flatten()
@@ -310,6 +552,56 @@ mod tests {
                         spec.name
                     );
                 }
+                // `require` only tightens the compact schema: an optional property of the
+                // full schema becomes required.
+                for r in c.require {
+                    assert!(cp.iter().any(|p| p == r), "{}: {r} missing", spec.name);
+                    let (parent, leaf) = r.rsplit_once('/').unwrap_or(("", r));
+                    assert!(
+                        !required_at(&f.input_schema, parent).contains(&leaf),
+                        "{}: {r} is required in the full schema already",
+                        spec.name
+                    );
+                    assert!(
+                        required_at(&spec.input_schema, parent).contains(&leaf),
+                        "{}: {r} not required",
+                        spec.name
+                    );
+                }
+                for (path, text) in c.describe {
+                    assert!(cp.iter().any(|p| p == path), "{}: {path}", spec.name);
+                    assert_eq!(
+                        property(&spec.input_schema, path)["description"],
+                        *text,
+                        "{}: {path}",
+                        spec.name
+                    );
+                }
+                // A dropped enum value is gone, and so is the condition that applies only
+                // to it.
+                for (path, value) in c.drop_enum {
+                    let node = property(&spec.input_schema, path);
+                    assert!(
+                        !node["enum"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&Value::from(*value)),
+                        "{}: {path} = {value}",
+                        spec.name
+                    );
+                    let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+                    let conditions = property(&spec.input_schema, parent)["allOf"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    assert!(
+                        conditions
+                            .iter()
+                            .all(|c| c["if"]["properties"][leaf]["const"] != *value),
+                        "{}: condition for {path} = {value} left",
+                        spec.name
+                    );
+                }
             }
         }
         // Small enough for a 4k to 8k token context next to the conversation.
@@ -325,6 +617,75 @@ mod tests {
             .unwrap();
         assert!(templates.contains(&Value::from("busbar")));
         assert!(!templates.contains(&Value::from("coaxial_coils")));
+        // #287: the 2.0 project tools are in, the schematic tools are not.
+        for name in [
+            "optimize_design",
+            "load_profile_simulate",
+            "magnetics_design",
+        ] {
+            assert!(ToolSet::Compact.contains(name), "{name}");
+        }
+        assert!(!ToolSet::Compact.contains("schematic_simulate"));
+        assert!(rl.input_schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("frequencies")));
+        // magnetics_design must name its action in the compact set (review finding 4).
+        let design = compact
+            .iter()
+            .find(|s| s.name == "magnetics_design")
+            .unwrap();
+        assert_eq!(required_at(&design.input_schema, ""), ["action"]);
+        let full_design = full.iter().find(|s| s.name == "magnetics_design").unwrap();
+        assert!(required_at(&full_design.input_schema, "").is_empty());
+        // v2.12.0 eval fix round: the ambient of a step response is required, the full
+        // schema keeps its 25 °C default (tj-step).
+        let step = compact
+            .iter()
+            .find(|s| s.name == "thermal_step_response")
+            .unwrap();
+        assert_eq!(
+            required_at(&step.input_schema, ""),
+            ["power_w", "times", "t_ambient"]
+        );
+        let full_step = full
+            .iter()
+            .find(|s| s.name == "thermal_step_response")
+            .unwrap();
+        assert_eq!(
+            full_step.input_schema["properties"]["t_ambient"]["default"],
+            25
+        );
+        assert!(!required_at(&full_step.input_schema, "").contains(&"t_ambient"));
+        // busbar-rl: the frequencies text asks for the DC point and no longer limits a
+        // busbar to f > 0.
+        let freq = rl.input_schema["properties"]["frequencies"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(freq.contains("[0, 100000] for DC and 100 kHz"), "{freq}");
+        assert!(!freq.contains("f > 0"), "{freq}");
+        // inductor-losses (#173): given Steinmetz parameters go to core.steinmetz; the
+        // material text has no example id to copy.
+        let mag = compact
+            .iter()
+            .find(|s| s.name == "magnetics_losses")
+            .unwrap();
+        assert!(mag.description.contains("go to core.steinmetz"));
+        let material = property(&mag.input_schema, "core/material")["description"]
+            .as_str()
+            .unwrap();
+        assert!(!material.contains("example-"), "{material}");
+        assert!(material.contains("gives no k, alpha, beta"), "{material}");
+        // project-eval: switch ids are library ids, not project part ids.
+        for name in ["buck_losses", "half_bridge_losses"] {
+            let spec = compact.iter().find(|s| s.name == name).unwrap();
+            for side in ["high_side", "low_side"] {
+                assert_eq!(
+                    spec.input_schema["properties"][side]["description"], SWITCH_ID_DESCRIPTION,
+                    "{name}: {side}"
+                );
+            }
+        }
         assert!(!ToolSet::Compact.contains("transient_simulate"));
         assert!(ToolSet::Full.contains("transient_simulate"));
         assert!(!ToolSet::Full.contains("no_such_tool"));

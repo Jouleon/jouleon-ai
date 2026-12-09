@@ -37,8 +37,18 @@ use std::sync::OnceLock;
 /// Options for loading a local model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalOptions {
-    /// Context window in tokens (prompt + generated reply). Default 8192. Must not exceed what
-    /// the model was trained for to give useful output.
+    /// Context window in tokens (prompt + generated reply). Default 12 288 (v2.12.0, #287):
+    /// with 8192 the 7B eval had about no margin (the inductor prompt needed 8 387 tokens
+    /// before tool results were cut to 2 000 characters, `docs/assistant/model-eval.md`);
+    /// since then the compact tool set gained `optimize_design`, `load_profile_simulate` and
+    /// `magnetics_design` (its description and schema text grew from 21 872 to 23 763 bytes)
+    /// and tool results with warnings carry `warning_details` next to `warnings`, so they are
+    /// longer before the 2 000-character cut. Measured in the v2.12.0 eval (Qwen2.5-7B,
+    /// compact set, 11 prompts × 3 seeds, `docs/assistant/model-eval.md`, fourth run): the
+    /// largest prompt (`prompt_tokens_max`, `LlmBackend::last_prompt_tokens`) was 7 746
+    /// tokens; with the 1 024-token reply budget (`GenerateOptions::max_tokens`) 13 of 42
+    /// runs needed more than 8192, and 12 288 leaves 3 518 tokens of margin. Must not exceed
+    /// what the model was trained for to give useful output.
     pub n_ctx: u32,
     /// CPU threads for generation and prompt evaluation; 0 = number of available cores.
     pub n_threads: u32,
@@ -47,7 +57,8 @@ pub struct LocalOptions {
     pub n_gpu_layers: u32,
     /// Tokens evaluated per batch during prompt processing. Default 512.
     pub n_batch: u32,
-    /// Seed of the random sampler (used when `temperature > 0`).
+    /// Seed of the random sampler (used when `temperature > 0`) for turns whose
+    /// [`GenerateOptions::seed`] is `None`. Default [`jouleon_ai::DEFAULT_SEED`].
     pub seed: u32,
     /// Chat template to use instead of the one in the GGUF metadata: a llama.cpp template name
     /// such as `"chatml"` or `"llama3"`, or a template string.
@@ -63,11 +74,11 @@ pub struct LocalOptions {
 impl Default for LocalOptions {
     fn default() -> Self {
         Self {
-            n_ctx: 8192,
+            n_ctx: 12_288,
             n_threads: 0,
             n_gpu_layers: 0,
             n_batch: 512,
-            seed: 0x4A4F_554C,
+            seed: jouleon_ai::DEFAULT_SEED,
             chat_template: None,
             repeat_penalty: 1.1,
             stop_on_loop: true,
@@ -113,6 +124,8 @@ pub struct LocalBackend {
     template: Option<LlamaChatTemplate>,
     options: LocalOptions,
     name: String,
+    /// Token count of the last prompt ([`LlmBackend::last_prompt_tokens`]).
+    last_prompt_tokens: Option<usize>,
 }
 
 impl std::fmt::Debug for LocalBackend {
@@ -163,6 +176,7 @@ impl LocalBackend {
             template,
             options,
             name: format!("local: {stem}"),
+            last_prompt_tokens: None,
         })
     }
 
@@ -229,6 +243,10 @@ impl LlmBackend for LocalBackend {
         }
         result
     }
+
+    fn last_prompt_tokens(&self) -> Option<usize> {
+        self.last_prompt_tokens
+    }
 }
 
 impl LocalBackend {
@@ -270,6 +288,7 @@ impl LocalBackend {
     ) -> Result<ModelTurn, LlmError> {
         let prompt = self.prompt(messages, tools);
         let tokens = self.model.vocab().tokenize(prompt.as_bytes(), true, true);
+        self.last_prompt_tokens = Some(tokens.len());
         let n_ctx = self.options.n_ctx as usize;
         let max_tokens = options.max_tokens as usize;
         let needed = tokens.len() + max_tokens;
@@ -306,7 +325,7 @@ impl LocalBackend {
                 LlamaSampler::top_k(40),
                 LlamaSampler::top_p(0.95, 1),
                 LlamaSampler::temp(options.temperature),
-                LlamaSampler::dist(self.options.seed),
+                LlamaSampler::dist(options.seed.unwrap_or(self.options.seed)),
             ])
         };
         let n_batch = self.options.n_batch.max(1) as usize;

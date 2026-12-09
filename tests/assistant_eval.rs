@@ -9,9 +9,14 @@ use jouleon_ai::assistant::{
 use jouleon_ai::{ChatMessage, ModelTurn, Role};
 use serde_json::{json, Value};
 
-/// First non-integer number in a JSON value (depth first), as JSON text.
+/// First non-integer number in a JSON value (depth first), as JSON text, or a number shown in
+/// engineering units (`"306.3 mW"`, `AssistantConfig::engineering_units`).
 fn first_fraction(v: &Value) -> Option<String> {
     match v {
+        Value::String(s) => s
+            .split_once(' ')
+            .filter(|(n, _)| n.parse::<f64>().is_ok())
+            .map(|_| s.clone()),
         Value::Number(n) => n
             .as_f64()
             .filter(|x| x.is_finite() && x.fract() != 0.0)
@@ -24,7 +29,11 @@ fn first_fraction(v: &Value) -> Option<String> {
 
 /// An answer that quotes one number of each tool result of the current user message.
 fn citing_answer(messages: &[ChatMessage]) -> ModelTurn {
-    let last_user = messages.iter().rposition(|m| m.role == Role::User).unwrap();
+    // The user message, not a hint of the loop (they start with "Jouleon:").
+    let last_user = messages
+        .iter()
+        .rposition(|m| m.role == Role::User && !m.content.starts_with("Jouleon:"))
+        .unwrap();
     let quotes: Vec<String> = messages[last_user..]
         .iter()
         .filter(|m| m.role == Role::Tool)
@@ -126,6 +135,9 @@ fn a_wrong_tool_is_detected() {
         .collect();
     let mut a = assistant(vec![
         ScriptedTurn::call("list_components", json!({})),
+        // The prompt names example-si-100v: the first answer is discarded and the model is
+        // asked to fetch it (forced turn); it answers from the list again.
+        ScriptedTurn::dynamic(citing_answer),
         ScriptedTurn::dynamic(citing_answer),
     ]);
     let report = eval::run(&mut a, &ps, &mut |_, _| true);
@@ -153,6 +165,10 @@ fn bad_arguments_invented_numbers_and_failures_are_detected() {
     let script = vec![
         // 1: invented key and missing f_sw (the tool fails), answer with a made-up number.
         ScriptedTurn::call("buck_losses", args),
+        ScriptedTurn::text("About 7.5 W."),
+        // That answer follows an unrepaired tool error: discarded once and re-asked; the
+        // model reports that no tool fits and gives the same answer, which stands.
+        ScriptedTurn::call(jouleon_ai::NO_TOOL, json!({ "reason": "cannot fix" })),
         ScriptedTurn::text("About 7.5 W."),
         // 2: no answer at all (backend gives up).
         ScriptedTurn::Error(jouleon_ai::LlmError::Backend("model crashed".into())),

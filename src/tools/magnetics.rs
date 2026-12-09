@@ -22,7 +22,7 @@ use jouleon_core::losses::{
 };
 use serde_json::{json, Value};
 
-use super::{core_error, num};
+use super::{core_error, num, ResultWarnings};
 
 /// Largest number of harmonics of a `triangle` or `harmonics` current (count).
 pub(super) const MAX_HARMONICS: usize = 10_000;
@@ -199,7 +199,8 @@ pub(super) const DESCRIPTION: &str = "Inductor / transformer winding losses (mod
     core.fit_range, core saturated: largest |B| above B_sat(t_core) of a library material, checked \
     when t_core is given; sine and triangle are zero-mean, so give flux.b_dc for a DC-biased \
     inductor (|B|max = |b_dc| + B̂ or ΔB/2), piecewise_linear uses its absolute b values; for a triangle or piecewise-linear flux the fit frequency range is checked \
-    at the iGSE equivalent frequency of each flux ramp, listed in core.f_eq_hz). Units: W, W/m³, \
+    at the iGSE equivalent frequency of each flux ramp, listed in core.f_eq_hz); \
+    warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, e.g. {code: flux_density_above_saturation, b_max_t, b_sat_t}; text-only warnings have none). Units: W, W/m³, \
     T, Hz, s, m, m³, Ω, Ω·m, A, °C, 1/K.";
 
 /// `magnetics_losses`.
@@ -233,12 +234,13 @@ pub(super) fn magnetics_losses(args: &Value) -> Result<Value, String> {
         out["winding"] = r;
     }
     let total = LossTotal::new(0.0, Some(&parts), fit_warnings).map_err(|e| core_error(e, &[]))?;
-    warnings.splice(
-        0..0,
-        total.warnings.iter().map(jouleon_io::loss_warning_message),
-    );
+    // Loss-model warnings first (with warning_details), then the winding's text-only ones.
+    let mut all = ResultWarnings::from_losses(&total.warnings);
+    for w in warnings {
+        all.text(w);
+    }
     out["total_w"] = json!(total.total);
-    out["warnings"] = json!(warnings);
+    all.insert_into(&mut out);
     Ok(out)
 }
 
@@ -1022,10 +1024,15 @@ mod tests {
             r["warnings"],
             json!([jouleon_io::loss_warning_message(&w[0])])
         );
+        // Structured form (#170): B̂ = 0.35 T above the library's 0.02 … 0.3 T.
         assert_eq!(
-            call("magnetics_losses", &core(0.1)).unwrap()["warnings"],
-            json!([])
+            r["warning_details"],
+            json!([{ "code": "outside_steinmetz_fit_range", "quantity": "flux_density_peak",
+                     "unit": "T", "value": 0.35, "min": 0.02, "max": 0.3 }])
         );
+        let ok = call("magnetics_losses", &core(0.1)).unwrap();
+        assert_eq!(ok["warnings"], json!([]));
+        assert_eq!(ok["warning_details"], json!([]));
         // An explicit range overrides the library's; temperature only with t_core.
         let mut a = core(0.1);
         a["core"]["fit_range"] = json!({ "t_max": 80.0 });
