@@ -52,9 +52,10 @@ pub(super) const DESCRIPTION: &str = "Design optimisation of a Jouleon project (
      t_j:<device> °C, or \"all\") also outputs [{key, unit}] and per point values {key: value \
      or null}. optimize with surrogate true (1 to 6 parameters, turns rounded): a surrogate \
      model (surrogate_model rbf, default, or mlp) learns objective and constraints from kernel \
-     runs (Latin hypercube start sample, then at most max_rounds rounds of kernel checks) and \
-     proposes where the kernel looks next; the proposal and every number except estimate are \
-     kernel runs (evaluations = kernel runs); it adds surrogate {model, kernel_runs, \
+     runs (a kernel run is one project evaluation; Latin hypercube start sample, then at \
+     most max_rounds rounds of kernel checks) and proposes where the kernel looks next; the \
+     proposal and every number except estimate are kernel runs (evaluations = kernel runs); \
+     it adds surrogate {model, kernel_runs, \
      failed_runs, rounds, max_rounds, converged, initial_samples, best_round, best_role, \
      checked [{round, role, x, objective, constraints, feasible, error, estimate {objective, \
      objective_std, constraints, constraints_std} or null}]} with x in the order and units of \
