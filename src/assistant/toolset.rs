@@ -291,6 +291,11 @@ const COMPACT: &[CompactTool] = &[
             "optimizer/max_evaluations",
             "optimizer/penalty_weight",
             "optimizer/x_tol",
+            // v2.13.0: the surrogate-assisted search stays in the full set (the compact text
+            // is at its budget, and a 1- or 2-parameter search of a small model needs none).
+            "surrogate",
+            "surrogate_model",
+            "max_rounds",
         ],
         drop_enum: &[],
         require: &[],

@@ -10,7 +10,13 @@ rust-version.workspace = true
 [dependencies]
 jouleon-core = { workspace = true }
 jouleon-library = { workspace = true }
-jouleon-io = { workspace = true }
+# Feature `surrogate` (v2.13.0): `optimize_design` with `surrogate: true` runs
+# `jouleon_io::surrogate_optimize`. Always on here so that the tool schema (the MCP contract) and
+# its behaviour do not depend on build flags; jouleon-io alone still builds without burn.
+jouleon-io = { workspace = true, features = ["surrogate"] }
+# Options and result types of the surrogate loop (SurrogateOptions, ModelKind, CheckRole).
+# Workspace crate (AGPL, like this one), no physics, no I/O.
+jouleon-surrogate = { workspace = true }
 jouleon-fem2d = { path = "../jouleon-fem2d" }
 serde = { workspace = true }
 serde_json = { workspace = true }
