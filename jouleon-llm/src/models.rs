@@ -333,6 +333,17 @@ mod tests {
         assert!(marker_path(&p).exists());
         verify_one(&p, &f).unwrap();
         std::fs::write(&p, b"abd").unwrap();
+        // Same size, and on Windows the rewrite can keep the old modification time (seen in CI):
+        // move it forward so that the stamp in the marker no longer matches, as a later edit
+        // would.
+        let later =
+            std::fs::metadata(&p).unwrap().modified().unwrap() + std::time::Duration::from_secs(2);
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         let e = verify_one(&p, &f).unwrap_err();
         assert!(e.contains("SHA-256 mismatch"), "{e}");
         assert!(!marker_path(&p).exists());
