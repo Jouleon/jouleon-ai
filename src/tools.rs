@@ -739,7 +739,25 @@ fn base_specs() -> Vec<ToolSpec> {
                           capacitor (V) and inductor (A), step counts, solver_stats {factorizations, \
                           linear_solves, matrix_dim, nnz_lu, steps_sdirk} (counts of the linear solver; steps_sdirk = fourth-order SDIRK steps of a circuit without switches and diodes) and warnings. Element \
                           current direction: from nodes[0] through the element to nodes[1]. \
-                          Units: V, A, Ω, H, F, s, Hz.",
+                          Controlled elements for amplifiers and signal chains: vcvs (v = gain · \
+                          control voltage), vccs (i = gm · control voltage) and op_amp. An \
+                          op_amp without a_ol and gbw is ideal (it holds v(inputs[0]) = \
+                          v(inputs[1]) through the feedback network; without feedback the \
+                          matrix is singular); with a_ol and gbw it has one pole and is built \
+                          from the elements <name>.gm, <name>.r, <name>.c (final_state lists \
+                          <name>.c), <name>.buf (its current is the output current; probe it \
+                          instead of <name>) and <name>.ro, with the internal nodes <name>.x \
+                          and <name>.o (usable in probes). No supply rails, no output or \
+                          slew-rate limit: the ideal op_amp cannot tell negative from positive \
+                          feedback (comparators, Schmitt triggers and single-diode rectifiers \
+                          do not work; with a_ol and gbw positive feedback diverges to huge \
+                          values without an error). Not \
+                          solved (singular matrix, issue #303): a loop of only capacitors and \
+                          voltage sources, vcvs, op_amp outputs or the virtual short between \
+                          ideal op_amp inputs, e.g. differentiator, charge amplifier, \
+                          capacitor directly at an output; put a resistor in the loop or use \
+                          a_ol, gbw and r_out > 0. \
+                          Units: V, A, Ω, H, F, s, Hz, S.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -755,9 +773,16 @@ fn base_specs() -> Vec<ToolSpec> {
                                 "items": {
                                     "type": "object",
                                     "properties": {
-                                        "kind": { "type": "string", "enum": ["resistor", "capacitor", "inductor", "voltage_source", "current_source", "switch", "diode", "igbt"], "description": "Element kind; the fields below say which kind uses them" },
+                                        "kind": { "type": "string", "enum": ["resistor", "capacitor", "inductor", "voltage_source", "current_source", "switch", "diode", "igbt", "vcvs", "vccs", "op_amp"], "description": "Element kind; the fields below say which kind uses them" },
                                         "name": { "type": "string", "description": "Unique element name (probes, events)" },
-                                        "nodes": { "type": "array", "description": "[n_plus, n_minus] node names; \"0\" is ground. Diode: [anode, cathode]; switch / igbt: [drain or collector, source or emitter]", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
+                                        "nodes": { "type": "array", "description": "[n_plus, n_minus] node names; \"0\" is ground. Diode: [anode, cathode]; switch / igbt: [drain or collector, source or emitter]; vcvs / vccs: the output terminals; op_amp: [output, output reference (usually \"0\")]", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
+                                        "control": { "type": "array", "description": "vcvs / vccs: [c_plus, c_minus] control node names (two different nodes); the control voltage is v(c_plus) - v(c_minus) in V, no current flows into them", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
+                                        "gain": { "type": "number", "description": "vcvs: voltage gain in 1 (V/V): v(n_plus) - v(n_minus) = gain · control voltage" },
+                                        "gm": { "type": "number", "description": "vccs: transconductance in S: gm · control voltage flows from n_plus through the source into n_minus" },
+                                        "inputs": { "type": "array", "description": "op_amp: [non-inverting, inverting] input node names (two different nodes), no input current", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
+                                        "a_ol": { "type": "number", "description": "op_amp: DC open-loop gain in 1, > 0; with gbw instead of the ideal amplifier" },
+                                        "gbw": { "type": "number", "description": "op_amp: gain-bandwidth product in Hz, > 0; with a_ol: open-loop gain a_ol/(1 + j·f·a_ol/gbw)" },
+                                        "r_out": { "type": "number", "description": "op_amp with a_ol and gbw only (a value > 0 is rejected on the ideal op_amp): output resistance in Ω, >= 0; needed > 0 when the output drives a capacitor directly", "default": 0 },
                                         "r": { "type": "number", "description": "resistor: resistance in Ω, > 0" },
                                         "c": { "type": "number", "description": "capacitor: capacitance in F, > 0" },
                                         "v0": { "type": "number", "description": "capacitor: initial voltage v(n_plus) - v(n_minus) at t = 0 in V", "default": 0 },

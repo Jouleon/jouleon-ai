@@ -14,7 +14,7 @@ use jouleon_core::circuit::templates::{
     TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
 };
 use jouleon_core::circuit::{
-    Circuit, ElementKind, NodeId, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
+    Circuit, ElementKind, NodeId, OpAmpModel, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
     SwitchingResult, Waveform,
 };
 use jouleon_core::coupling::FixedPointOptions;
@@ -201,6 +201,24 @@ fn gate(v: &Value, at: &str) -> Result<Pwm, String> {
     })
 }
 
+/// The two node names in `e[key]` (control nodes of a controlled source, inputs of an
+/// operational amplifier) as nodes of the netlist.
+fn node_pair(n: &mut Netlist, e: &Value, key: &str, at: &str) -> Result<[NodeId; 2], String> {
+    let pair = e
+        .get(key)
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 2)
+        .ok_or_else(|| format!("{at}: {key} must be two node names"))?;
+    let mut ids = [NodeId::GROUND; 2];
+    for (id, x) in ids.iter_mut().zip(pair) {
+        let name = x
+            .as_str()
+            .ok_or_else(|| format!("{at}: {key}: node names must be strings"))?;
+        *id = n.node(name);
+    }
+    Ok(ids)
+}
+
 /// Netlist from `args.circuit.elements`.
 fn netlist(args: &Value) -> Result<Netlist, String> {
     let elements = args
@@ -236,7 +254,52 @@ fn netlist(args: &Value) -> Result<Netlist, String> {
             .collect::<Result<_, _>>()?;
         let (a, b) = (n.node(names[0]), n.node(names[1]));
         let f = |key: &str, d: Option<f64>| num(e, key, d).map_err(|err| format!("{at}: {err}"));
-        let kind = match string(e, "kind", &at)? {
+        let kind_name = string(e, "kind", &at)?;
+        // Control nodes of the controlled elements, in the element's own key.
+        let control = match kind_name {
+            "vcvs" | "vccs" => Some(node_pair(&mut n, e, "control", &at)?),
+            "op_amp" => Some(node_pair(&mut n, e, "inputs", &at)?),
+            _ => None,
+        };
+        let control = control.unwrap_or([a, b]);
+        if kind_name == "op_amp" && (e.get("a_ol").is_some() || e.get("gbw").is_some()) {
+            // Finite gain and one pole: jouleon-core builds it from elements named
+            // "<name>.gm", ".r", ".c", ".buf" (and ".ro" with r_out > 0).
+            let model = OpAmpModel {
+                a_ol: f("a_ol", None)?,
+                gbw: f("gbw", None)?,
+                r_out: f("r_out", Some(0.0))?,
+            };
+            // Its internal nodes take the names "<name>.x" and "<name>.o": they must be
+            // free, and are then known to later elements and to the probes.
+            let internal: Vec<String> = [".x", ".o"]
+                .iter()
+                .take(if model.r_out > 0.0 { 2 } else { 1 })
+                .map(|suffix| format!("{name}{suffix}"))
+                .collect();
+            if let Some(taken) = internal.iter().find(|x| n.nodes.contains_key(*x)) {
+                return Err(format!(
+                    "{at}: the node name {taken:?} is reserved for the internal node of this \
+                     op_amp; use another node name"
+                ));
+            }
+            n.circuit
+                .op_amp_single_pole(name, a, b, control, &model)
+                .map_err(|err| format!("{at}: {err}"))?;
+            for x in internal {
+                if let Some(id) = n.circuit.node(&x) {
+                    n.nodes.insert(x, id);
+                }
+            }
+            continue;
+        }
+        if kind_name == "op_amp" && f("r_out", Some(0.0))? != 0.0 {
+            return Err(format!(
+                "{at}: r_out needs a_ol and gbw (the ideal op_amp has no output resistance; \
+                 add a resistor at the output or give a_ol and gbw)"
+            ));
+        }
+        let kind = match kind_name {
             "resistor" => ElementKind::Resistor { r: f("r", None)? },
             "capacitor" => ElementKind::Capacitor {
                 c: f("c", None)?,
@@ -264,10 +327,19 @@ fn netlist(args: &Value) -> Result<Netlist, String> {
                 v_ce0: f("v_ce0", Some(0.0))?,
                 gate: gate(e, &at)?,
             },
+            "vcvs" => ElementKind::Vcvs {
+                gain: f("gain", None)?,
+                control,
+            },
+            "vccs" => ElementKind::Vccs {
+                gm: f("gm", None)?,
+                control,
+            },
+            "op_amp" => ElementKind::OpAmp { inputs: control },
             other => {
                 return Err(format!(
                     "{at}: unknown kind {other:?} (resistor, capacitor, inductor, \
-                     voltage_source, current_source, switch, diode, igbt)"
+                     voltage_source, current_source, switch, diode, igbt, vcvs, vccs, op_amp)"
                 ))
             }
         };
@@ -1286,6 +1358,179 @@ mod tests {
             ],
             "sample_times": [0.0, 3.3e-4, 1e-3, 2e-3]
         })
+    }
+
+    /// Controlled elements through the tool, against closed forms: integrator with an ideal
+    /// amplifier (−t/(R·C)), a VCCS into a load (g_m·v·R) and a VCVS (gain·v).
+    #[test]
+    fn transient_simulate_controlled_elements() {
+        let args = json!({
+            "circuit": { "elements": [
+                { "kind": "voltage_source", "name": "V1", "nodes": ["in", "0"], "v": 1.0 },
+                { "kind": "resistor", "name": "R1", "nodes": ["in", "n"], "r": 10e3 },
+                { "kind": "capacitor", "name": "C1", "nodes": ["n", "int"], "c": 100e-9 },
+                { "kind": "op_amp", "name": "U1", "nodes": ["int", "0"], "inputs": ["0", "n"] },
+                { "kind": "vccs", "name": "G1", "nodes": ["0", "g"], "control": ["in", "0"], "gm": 2e-3 },
+                { "kind": "resistor", "name": "RG", "nodes": ["g", "0"], "r": 1.5e3 },
+                { "kind": "vcvs", "name": "E1", "nodes": ["e", "0"], "control": ["g", "0"], "gain": -2.0 },
+                { "kind": "resistor", "name": "RE", "nodes": ["e", "0"], "r": 1e3 }
+            ]},
+            "t_stop": 2e-3, "dt_max": 2e-5,
+            "probes": [
+                { "name": "v_int", "kind": "voltage", "nodes": ["int", "0"] },
+                { "name": "v_g", "kind": "voltage", "nodes": ["g", "0"] },
+                { "name": "v_e", "kind": "voltage", "nodes": ["e", "0"] },
+                { "name": "i_g", "kind": "current", "element": "G1" },
+                { "name": "i_u", "kind": "current", "element": "U1" }
+            ],
+            "sample_times": [5e-4, 2e-3]
+        });
+        let r = call("transient_simulate", &args).unwrap();
+        let s = |probe: &str, k: usize| r["samples"][probe][k].as_f64().unwrap();
+        for (k, t) in [5e-4, 2e-3].into_iter().enumerate() {
+            assert!((s("v_int", k) + t / 1e-3).abs() < 1e-6, "{}", s("v_int", k));
+            assert!((s("v_g", k) - 3.0).abs() < 1e-9);
+            assert!((s("v_e", k) + 6.0).abs() < 1e-9);
+            assert!((s("i_g", k) - 2e-3).abs() < 1e-12);
+            // The amplifier sinks the input current 1 V / 10 kΩ.
+            assert!((s("i_u", k) - 1e-4).abs() < 1e-9, "{}", s("i_u", k));
+        }
+    }
+
+    /// Operational amplifier with one pole through the tool: non-inverting amplifier,
+    /// β = 1/11, A_OL = 1e5, GBW = 1 MHz: v(t) = G·V·(1 − e^(−t/τ)), G = A/(1 + β·A),
+    /// τ = 1/(2π·GBW·(β + 1/A)).
+    #[test]
+    fn transient_simulate_single_pole_op_amp() {
+        let (a_ol, gbw, beta, v) = (1e5, 1e6, 1.0 / 11.0, 0.1);
+        let gain = a_ol / (1.0 + beta * a_ol);
+        let tau = 1.0 / (2.0 * std::f64::consts::PI * gbw * (beta + 1.0 / a_ol));
+        let args = json!({
+            "circuit": { "elements": [
+                { "kind": "voltage_source", "name": "V1", "nodes": ["in", "0"], "v": v },
+                { "kind": "resistor", "name": "R1", "nodes": ["n", "0"], "r": 1e3 },
+                { "kind": "resistor", "name": "R2", "nodes": ["n", "out"], "r": 10e3 },
+                { "kind": "op_amp", "name": "U1", "nodes": ["out", "0"], "inputs": ["in", "n"],
+                  "a_ol": a_ol, "gbw": gbw }
+            ]},
+            "t_stop": 10.0 * tau, "dt_max": tau / 50.0, "rel_tol": 1e-6,
+            "probes": [
+                { "name": "v_out", "kind": "voltage", "nodes": ["out", "0"] },
+                { "name": "v_x", "kind": "voltage", "nodes": ["U1.x", "0"] },
+                { "name": "i_out", "kind": "current", "element": "U1.buf" }
+            ],
+            "sample_times": [tau, 3.0 * tau, 10.0 * tau]
+        });
+        let r = call("transient_simulate", &args).unwrap();
+        for (k, t) in [tau, 3.0 * tau, 10.0 * tau].into_iter().enumerate() {
+            let want = gain * v * (1.0 - (-t / tau).exp());
+            let got = r["samples"]["v_out"][k].as_f64().unwrap();
+            assert!((got - want).abs() < 1e-4 * gain * v, "{got} {want}");
+            // The output sources the current of the feedback divider: −v_out/(R1 + R2).
+            let i = r["samples"]["i_out"][k].as_f64().unwrap();
+            assert!((i + got / 11e3).abs() < 1e-9, "{i}");
+            // The internal node can be probed: the unity buffer copies it to the output.
+            let v_x = r["samples"]["v_x"][k].as_f64().unwrap();
+            assert!((v_x - got).abs() < 1e-12, "{v_x} {got}");
+        }
+        // The internal capacitor is a state of the circuit.
+        assert!(
+            r["final_state"].to_string().contains("U1.c"),
+            "{}",
+            r["final_state"]
+        );
+        // With an output resistance the node behind it is "U1.o": the drop across r_out is
+        // the delivered current times r_out, v(U1.o) − v(out) = −i(U1.buf)·r_out.
+        let mut args = args;
+        args["circuit"]["elements"][3]["r_out"] = json!(50.0);
+        args["probes"][1]["nodes"] = json!(["U1.o", "out"]);
+        let r = call("transient_simulate", &args).unwrap();
+        for k in 0..3 {
+            let drop = r["samples"]["v_x"][k].as_f64().unwrap();
+            let i = r["samples"]["i_out"][k].as_f64().unwrap();
+            assert!(i < 0.0 && (drop + 50.0 * i).abs() < 1e-12, "{drop} {i}");
+        }
+    }
+
+    #[test]
+    fn transient_simulate_rejects_bad_controlled_elements() {
+        let with = |element: Value| {
+            json!({
+                "circuit": { "elements": [
+                    { "kind": "voltage_source", "name": "V1", "nodes": ["in", "0"], "v": 1.0 },
+                    { "kind": "resistor", "name": "R1", "nodes": ["out", "0"], "r": 1e3 },
+                    element
+                ]},
+                "t_stop": 1e-3, "dt_max": 1e-5
+            })
+        };
+        let cases = [
+            (
+                json!({ "kind": "vcvs", "name": "E", "nodes": ["out", "0"], "gain": 2.0 }),
+                "control must be two node names",
+            ),
+            (
+                json!({ "kind": "vcvs", "name": "E", "nodes": ["out", "0"], "control": ["in", "0"] }),
+                "gain",
+            ),
+            (
+                json!({ "kind": "vcvs", "name": "E", "nodes": ["out", "0"], "control": ["in", "in"], "gain": 2.0 }),
+                "E.control",
+            ),
+            (
+                json!({ "kind": "vcvs", "name": "E", "nodes": ["out", "0"], "control": ["in", 1], "gain": 2.0 }),
+                "node names must be strings",
+            ),
+            (
+                json!({ "kind": "vccs", "name": "G", "nodes": ["0", "out"], "control": ["in", "0"] }),
+                "gm",
+            ),
+            (
+                json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"] }),
+                "inputs must be two node names",
+            ),
+            (
+                json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "a_ol": 1e5 }),
+                "gbw",
+            ),
+            (
+                json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "gbw": 1e6 }),
+                "a_ol",
+            ),
+            (
+                json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "a_ol": 1e5, "gbw": 1e6, "r_out": -1.0 }),
+                "r_out",
+            ),
+            // The ideal amplifier has no output resistance: r_out is not silently dropped.
+            (
+                json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "r_out": 10.0 }),
+                "r_out needs a_ol and gbw",
+            ),
+            // A node of an earlier element has the name of the internal node.
+            (
+                json!({ "kind": "op_amp", "name": "out", "nodes": ["out.x", "0"], "inputs": ["in", "out.x"], "a_ol": 1e5, "gbw": 1e6 }),
+                "internal node of this op_amp",
+            ),
+        ];
+        for (element, msg) in cases {
+            let e = call("transient_simulate", &with(element.clone())).unwrap_err();
+            assert!(e.contains(msg), "{element}: {e}");
+        }
+        // r_out = 0 (the schema default) is accepted on the ideal amplifier.
+        let mut ok = with(
+            json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "r_out": 0.0 }),
+        );
+        ok["sample_times"] = json!([1e-3]);
+        ok["probes"] = json!([{ "name": "v", "kind": "voltage", "nodes": ["out", "0"] }]);
+        let r = call("transient_simulate", &ok).unwrap();
+        assert!((r["samples"]["v"][0].as_f64().unwrap() - 1.0).abs() < 1e-12);
+        // An ideal amplifier without feedback: the solver reports the singular matrix.
+        let e = call(
+            "transient_simulate",
+            &with(json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "0"] })),
+        )
+        .unwrap_err();
+        assert!(e.contains("singular"), "{e}");
     }
 
     #[test]
