@@ -643,6 +643,14 @@ fn run_transient(
             res.late_events
         ));
     }
+    if res.start_redistributed {
+        warnings.push(
+            "the capacitor start values did not satisfy the voltage law of a capacitor loop \
+             (capacitors in a loop with each other or with voltage sources): the values at \
+             t = 0 are those after the charges have redistributed"
+                .to_string(),
+        );
+    }
     let final_state: Map<String, Value> = res
         .state_elements
         .iter()
@@ -1664,6 +1672,37 @@ mod tests {
         });
         let e = call("transient_simulate", &a).unwrap_err();
         assert!(e.contains("dc_operating_point"), "{e}");
+    }
+
+    /// Capacitor loop (issue #303): a DC source on a divider of empty capacitors runs, starts
+    /// from the redistributed values (10 V·C1/(C1 + C2) = 2.5 V at node b) and says so; a
+    /// consistent start has no warning.
+    #[test]
+    fn transient_simulate_capacitor_loop_redistributes_and_warns() {
+        let args = |v0: f64| {
+            json!({
+                "circuit": { "elements": [
+                    { "kind": "voltage_source", "name": "V", "nodes": ["a", "0"], "v": 10.0 },
+                    { "kind": "capacitor", "name": "C1", "nodes": ["a", "b"], "c": 1e-6, "v0": v0 },
+                    { "kind": "capacitor", "name": "C2", "nodes": ["b", "0"], "c": 3e-6 },
+                    { "kind": "resistor", "name": "R", "nodes": ["b", "0"], "r": 1e3 }
+                ]},
+                "t_stop": 1e-3, "dt_max": 1e-5,
+                "probes": [{ "name": "v_b", "kind": "voltage", "nodes": ["b", "0"] }],
+                "sample_times": [0.0]
+            })
+        };
+        let r = call("transient_simulate", &args(0.0)).unwrap();
+        assert!((r["samples"]["v_b"][0].as_f64().unwrap() - 2.5).abs() < 1e-9);
+        let w = r["warnings"].as_array().unwrap();
+        assert!(
+            w.len() == 1 && w[0].as_str().unwrap().contains("redistributed"),
+            "{w:?}"
+        );
+        // C1 charged to the source voltage: the loop law holds, node b starts at 0 V.
+        let r = call("transient_simulate", &args(10.0)).unwrap();
+        assert!(r["samples"]["v_b"][0].as_f64().unwrap().abs() < 1e-12);
+        assert!(r["warnings"].as_array().unwrap().is_empty());
     }
 
     /// Open-loop buck with an ideal switch and diode: events, decimated waveforms, truncation.
