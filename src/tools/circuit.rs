@@ -270,10 +270,34 @@ fn netlist(args: &Value) -> Result<Netlist, String> {
                 gbw: f("gbw", None)?,
                 r_out: f("r_out", Some(0.0))?,
             };
+            // Its internal nodes take the names "<name>.x" and "<name>.o": they must be
+            // free, and are then known to later elements and to the probes.
+            let internal: Vec<String> = [".x", ".o"]
+                .iter()
+                .take(if model.r_out > 0.0 { 2 } else { 1 })
+                .map(|suffix| format!("{name}{suffix}"))
+                .collect();
+            if let Some(taken) = internal.iter().find(|x| n.nodes.contains_key(*x)) {
+                return Err(format!(
+                    "{at}: the node name {taken:?} is reserved for the internal node of this \
+                     op_amp; use another node name"
+                ));
+            }
             n.circuit
                 .op_amp_single_pole(name, a, b, control, &model)
                 .map_err(|err| format!("{at}: {err}"))?;
+            for x in internal {
+                if let Some(id) = n.circuit.node(&x) {
+                    n.nodes.insert(x, id);
+                }
+            }
             continue;
+        }
+        if kind_name == "op_amp" && e.get("r_out").is_some() {
+            return Err(format!(
+                "{at}: r_out needs a_ol and gbw (the ideal op_amp has no output resistance; \
+                 add a resistor at the output or give a_ol and gbw)"
+            ));
         }
         let kind = match kind_name {
             "resistor" => ElementKind::Resistor { r: f("r", None)? },
@@ -1392,6 +1416,7 @@ mod tests {
             "t_stop": 10.0 * tau, "dt_max": tau / 50.0, "rel_tol": 1e-6,
             "probes": [
                 { "name": "v_out", "kind": "voltage", "nodes": ["out", "0"] },
+                { "name": "v_x", "kind": "voltage", "nodes": ["U1.x", "0"] },
                 { "name": "i_out", "kind": "current", "element": "U1.buf" }
             ],
             "sample_times": [tau, 3.0 * tau, 10.0 * tau]
@@ -1404,6 +1429,9 @@ mod tests {
             // The output sources the current of the feedback divider: −v_out/(R1 + R2).
             let i = r["samples"]["i_out"][k].as_f64().unwrap();
             assert!((i + got / 11e3).abs() < 1e-9, "{i}");
+            // The internal node can be probed: the unity buffer copies it to the output.
+            let v_x = r["samples"]["v_x"][k].as_f64().unwrap();
+            assert!((v_x - got).abs() < 1e-12, "{v_x} {got}");
         }
         // The internal capacitor is a state of the circuit.
         assert!(
@@ -1461,6 +1489,16 @@ mod tests {
             (
                 json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "a_ol": 1e5, "gbw": 1e6, "r_out": -1.0 }),
                 "r_out",
+            ),
+            // The ideal amplifier has no output resistance: r_out is not silently dropped.
+            (
+                json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "r_out": 10.0 }),
+                "r_out needs a_ol and gbw",
+            ),
+            // A node of an earlier element has the name of the internal node.
+            (
+                json!({ "kind": "op_amp", "name": "out", "nodes": ["out.x", "0"], "inputs": ["in", "out.x"], "a_ol": 1e5, "gbw": 1e6 }),
+                "internal node of this op_amp",
             ),
         ];
         for (element, msg) in cases {
