@@ -293,7 +293,7 @@ fn netlist(args: &Value) -> Result<Netlist, String> {
             }
             continue;
         }
-        if kind_name == "op_amp" && e.get("r_out").is_some() {
+        if kind_name == "op_amp" && f("r_out", Some(0.0))? != 0.0 {
             return Err(format!(
                 "{at}: r_out needs a_ol and gbw (the ideal op_amp has no output resistance; \
                  add a resistor at the output or give a_ol and gbw)"
@@ -1439,6 +1439,17 @@ mod tests {
             "{}",
             r["final_state"]
         );
+        // With an output resistance the node behind it is "U1.o": the drop across r_out is
+        // the delivered current times r_out, v(U1.o) − v(out) = −i(U1.buf)·r_out.
+        let mut args = args;
+        args["circuit"]["elements"][3]["r_out"] = json!(50.0);
+        args["probes"][1]["nodes"] = json!(["U1.o", "out"]);
+        let r = call("transient_simulate", &args).unwrap();
+        for k in 0..3 {
+            let drop = r["samples"]["v_x"][k].as_f64().unwrap();
+            let i = r["samples"]["i_out"][k].as_f64().unwrap();
+            assert!(i < 0.0 && (drop + 50.0 * i).abs() < 1e-12, "{drop} {i}");
+        }
     }
 
     #[test]
@@ -1505,6 +1516,14 @@ mod tests {
             let e = call("transient_simulate", &with(element.clone())).unwrap_err();
             assert!(e.contains(msg), "{element}: {e}");
         }
+        // r_out = 0 (the schema default) is accepted on the ideal amplifier.
+        let mut ok = with(
+            json!({ "kind": "op_amp", "name": "U", "nodes": ["out", "0"], "inputs": ["in", "out"], "r_out": 0.0 }),
+        );
+        ok["sample_times"] = json!([1e-3]);
+        ok["probes"] = json!([{ "name": "v", "kind": "voltage", "nodes": ["out", "0"] }]);
+        let r = call("transient_simulate", &ok).unwrap();
+        assert!((r["samples"]["v"][0].as_f64().unwrap() - 1.0).abs() < 1e-12);
         // An ideal amplifier without feedback: the solver reports the singular matrix.
         let e = call(
             "transient_simulate",

@@ -750,7 +750,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           and <name>.o (usable in probes). No supply rails, no output or \
                           slew-rate limit: the ideal op_amp cannot tell negative from positive \
                           feedback (comparators, Schmitt triggers and single-diode rectifiers \
-                          do not work; with a_ol and gbw positive feedback diverges). Not \
+                          do not work; with a_ol and gbw positive feedback diverges to huge \
+                          values without an error). Not \
                           solved (singular matrix, issue #303): a loop of only capacitors and \
                           voltage sources, vcvs, op_amp outputs or the virtual short between \
                           ideal op_amp inputs, e.g. differentiator, charge amplifier, \
@@ -781,7 +782,7 @@ fn base_specs() -> Vec<ToolSpec> {
                                         "inputs": { "type": "array", "description": "op_amp: [non-inverting, inverting] input node names (two different nodes), no input current", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
                                         "a_ol": { "type": "number", "description": "op_amp: DC open-loop gain in 1, > 0; with gbw instead of the ideal amplifier" },
                                         "gbw": { "type": "number", "description": "op_amp: gain-bandwidth product in Hz, > 0; with a_ol: open-loop gain a_ol/(1 + j·f·a_ol/gbw)" },
-                                        "r_out": { "type": "number", "description": "op_amp with a_ol and gbw only (rejected on the ideal op_amp): output resistance in Ω, >= 0; needed > 0 when the output drives a capacitor directly", "default": 0 },
+                                        "r_out": { "type": "number", "description": "op_amp with a_ol and gbw only (a value > 0 is rejected on the ideal op_amp): output resistance in Ω, >= 0; needed > 0 when the output drives a capacitor directly", "default": 0 },
                                         "r": { "type": "number", "description": "resistor: resistance in Ω, > 0" },
                                         "c": { "type": "number", "description": "capacitor: capacitance in F, > 0" },
                                         "v0": { "type": "number", "description": "capacitor: initial voltage v(n_plus) - v(n_minus) at t = 0 in V", "default": 0 },
