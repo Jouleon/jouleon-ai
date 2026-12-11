@@ -24,6 +24,7 @@ mod design;
 mod fem_input;
 mod field2d;
 mod magnetics;
+mod measurement;
 mod mission;
 mod optimizer;
 mod probe;
@@ -118,6 +119,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "transformer_design",
             description: transformer::DESCRIPTION,
             input_schema: transformer::input_schema(),
+        },
+        ToolSpec {
+            name: "measurement_chain",
+            description: measurement::DESCRIPTION,
+            input_schema: measurement::input_schema(),
         },
     ]);
     specs
@@ -1290,6 +1296,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "rainflow" => mission::rainflow_tool(args),
         "lifetime_estimate" => mission::lifetime_estimate(args),
         "transformer_design" => transformer::transformer_design(args),
+        "measurement_chain" => measurement::measurement_chain(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }

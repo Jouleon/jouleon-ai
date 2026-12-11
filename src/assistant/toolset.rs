@@ -66,7 +66,7 @@ struct CompactTool {
 ///
 /// Left out ([`ToolSet::Full`] only): the schematic tools (a small model cannot author a
 /// schematic object), `simulate_mission`, `rainflow`, `lifetime_estimate`,
-/// `transformer_design`, the topology tools other than buck, half bridge and B6, circuit
+/// `transformer_design`, `measurement_chain`, the topology tools other than buck, half bridge and B6, circuit
 /// simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas of 6 000+
 /// characters), the other field tools (capacitance, current flow, R_ac sweep, field map,
 /// convergence, `field2d_thermal`, `field2d_transient`), `foster_to_cauer`,
