@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::{array, num};
 
-/// Most input samples (after resampling).
+/// Most input samples, after resampling.
 const MAX_INPUT_SAMPLES: usize = 5_000_000;
 /// Most converter samples returned (default 4096).
 const MAX_OUTPUT_SAMPLES: usize = 100_000;
@@ -19,8 +19,11 @@ pub(super) const DESCRIPTION: &str = "What a controller or data logger sees of a
      converter (output data rate f_data in Hz, sinc filter of order 0 to 5 with decimation, \
      0 = sample and hold, 3 = the usual delta-sigma sinc3; input range v_min to v_max in V; \
      bits; input-referred noise in V rms). The signal is either uniform (t0, h, x) or given at \
-     times t with values x (variable step, linearly resampled to h, default the smallest \
-     step). Noise is drawn from a seeded generator (seed; without seed no noise). Returns the \
+     times t with values x (variable step, linearly resampled to h; default the smallest \
+     step, at most 5000000 samples, and with sensor noise at most 1/(8·pi·f_bw)). Noise is \
+     drawn from a seeded generator (seed; without seed no noise); with sensor noise the step \
+     must be h <= 1/(8·pi·f_bw), else error. A tone at f loses N·(2·pi·f·h)^2/12 of its \
+     amplitude in the filter, so keep h << 1/(2·pi·f). Returns the \
      converter samples (times_s, codes 0 to 2^bits - 1, values_v, estimate = (value - \
      offset)/sensitivity in input units; at most max_samples, default 4096, samples_total \
      counts all), the samples are t_start + N·T + k·T (first window inside the signal), and \
@@ -92,33 +95,48 @@ fn numbers(args: &Value, key: &str, what: &str) -> Result<Vec<f64>, String> {
         .collect()
 }
 
-fn signal(args: &Value) -> Result<UniformSignal, String> {
+/// The input signal. A variable-step signal is resampled to `h`, by default the smallest
+/// step of t, but not finer than the sample limit allows and, with sensor noise, not coarser
+/// than the sensor's noise step `noise_step` (s).
+fn signal(args: &Value, noise_step: Option<f64>) -> Result<UniformSignal, String> {
     let s = args.get("signal").ok_or("missing object: signal")?;
     let x = numbers(s, "x", "the input unit")?;
-    if x.len() > MAX_INPUT_SAMPLES {
-        return Err(format!(
-            "signal.x: at most {MAX_INPUT_SAMPLES} samples, got {}",
-            x.len()
-        ));
-    }
     let core = |e: jouleon_core::Error| format!("signal: {e}");
-    if s.get("t").is_some() {
+    let out = if s.get("t").is_some() {
         let t = numbers(s, "t", "s")?;
         let h = match s.get("h") {
             Some(_) => num(s, "h", None)?,
-            None => t
-                .windows(2)
-                .map(|w| w[1] - w[0])
-                .filter(|d| *d > 0.0)
-                .fold(f64::INFINITY, f64::min),
+            None => {
+                let span = match (t.first(), t.last()) {
+                    (Some(a), Some(b)) => b - a,
+                    _ => 0.0,
+                };
+                let smallest = t
+                    .windows(2)
+                    .map(|w| w[1] - w[0])
+                    .filter(|d| *d > 0.0)
+                    .fold(f64::INFINITY, f64::min);
+                let h = smallest.max(span / (MAX_INPUT_SAMPLES - 1) as f64);
+                noise_step.map_or(h, |m| h.min(m))
+            }
         };
-        return UniformSignal::resample(&t, &x, h).map_err(core);
+        UniformSignal::resample(&t, &x, h).map_err(core)?
+    } else {
+        UniformSignal {
+            t0: num(s, "t0", Some(0.0))?,
+            h: num(s, "h", None).map_err(|e| format!("signal: {e} (or give t)"))?,
+            x,
+        }
+    };
+    if out.x.len() > MAX_INPUT_SAMPLES {
+        return Err(format!(
+            "signal: at most {MAX_INPUT_SAMPLES} samples on the grid h = {} s, got {}; use a \
+             larger h or a shorter signal",
+            out.h,
+            out.x.len()
+        ));
     }
-    Ok(UniformSignal {
-        t0: num(s, "t0", Some(0.0))?,
-        h: num(s, "h", None).map_err(|e| format!("signal: {e} (or give t)"))?,
-        x,
-    })
+    Ok(out)
 }
 
 fn sensor(v: &Value) -> Result<Sensor, String> {
@@ -139,7 +157,13 @@ fn sensor(v: &Value) -> Result<Sensor, String> {
         offset: num(v, "offset", Some(0.0))?,
         f_bw: num(v, "f_bw", None).map_err(|e| format!("sensor: {e}"))?,
         noise_rms: num(v, "noise_rms", Some(0.0))?,
-        input_range: v.get("input_range").and_then(Value::as_f64),
+        input_range: match v.get("input_range") {
+            None => None,
+            Some(r) => Some(
+                r.as_f64()
+                    .ok_or("sensor.input_range: must be a number in input units")?,
+            ),
+        },
         output_rails,
     })
 }
@@ -170,11 +194,20 @@ fn converter(v: &Value) -> Result<Converter, String> {
 
 /// `measurement_chain`.
 pub(super) fn measurement_chain(args: &Value) -> Result<Value, String> {
-    let input = signal(args)?;
     let chain = MeasurementChain {
         sensor: args.get("sensor").map(sensor).transpose()?,
         converter: converter(args.get("converter").ok_or("missing object: converter")?)?,
     };
+    let seed = args
+        .get("seed")
+        .map(|_| count(args, "seed", None))
+        .transpose()?;
+    let noise_step = chain
+        .sensor
+        .as_ref()
+        .filter(|s| seed.is_some() && s.noise_rms > 0.0 && s.f_bw > 0.0)
+        .map(Sensor::max_noise_step);
+    let input = signal(args, noise_step)?;
     let seed = args
         .get("seed")
         .map(|_| count(args, "seed", None))
@@ -200,6 +233,13 @@ pub(super) fn measurement_chain(args: &Value) -> Result<Value, String> {
     }
     let r = chain.simulate(&input, seed).map_err(|e| e.to_string())?;
     let c = &r.conversion;
+    if c.times.is_empty() {
+        return Err(format!(
+            "signal: {} s long, shorter than the filter window N·T = {} s; no sample",
+            input.t_end() - input.t0,
+            chain.converter.sinc_order as f64 / chain.converter.f_data
+        ));
+    }
     let n = c.times.len().min(max_samples as usize);
     let response: Vec<Value> = frequencies
         .iter()
@@ -306,6 +346,23 @@ mod tests {
         assert!(r["sensor_noise_bandwidth_hz"].is_null());
     }
 
+    /// With sensor noise a variable-step signal is resampled no coarser than 1/(8·pi·f_bw).
+    #[test]
+    fn noise_limits_the_resampling_step() {
+        let r = call(
+            "measurement_chain",
+            &json!({
+                "signal": { "t": [0.0, 1e-3, 4e-3], "x": [0.5, 0.5, 0.5] },
+                "sensor": { "sensitivity": 1.0, "f_bw": 1e4, "noise_rms": 1e-3 },
+                "converter": { "f_data": 1e3, "sinc_order": 1, "v_min": -1.0, "v_max": 1.0, "bits": 12 },
+                "seed": 3
+            }),
+        )
+        .unwrap();
+        let h = r["input_h_s"].as_f64().unwrap();
+        assert!((h - 1.0 / (8.0 * PI * 1e4)).abs() < 1e-18, "{h}");
+    }
+
     #[test]
     fn measurement_chain_rejects_bad_input() {
         let conv = json!({ "f_data": 1e3, "v_min": 0.0, "v_max": 1.0, "bits": 10 });
@@ -317,6 +374,11 @@ mod tests {
             json!({ "signal": { "h": 1e-3, "x": [0.0, 1.0] }, "converter": conv, "sensor": { "sensitivity": 0.0, "f_bw": 1e3 } }),
             json!({ "signal": { "h": 1e-3, "x": [0.0, 1.0] }, "converter": conv, "frequencies": [-1.0] }),
             json!({ "signal": { "h": 1e-3, "x": [0.0, 1.0] }, "converter": conv, "max_samples": 200_000 }),
+            // Shorter than the sinc³ window 3·T = 3 ms: no sample.
+            json!({ "signal": { "h": 1e-3, "x": [0.0, 1.0] }, "converter": conv }),
+            json!({ "signal": { "h": 1e-3, "x": [0.0, 1.0] }, "converter": conv, "sensor": { "sensitivity": 1.0, "f_bw": 1e3, "input_range": "big" } }),
+            // Sensor noise with h = 1 ms > 1/(8·pi·1 kHz) = 40 µs.
+            json!({ "signal": { "h": 1e-3, "x": vec![0.0; 20] }, "converter": conv, "sensor": { "sensitivity": 1.0, "f_bw": 1e3, "noise_rms": 1e-3 }, "seed": 1 }),
         ] {
             assert!(call("measurement_chain", &args).is_err(), "{args}");
         }
