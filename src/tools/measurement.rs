@@ -47,7 +47,7 @@ pub(super) fn input_schema() -> Value {
                     "t0": { "type": "number", "description": "Time of the first sample in s (uniform form), default 0" },
                     "h": { "type": "number", "description": "Sample spacing in s (> 0); variable-step form: resampling grid, default the smallest step of t" },
                     "t": { "type": "array", "description": "Sample times in s, strictly increasing (variable-step form)", "items": { "type": "number", "description": "Time in s" } },
-                    "x": { "type": "array", "description": "Sample values in the input unit (A for a current, V for a voltage); at least 2", "items": { "type": "number", "description": "Value in the input unit" } }
+                    "x": { "type": "array", "description": "Sample values in the input unit (A for a current, V for a voltage); at least 2", "items": { "type": "number", "description": "Value in A for a current (in V for a voltage; any input unit)" } }
                 },
                 "required": ["x"]
             },
@@ -59,7 +59,7 @@ pub(super) fn input_schema() -> Value {
                     "offset": { "type": "number", "description": "Output at zero input in V, default 0" },
                     "f_bw": { "type": "number", "description": "-3 dB bandwidth of the single pole in Hz (> 0)" },
                     "noise_rms": { "type": "number", "description": "Output noise in V rms over the full bandwidth (>= 0), default 0" },
-                    "input_range": { "type": "number", "description": "Linear input range in input units (> 0); |x| beyond is clamped; default unlimited" },
+                    "input_range": { "type": "number", "description": "Linear input range in A for a current sensor (in V for a voltage sensor; the unit of x), > 0; |x| beyond is clamped; default unlimited" },
                     "output_rails": { "type": "array", "description": "Output rails [min, max] in V; default unlimited", "items": { "type": "number", "description": "Rail in V" } }
                 },
                 "required": ["sensitivity", "f_bw"]
