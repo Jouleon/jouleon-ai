@@ -411,8 +411,8 @@ fn base_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "field2d_capacitance",
             description: "2D electrostatic field solver (FEM, planar cross-section, per unit \
-                          length): Maxwell capacitance matrix of conductors over ground, \
-                          Q_i = sum_j C_ij·V_j, in F/m. Templates: coax (inner conductor 0, \
+                          length; custom models also axisymmetric): Maxwell capacitance matrix \
+                          of conductors over ground, Q_i = sum_j C_ij·V_j, in F/m. Templates: coax (inner conductor 0, \
                           outer conductor ground; geometry r_inner, r_outer; materials.eps_r), \
                           concentric_shells (rod 0, shell 1, grounded outer boundary; geometry \
                           r_inner, r_shell_inner, r_shell_outer, r_ground; materials.eps_r_gap1, \
@@ -423,7 +423,11 @@ fn base_specs() -> Vec<ToolSpec> {
                           domain with an asymptotic boundary; also returns c_air_f_per_m (substrate \
                           replaced by air), eps_eff = C/C_air and the quasi-TEM z0_ohm = \
                           1/(c0·sqrt(C·C_air))), custom (free geometry in model with electrodes; result \
-                          also electrodes, the names in matrix order). points [[x, y], ...] \
+                          also electrodes, the names in matrix order; an axisymmetric model, \
+                          x = r >= 0 and y = z, gives whole bodies of revolution: model_kind, \
+                          c_matrix_f in F and energy_j in J instead of the per-length keys, \
+                          and points [[r, z], ...] return r_m, z_m, e_r_v_per_m, e_z_v_per_m \
+                          with E_r = 0 on the axis). points [[x, y], ...] \
                           (all templates except microstrip) adds the field at these points with \
                           the conductors at voltages (V, matrix order; default 1 V on conductor \
                           0 and 0 V on the others, template custom: the voltage of the model's \

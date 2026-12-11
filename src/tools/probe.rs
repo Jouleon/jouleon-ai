@@ -84,6 +84,29 @@ pub(super) fn electric_json(
         .collect()
 }
 
+/// Electric points of an axisymmetric model: r_m, z_m, region, phi_v, e_r_v_per_m,
+/// e_z_v_per_m (E = −grad φ in the r–z plane), e_abs_v_per_m.
+pub(super) fn electric_axisymmetric_json(
+    probes: &[ElectricProbe],
+    name: &dyn Fn(u32) -> Option<String>,
+) -> Value {
+    probes
+        .iter()
+        .map(|p| {
+            let v = json!({
+                "r_m": p.point.x,
+                "z_m": p.point.y,
+                "region": p.region.0,
+                "phi_v": p.phi_v,
+                "e_r_v_per_m": p.e_v_per_m[0],
+                "e_z_v_per_m": p.e_v_per_m[1],
+                "e_abs_v_per_m": p.e_abs_v_per_m,
+            });
+            with_shape(v, p.region.0, name)
+        })
+        .collect()
+}
+
 /// No shape names (templates).
 pub(super) fn no_names(_: u32) -> Option<String> {
     None

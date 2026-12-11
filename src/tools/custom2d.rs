@@ -5,10 +5,14 @@
 use jouleon_fem2d::axisymmetric::axisymmetric_inductance_matrix;
 use jouleon_fem2d::custom::MaterialProperty;
 use jouleon_fem2d::eddy::solve_eddy_current;
-use jouleon_fem2d::electrostatics::{capacitance_matrix, potential};
+use jouleon_fem2d::electrostatics::{
+    axisymmetric_capacitance_matrix, axisymmetric_potential, capacitance_matrix, potential,
+};
 use jouleon_fem2d::magnetostatics::{coil_dc_resistance, inductance_matrix, vector_potential};
 use jouleon_fem2d::nonlinear::{inductance_curve, inductance_curve_axisymmetric, NewtonOptions};
-use jouleon_fem2d::probe::{probe_eddy, probe_electrostatic, probe_magnetostatic};
+use jouleon_fem2d::probe::{
+    probe_eddy, probe_electrostatic, probe_electrostatic_axisymmetric, probe_magnetostatic,
+};
 use jouleon_fem2d::ModelKind;
 use serde_json::{json, Value};
 
@@ -21,12 +25,25 @@ fn fem(e: jouleon_core::Error) -> String {
 }
 
 /// `field2d_capacitance` with template custom: Maxwell capacitance matrix of the model's
-/// non-ground electrodes (F/m), in electrode order.
+/// non-ground electrodes, in electrode order. Planar models: per unit length
+/// (c_matrix_f_per_m in F/m, energy_j_per_m in J/m). Axisymmetric models: whole bodies of
+/// revolution (c_matrix_f in F, energy_j in J), points as r, z.
 pub(super) fn capacitance(args: &Value) -> Result<Value, String> {
     let pts = points(args)?;
     let built = custom_model(args)?;
-    let problem = built.electrostatic_problem().map_err(fem)?;
-    let c = capacitance_matrix(&problem).map_err(fem)?;
+    let axisymmetric = matches!(built.kind(), ModelKind::Axisymmetric);
+    let problem = if axisymmetric {
+        built.axisymmetric_electrostatic_problem()
+    } else {
+        built.electrostatic_problem()
+    }
+    .map_err(fem)?;
+    let c = if axisymmetric {
+        axisymmetric_capacitance_matrix(&problem)
+    } else {
+        capacitance_matrix(&problem)
+    }
+    .map_err(fem)?;
     let names: Vec<&str> = built
         .model()
         .electrodes
@@ -34,19 +51,35 @@ pub(super) fn capacitance(args: &Value) -> Result<Value, String> {
         .filter(|e| !e.ground)
         .map(|e| e.name.as_str())
         .collect();
-    let mut out = json!({
-        "c_matrix_f_per_m": c.c,
-        "energy_j_per_m": c.energy_j_per_m,
-        "electrodes": names,
-        "vertices": c.vertices,
-        "triangles": c.triangles,
-    });
+    let mut out = if axisymmetric {
+        // Whole-body values: the solver integrates over 2π·r.
+        json!({
+            "model_kind": "axisymmetric",
+            "c_matrix_f": c.c,
+            "energy_j": c.energy_j_per_m,
+        })
+    } else {
+        json!({
+            "c_matrix_f_per_m": c.c,
+            "energy_j_per_m": c.energy_j_per_m,
+        })
+    };
+    out["electrodes"] = json!(names);
+    out["vertices"] = json!(c.vertices);
+    out["triangles"] = json!(c.triangles);
     if !pts.is_empty() {
         let v = probe::voltages(args, names.len(), built.electrode_voltages().to_vec())?;
-        let phi = potential(&problem, &v).map_err(fem)?;
-        let probes = probe_electrostatic(&problem, &phi, &pts).map_err(fem)?;
+        let name = |id| shape_name(&built, id);
+        if axisymmetric {
+            let phi = axisymmetric_potential(&problem, &v).map_err(fem)?;
+            let probes = probe_electrostatic_axisymmetric(&problem, &phi, &pts).map_err(fem)?;
+            out["points"] = probe::electric_axisymmetric_json(&probes, &name);
+        } else {
+            let phi = potential(&problem, &v).map_err(fem)?;
+            let probes = probe_electrostatic(&problem, &phi, &pts).map_err(fem)?;
+            out["points"] = probe::electric_json(&probes, &name);
+        }
         out["voltages_v"] = json!(v);
-        out["points"] = probe::electric_json(&probes, &|id| shape_name(&built, id));
     }
     Ok(out)
 }
@@ -341,6 +374,78 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r1["triangles"], json!(4 * c.triangles));
+    }
+
+    /// Half disc of radius ρ in the r–z plane (r ≥ 0, counter-clockwise, r = 0 exactly at the
+    /// poles), 128 segments: a sphere of the axisymmetric model.
+    fn half_disc(rho: f64) -> Value {
+        let n = 128;
+        let v: Vec<[f64; 2]> = (0..=n)
+            .map(|k| {
+                let th = std::f64::consts::PI * k as f64 / n as f64;
+                let r = if k == 0 || k == n {
+                    0.0
+                } else {
+                    rho * th.sin()
+                };
+                // From the south pole through r > 0 to the north pole.
+                [r, -rho * th.cos()]
+            })
+            .collect();
+        json!(v)
+    }
+
+    /// Concentric spheres a = 10 mm (electrode), b = 20 mm (ground), ε_r = 2 between them.
+    fn spheres() -> Value {
+        json!({
+            "version": 1,
+            "model_kind": { "kind": "axisymmetric" },
+            "materials": [ { "name": "copper", "sigma": 5.8e7 }, { "name": "oil", "eps_r": 2.0 } ],
+            "shapes": [
+                { "name": "inner", "material": "copper", "type": "polygon", "vertices": half_disc(10e-3) },
+                { "name": "gap", "material": "oil", "type": "polygon", "vertices": half_disc(20e-3) },
+                { "name": "outer", "material": "copper", "type": "polygon", "vertices": half_disc(22e-3) }
+            ],
+            "electrodes": [
+                { "name": "ball", "shapes": ["inner"], "voltage": 1.0 },
+                { "name": "gnd", "shapes": ["outer"], "ground": true }
+            ],
+            "mesh": { "max_element_size": 1e-3 }
+        })
+    }
+
+    #[test]
+    fn custom_capacitance_of_an_axisymmetric_model_is_whole_body() {
+        let r = call(
+            "field2d_capacitance",
+            &json!({ "template": "custom", "geometry": {}, "model": spheres(),
+                     "points": [[0.0, 15e-3], [15e-3, 0.0]] }),
+        )
+        .unwrap();
+        let b = built(spheres());
+        let p = b.axisymmetric_electrostatic_problem().unwrap();
+        let c = jouleon_fem2d::electrostatics::axisymmetric_capacitance_matrix(&p).unwrap();
+        assert_eq!(r["model_kind"], json!("axisymmetric"));
+        assert_eq!(r["c_matrix_f"], json!(c.c));
+        assert_eq!(r["energy_j"], json!(c.energy_j_per_m));
+        assert!(r.get("c_matrix_f_per_m").is_none());
+        // Plausibility only (the convergence checks are in jouleon-fem2d): 4π·ε·a·b/(b − a).
+        let exact = 4.0 * std::f64::consts::PI * 8.8541878128e-12 * 2.0 * 10e-3 * 20e-3 / 10e-3;
+        assert!(
+            (c.c[0][0] / exact - 1.0).abs() < 1e-2,
+            "{} vs {exact}",
+            c.c[0][0]
+        );
+        // Points as r, z; E_r vanishes on the axis, E is radial with V·a·b/((b − a)·ρ²).
+        let pts = r["points"].as_array().unwrap();
+        assert_eq!(pts[0]["r_m"], json!(0.0));
+        assert_eq!(pts[0]["e_r_v_per_m"], json!(0.0));
+        assert!(pts[0].get("x_m").is_none());
+        let e = 10e-3 * 20e-3 / (10e-3 * 15e-3 * 15e-3);
+        assert!((pts[0]["e_z_v_per_m"].as_f64().unwrap() / e - 1.0).abs() < 2e-2);
+        assert!((pts[1]["e_r_v_per_m"].as_f64().unwrap() / e - 1.0).abs() < 2e-2);
+        assert_eq!(pts[1]["shape"], json!("gap"));
+        assert_eq!(r["voltages_v"], json!([1.0]));
     }
 
     #[test]
