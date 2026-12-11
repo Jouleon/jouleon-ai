@@ -26,6 +26,7 @@ mod field2d;
 mod magnetics;
 mod mission;
 mod optimizer;
+mod probe;
 mod schematic;
 mod thermal2d;
 mod topology;
@@ -422,7 +423,22 @@ fn base_specs() -> Vec<ToolSpec> {
                           domain with an asymptotic boundary; also returns c_air_f_per_m (substrate \
                           replaced by air), eps_eff = C/C_air and the quasi-TEM z0_ohm = \
                           1/(c0·sqrt(C·C_air))), custom (free geometry in model with electrodes; result \
-                          also electrodes, the names in matrix order). Units: m, F/m, ohm.",
+                          also electrodes, the names in matrix order). points [[x, y], ...] \
+                          (all templates except microstrip) adds the field at these points with \
+                          the conductors at voltages (V, matrix order; default 1 V on conductor \
+                          0 and 0 V on the others, template custom: the voltage of the model's \
+                          electrodes) and ground at 0 V: voltages_v and points [{x_m, y_m, \
+                          region (region id; template custom also shape), phi_v (potential), \
+                          e_x_v_per_m, e_y_v_per_m (E = -grad phi), e_abs_v_per_m}]. Point \
+                          values use a recovered gradient (quadratic fit to the nodal \
+                          potentials inside one material, never across a conductor surface): \
+                          at the default mesh E typically within 0.2 to 2 % and the potential \
+                          within 0.5 % of the applied voltage in smooth field regions (worst \
+                          next to a curved conductor surface), about a third of that after \
+                          one refinement; a layer needs two to three elements across it; not \
+                          meaningful at a field singularity (sharp conductor edge or corner), \
+                          probe a few elements away. A point outside the mesh is an error. \
+                          Units: m, F/m, ohm, V, V/m.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -466,6 +482,8 @@ fn base_specs() -> Vec<ToolSpec> {
                         }
                     },
                     "side_boundary": { "type": "string", "enum": ["neumann"], "description": "parallel_plate side boundary: neumann = insulating, no fringing", "default": "neumann" },
+                    "points": fem_input::points_schema("potential and electric field there are returned in points (not for microstrip)"),
+                    "voltages": { "type": "array", "description": "Conductor potentials in V for points, one per conductor in matrix order, not all 0; default 1 V on conductor 0 and 0 V on the others (template custom: the voltage of the model's electrodes)", "maxItems": 64, "items": { "type": "number", "description": "Conductor potential in V" } },
                     "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size; range (0, 16]", "default": 1.0 },
                     "refinement": { "type": "integer", "minimum": 0, "maximum": 3, "description": "Number of uniform (red) refinements of the fineness mesh (count), 0 to 3, each halves every element exactly; new vertices on circles are moved onto the true circle; at most 2 000 000 triangles", "default": 0 }
                 },
@@ -547,8 +565,29 @@ fn base_specs() -> Vec<ToolSpec> {
                           l_differential_h_per_m, and the same for the model depth length_z: \
                           flux_linkage_wb, l_apparent_h, l_differential_h}], newton_iterations}], \
                           the saturating L(I) \
-                          of every coil from the non-linear F2 (Newton). Units: m, S/m, Hz, \
-                          H/m, H, Ω/m, A, Wb/m.",
+                          of every coil from the non-linear F2 (Newton). points [[x, y], ...] \
+                          (planar; templates round_wire, tube, slot_conductor, two_wire, \
+                          foil_winding, busbar and custom) adds to every results entry the \
+                          field of a loop current of 1 A at these points, so b_abs_t is the \
+                          coupling in T/A at a sensor position: f = 0 with template custom \
+                          points [{x_m, y_m, region (region id), shape, a_z_wb_per_m, b_x_t, \
+                          b_y_t (B = (dA_z/dy, -dA_z/dx)), b_abs_t}]; otherwise peak phasors \
+                          [{x_m, y_m, region, a_z_re_wb_per_m, a_z_im_wb_per_m, b_x_re_t, \
+                          b_x_im_t, b_y_re_t, b_y_im_t, b_abs_t = sqrt(|B_x|^2 + |B_y|^2) = \
+                          sqrt(2)·B_rms}], time dependence e^(jωt), phase relative to the loop \
+                          current (negative imaginary part = lagging). Template custom: points \
+                          inside every coils entry (1 A in that coil, the others open), the \
+                          first coil's also at the entry's top level; the fields of several \
+                          coils superpose linearly (points use the linear mu_r, never a \
+                          bh_curve). Point values use a recovered gradient (quadratic fit to \
+                          the nodal potentials inside one material): at the default mesh \
+                          typically within 0.2 to 1 % in air (worst at a conductor surface) \
+                          and, inside a conductor with skin effect, up to about 5 % of the \
+                          surface field, about 1.5 % after one refinement; a layer needs two \
+                          to three elements across it; not meaningful at a field singularity \
+                          (sharp conductor edge or corner), probe a few elements away. A point \
+                          outside the mesh is an error. Units: m, S/m, Hz, H/m, H, Ω/m, A, \
+                          Wb/m, T.",
             input_schema: field2d::with_template_conditions(json!({
                 "type": "object",
                 "properties": {
@@ -613,6 +652,7 @@ fn base_specs() -> Vec<ToolSpec> {
                         "items": { "type": "number", "description": "Frequency in Hz" },
                         "default": [0.0]
                     },
+                    "points": fem_input::points_schema("A_z and B of a loop current of 1 A there are returned in points of every results entry (planar; not for coax, toroid_top_view, coaxial_coils)"),
                     "fineness": { "type": "number", "description": "Mesh fineness (dimensionless), 1 = default mesh, 2 = half the element size (new mesh); range (0, 16]", "default": 1.0 },
                     "refinement": { "type": "integer", "description": "Number of uniform refinements of the fineness mesh (count), 0 to 3; each splits every triangle into four (h halves exactly, nested meshes, boundary nodes on the true circles); for convergence studies; at most 2 000 000 triangles", "default": 0, "minimum": 0, "maximum": 3 }
                 },
@@ -2089,6 +2129,14 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
     let fineness = num(args, "fineness", Some(1.0))?;
     let refinement = refinement(args)?;
     let fem = |e: jouleon_core::Error| e.to_string();
+    let pts = fem_input::points(args)?;
+    if template == "microstrip" && !pts.is_empty() {
+        return Err(
+            "points: not available for microstrip here; use field2d_field_map (physics \
+             electrostatic) with points"
+                .into(),
+        );
+    }
     let model = match template {
         "coax" => templates::coax_capacitance(
             gnum("r_inner")?,
@@ -2159,12 +2207,22 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
         }
     };
     let r = model.solve_refined(refinement).map_err(fem)?;
-    Ok(json!({
+    let mut out = json!({
         "c_matrix_f_per_m": r.c,
         "energy_j_per_m": r.energy_j_per_m,
         "vertices": r.vertices,
         "triangles": r.triangles,
-    }))
+    });
+    if !pts.is_empty() {
+        let n = model.conductors.len();
+        let mut default = vec![0.0; n];
+        default[0] = 1.0;
+        let v = probe::voltages(args, n, default)?;
+        let probes = model.probe(refinement, &v, &pts).map_err(fem)?;
+        out["voltages_v"] = json!(v);
+        out["points"] = probe::electric_json(&probes, &probe::no_names);
+    }
+    Ok(out)
 }
 
 fn field2d_current_flow(args: &Value) -> Result<Value, String> {
@@ -2206,6 +2264,9 @@ fn field2d_current_flow(args: &Value) -> Result<Value, String> {
 /// `field2d_extract_rl` with `formulation: "axisymmetric"` (template `coaxial_coils`).
 fn field2d_extract_rl_axisymmetric(args: &Value) -> Result<Value, String> {
     use jouleon_fem2d::templates::{coaxial_coils, CoaxialCoil};
+    if !fem_input::points(args)?.is_empty() {
+        return Err("points: only planar models (B = curl of A_z in x, y)".into());
+    }
     match args.get("template").and_then(Value::as_str) {
         Some("coaxial_coils") => {}
         other => {
@@ -2318,13 +2379,21 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
     let fineness = num(args, "fineness", Some(1.0))?;
     let refinement = refinement(args)?;
     let fem = |e: jouleon_core::Error| e.to_string();
+    let pts = fem_input::points(args)?;
     let eddy = field2d::eddy_model(template, args)?;
     if let Some(model) = eddy {
         let results = frequencies
             .iter()
             .map(|&f| {
-                let r = model.solve(f, refinement).map_err(fem)?;
-                Ok(json!({
+                // With points: the same solve also gives the field of 1 A (peak) there.
+                let (r, probes) = if pts.is_empty() {
+                    (model.solve(f, refinement).map_err(fem)?, Vec::new())
+                } else {
+                    model
+                        .solve_with_probe(f, refinement, 1.0, &pts)
+                        .map_err(fem)?
+                };
+                let mut entry = json!({
                     "f_hz": f,
                     "r_ohm_per_m": r.r_ohm_per_m,
                     "l_h_per_m": r.l_h_per_m,
@@ -2333,7 +2402,11 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
                     "delta_skin_m": if r.delta_skin_m.is_finite() { json!(r.delta_skin_m) } else { Value::Null },
                     "vertices": r.vertices,
                     "triangles": r.triangles,
-                }))
+                });
+                if !pts.is_empty() {
+                    entry["points"] = probe::harmonic_json(&probes, &probe::no_names);
+                }
+                Ok(entry)
             })
             .collect::<Result<Vec<Value>, String>>()?;
         return Ok(json!({
@@ -2348,6 +2421,12 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
         return Err(format!(
             "frequency {f} Hz: template {template} supports only f = 0 (static); use \
              round_wire, tube, slot_conductor, two_wire, foil_winding or busbar for f > 0"
+        ));
+    }
+    if !pts.is_empty() {
+        return Err(format!(
+            "points: not available for template {template}; use round_wire, tube, \
+             slot_conductor, two_wire, foil_winding, busbar or custom"
         ));
     }
     let model = match template {

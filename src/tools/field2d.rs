@@ -379,9 +379,22 @@ pub(super) const FIELD_MAP_DESCRIPTION: &str = concat!(
          nodes [[x, y] in m], triangles [[i, j, k] node indices], values, regions (region id \
          per triangle), refinement_levels, triangles_solved; with contours = n also n contour \
          lines of the nodal potential at evenly spaced levels {level, segments [[x0, y0, x1, \
-         y1] in m]} and nodal {quantity, unit, min, max, values per node} on the same nodes. ",
+         y1] in m]} and nodal {quantity, unit, min, max, values per node} on the same nodes. \
+         points [[x, y], ...] adds the field at these points from the solve on the requested \
+         mesh (not the decimated map): eddy_current points [{x_m, y_m, region, \
+         a_z_re_wb_per_m, a_z_im_wb_per_m, b_x_re_t, b_x_im_t, b_y_re_t, b_y_im_t (peak phasors \
+         for current_peak, e^(jωt), phase relative to the current, B = (dA_z/dy, -dA_z/dx)), \
+         b_abs_t = sqrt(|B_x|^2 + |B_y|^2)}]; \
+         electrostatic points [{x_m, y_m, region, phi_v, e_x_v_per_m, e_y_v_per_m, \
+         e_abs_v_per_m}] (x >= 0, half model). ",
+    "Point values use a recovered gradient (quadratic fit to the nodal potentials inside one \
+         material): at the default mesh typically within 0.2 to 2 % in smooth field regions \
+         (inside a conductor with skin effect up to about 5 % of the surface field), about a \
+         third of that after one refinement; not meaningful at a field singularity \
+         (microstrip strip edge, sharp conductor corner), probe a few elements away. A point \
+         outside the mesh is an error. ",
     templates_text!(),
-    " Units: m, S/m, Hz, A, V, A/m², W/m³, V/m, Wb/m, C/m, F/m."
+    " Units: m, S/m, Hz, A, V, A/m², W/m³, V/m, Wb/m, C/m, F/m, T."
 );
 
 /// Input schema of `field2d_field_map`.
@@ -419,6 +432,13 @@ pub(super) fn field_map_schema() -> Value {
         "contours".into(),
         json!({ "type": "integer", "description": "Number of contour lines of the nodal potential (flux lines / equipotentials) at evenly spaced levels inside [min, max] (count); 0 = none and no nodal block", "default": 0, "minimum": 0, "maximum": MAX_CONTOURS }),
     );
+    p.insert(
+        "points".into(),
+        super::fem_input::points_schema(
+            "the field of the solve there is returned in points (eddy_current: A_z and B, \
+             electrostatic: potential and E)",
+        ),
+    );
     with_template_conditions(
         json!({ "type": "object", "properties": p, "required": ["template", "geometry", "materials"] }),
         &EDDY_TEMPLATES,
@@ -444,6 +464,7 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
     let (max_triangles, contours) = map_options(args)?;
     let refinement = refinement(args)?;
     let fem = |e: jouleon_core::Error| e.to_string();
+    let pts = super::fem_input::points(args)?;
     let quantity_arg = args.get("quantity").map(|q| q.as_str().ok_or(q));
     let (maps, mut out) = if physics == "eddy_current" {
         let template = template_arg(args)?;
@@ -468,10 +489,14 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
                 Control::Continue
             })
             .map_err(fem)?;
-        (
-            maps,
-            json!({ "template": template, "physics": physics, "frequency_hz": f }),
-        )
+        let mut out = json!({ "template": template, "physics": physics, "frequency_hz": f });
+        if !pts.is_empty() {
+            let (_, probes) = model
+                .solve_with_probe(f, refinement, current, &pts)
+                .map_err(fem)?;
+            out["points"] = super::probe::harmonic_json(&probes, &super::probe::no_names);
+        }
+        (maps, out)
     } else {
         let template = args
             .get("template")
@@ -522,11 +547,13 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
             });
             (m, g)
         };
-        (
-            maps,
-            json!({ "template": template, "physics": physics, "voltage_v": voltage,
-                "half_model": true, "gauss": gauss }),
-        )
+        let mut out = json!({ "template": template, "physics": physics, "voltage_v": voltage,
+                "half_model": true, "gauss": gauss });
+        if !pts.is_empty() {
+            let probes = model.probe(refinement, voltage, &pts).map_err(fem)?;
+            out["points"] = super::probe::electric_json(&probes, &super::probe::no_names);
+        }
+        (maps, out)
     };
     let display = maps_json(maps, max_triangles, contours)?;
     if let (Value::Object(o), Value::Object(d)) = (&mut out, display) {
