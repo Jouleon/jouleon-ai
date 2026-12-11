@@ -5,14 +5,16 @@
 use jouleon_fem2d::axisymmetric::axisymmetric_inductance_matrix;
 use jouleon_fem2d::custom::MaterialProperty;
 use jouleon_fem2d::eddy::solve_eddy_current;
-use jouleon_fem2d::electrostatics::capacitance_matrix;
-use jouleon_fem2d::magnetostatics::{coil_dc_resistance, inductance_matrix};
+use jouleon_fem2d::electrostatics::{capacitance_matrix, potential};
+use jouleon_fem2d::magnetostatics::{coil_dc_resistance, inductance_matrix, vector_potential};
 use jouleon_fem2d::nonlinear::{inductance_curve, inductance_curve_axisymmetric, NewtonOptions};
+use jouleon_fem2d::probe::{probe_eddy, probe_electrostatic, probe_magnetostatic};
 use jouleon_fem2d::ModelKind;
 use serde_json::{json, Value};
 
 use super::array;
-use super::fem_input::custom_model;
+use super::fem_input::{custom_model, points, shape_name};
+use super::probe;
 
 fn fem(e: jouleon_core::Error) -> String {
     format!("model: {e}")
@@ -21,8 +23,10 @@ fn fem(e: jouleon_core::Error) -> String {
 /// `field2d_capacitance` with template custom: Maxwell capacitance matrix of the model's
 /// non-ground electrodes (F/m), in electrode order.
 pub(super) fn capacitance(args: &Value) -> Result<Value, String> {
+    let pts = points(args)?;
     let built = custom_model(args)?;
-    let c = capacitance_matrix(&built.electrostatic_problem().map_err(fem)?).map_err(fem)?;
+    let problem = built.electrostatic_problem().map_err(fem)?;
+    let c = capacitance_matrix(&problem).map_err(fem)?;
     let names: Vec<&str> = built
         .model()
         .electrodes
@@ -30,13 +34,21 @@ pub(super) fn capacitance(args: &Value) -> Result<Value, String> {
         .filter(|e| !e.ground)
         .map(|e| e.name.as_str())
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "c_matrix_f_per_m": c.c,
         "energy_j_per_m": c.energy_j_per_m,
         "electrodes": names,
         "vertices": c.vertices,
         "triangles": c.triangles,
-    }))
+    });
+    if !pts.is_empty() {
+        let v = probe::voltages(args, names.len(), built.electrode_voltages().to_vec())?;
+        let phi = potential(&problem, &v).map_err(fem)?;
+        let probes = probe_electrostatic(&problem, &phi, &pts).map_err(fem)?;
+        out["voltages_v"] = json!(v);
+        out["points"] = probe::electric_json(&probes, &|id| shape_name(&built, id));
+    }
+    Ok(out)
 }
 
 /// `field2d_extract_rl` with template custom. Planar models: at f = 0 the inductance matrix
@@ -62,10 +74,14 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
     if let Some(f) = frequencies.iter().find(|&&f| !(f >= 0.0 && f.is_finite())) {
         return Err(format!("frequency {f} Hz: must be finite and >= 0"));
     }
+    let pts = points(args)?;
     let built = custom_model(args)?;
     let names = built.coil_names().to_vec();
     let formulation = args.get("formulation").and_then(Value::as_str);
     if let ModelKind::Axisymmetric = built.kind() {
+        if !pts.is_empty() {
+            return Err("points: only planar models (B = curl of A_z in x, y)".into());
+        }
         if formulation == Some("planar") {
             return Err("the model is axisymmetric; formulation must be axisymmetric".into());
         }
@@ -131,25 +147,41 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
     for &f in &frequencies {
         if f == 0.0 {
             if static_entry.is_none() {
-                let l =
-                    inductance_matrix(&built.magnetostatic_problem().map_err(fem)?).map_err(fem)?;
-                let coils: Vec<Value> = built
+                let problem = built.magnetostatic_problem().map_err(fem)?;
+                let l = inductance_matrix(&problem).map_err(fem)?;
+                let coils = built
                     .coils()
                     .iter()
                     .zip(&names)
                     .enumerate()
                     .map(|(k, (c, n))| {
                         let r = coil_dc_resistance(built.mesh(), c, &sigma).ok();
-                        json!({ "name": n, "r_ohm_per_m": r, "l_h_per_m": l.l[k][k] })
+                        let mut coil =
+                            json!({ "name": n, "r_ohm_per_m": r, "l_h_per_m": l.l[k][k] });
+                        if !pts.is_empty() {
+                            // The field of 1 A in this coil alone.
+                            let mut currents = vec![0.0; names.len()];
+                            currents[k] = 1.0;
+                            let a = vector_potential(&problem, &currents).map_err(fem)?;
+                            let probes =
+                                probe_magnetostatic(built.mesh(), &a, &pts).map_err(fem)?;
+                            coil["points"] =
+                                probe::magnetic_json(&probes, &|id| shape_name(&built, id));
+                        }
+                        Ok(coil)
                     })
-                    .collect();
-                static_entry = Some(json!({
+                    .collect::<Result<Vec<Value>, String>>()?;
+                let mut entry = json!({
                     "f_hz": 0.0,
                     "l_matrix_h_per_m": l.l,
                     "r_ohm_per_m": coils[0]["r_ohm_per_m"],
                     "l_h_per_m": l.l[0][0],
                     "coils": coils,
-                }));
+                });
+                if !pts.is_empty() {
+                    entry["points"] = entry["coils"][0]["points"].clone();
+                }
+                static_entry = Some(entry);
             }
             results.push(static_entry.clone().unwrap_or(Value::Null));
             continue;
@@ -158,26 +190,35 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
             .iter()
             .map(|n| {
                 let s = solve_eddy_current(&built.eddy_problem(n, f).map_err(fem)?).map_err(fem)?;
-                Ok(json!({
+                let mut coil = json!({
                     "name": n,
                     "r_ohm_per_m": s.r_ohm_per_m,
                     "l_h_per_m": s.l_h_per_m,
                     "z_re_ohm_per_m": s.z_ohm_per_m.re,
                     "z_im_ohm_per_m": s.z_ohm_per_m.im,
-                }))
+                });
+                if !pts.is_empty() {
+                    let probes = probe_eddy(built.mesh(), &s.a, 1.0, &pts).map_err(fem)?;
+                    coil["points"] = probe::harmonic_json(&probes, &|id| shape_name(&built, id));
+                }
+                Ok(coil)
             })
             .collect::<Result<Vec<Value>, String>>()?;
         if coils.is_empty() {
             return Err("model: the model has no conductors".into());
         }
-        results.push(json!({
+        let mut entry = json!({
             "f_hz": f,
             "r_ohm_per_m": coils[0]["r_ohm_per_m"],
             "l_h_per_m": coils[0]["l_h_per_m"],
             "z_re_ohm_per_m": coils[0]["z_re_ohm_per_m"],
             "z_im_ohm_per_m": coils[0]["z_im_ohm_per_m"],
             "coils": coils,
-        }));
+        });
+        if !pts.is_empty() {
+            entry["points"] = entry["coils"][0]["points"].clone();
+        }
+        results.push(entry);
     }
     let mut out = json!({
         "results": results,

@@ -208,6 +208,7 @@ const COMPACT: &[CompactTool] = &[
             "refinement",
             "model",
             "bh_currents",
+            "points",
         ],
         drop_enum: &[("template", "coaxial_coils"), ("template", "custom")],
         require: &["frequencies"],
