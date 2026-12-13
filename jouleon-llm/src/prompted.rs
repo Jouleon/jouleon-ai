@@ -8,6 +8,11 @@
 //! caller-supplied `generate` function runs the platform model, and [`protocol::parse_turn`]
 //! reads the reply. The conversation loop, the tools and the number guard stay in `jouleon-ai`;
 //! the platform model only chooses tools and words.
+//!
+//! The same adapter serves the desktop "Claude subscription" access (issue #341): the app runs
+//! the user's own, signed-in Claude Code CLI (`claude -p`) as `generate`. That model is not on
+//! the device, so it is built with [`PromptedBackend::remote`] and reports
+//! [`LlmBackend::is_local`] `false`.
 
 use jouleon_ai::tools::ToolSpec;
 use jouleon_ai::{ChatMessage, GenerateOptions, LlmBackend, LlmError, ModelTurn};
@@ -33,6 +38,7 @@ pub type GenerateFn = dyn FnMut(&PromptRequest) -> Result<String, String> + Send
 pub struct PromptedBackend {
     name: String,
     generate: Box<GenerateFn>,
+    local: bool,
 }
 
 impl PromptedBackend {
@@ -42,6 +48,17 @@ impl PromptedBackend {
         Self {
             name: name.into(),
             generate,
+            local: true,
+        }
+    }
+
+    /// Like [`PromptedBackend::new`], for a model that runs off the device (the user's Claude
+    /// Code CLI, which sends the conversation to Anthropic): [`LlmBackend::is_local`] is
+    /// `false`. The caller must have the user's cloud consent before building it.
+    pub fn remote(name: impl Into<String>, generate: Box<GenerateFn>) -> Self {
+        Self {
+            local: false,
+            ..Self::new(name, generate)
         }
     }
 }
@@ -108,7 +125,7 @@ impl LlmBackend for PromptedBackend {
     }
 
     fn is_local(&self) -> bool {
-        true
+        self.local
     }
 
     fn next_turn(
@@ -228,6 +245,14 @@ mod tests {
             &mut |_| false,
         );
         assert!(matches!(cancelled, Err(LlmError::Cancelled)));
+    }
+
+    #[test]
+    fn remote_backend_is_not_local() {
+        let backend =
+            PromptedBackend::remote("cloud: test", Box::new(|_: &PromptRequest| Ok("x".into())));
+        assert!(!backend.is_local());
+        assert_eq!(backend.name(), "cloud: test");
     }
 
     #[test]
