@@ -28,7 +28,7 @@ use jouleon_fem2d::Mesh;
 use serde_json::{json, Value};
 
 use super::fem_input::{
-    check_triangles, custom_model, model_schema, MAX_STEPS, MAX_STEP_TRIANGLES,
+    check_triangles, custom_model, model_schema, shape_name, MAX_STEPS, MAX_STEP_TRIANGLES,
 };
 use super::{num, refinement};
 
@@ -67,9 +67,13 @@ pub(super) const DESCRIPTION: &str = "2D transient magnetic field solver (FEM F5
      fundamental {f_hz, steps_per_period, i_peak_a, v_peak_v, z_re_ohm, z_im_ohm, \
      r_ohm_per_m = Re(Z)/length_z (contains the numerical damping of backward Euler, \
      about π·x/(N·r) relative for N steps per period), r_loss_ohm_per_m = 2·p_mean_w/(i_peak²·length_z) \
-     (use this R'), x_ohm_per_m = Im(Z)/length_z (ωL'), l_h_per_m} of the last period; voltage_step also i_final_a (last current) and tau_63_s (time at which i first \
-     reaches 63.2 % of i_final_a; run long enough to settle). Units: m, S/m, Hz, s, A, V, Ω, \
-     W, J, Ω/m, H/m.";
+     (use this R'), x_ohm_per_m = Im(Z)/length_z (ωL'), l_h_per_m} of the last period (axisymmetric: \
+     whole-body r_ohm, r_loss_ohm, x_ohm, l_h instead of the per-metre names); voltage_step also \
+     i_final_a (last current) and tau_63_s (time at which i first \
+     reaches 63.2 % of i_final_a; run long enough to settle). An axisymmetric model with \
+     conducting regions outside the winding also returns ring_currents [{region (region id), \
+     shape, i_a (at waveforms.t_s, along +phi), i_end_a}], one per closed ring. Units: m, S/m, \
+     Hz, s, A, V, Ω, W, J, Ω/m, H/m.";
 
 /// Input schema of `field2d_transient`.
 pub(super) fn input_schema() -> Value {
@@ -172,6 +176,15 @@ impl Model {
             Model::Template(_) => &[],
             Model::Custom(c) => &c.1.bh,
             Model::CustomAxi(c) => &c.1.bh,
+        }
+    }
+
+    /// Name of the model shape of mesh region `id` (custom models only).
+    fn shape_name(&self, id: u32) -> Option<String> {
+        match self {
+            Model::Template(_) => None,
+            Model::Custom(c) => shape_name(&c.0, id),
+            Model::CustomAxi(c) => shape_name(&c.0, id),
         }
     }
 
@@ -495,11 +508,19 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
     let p_mean_num = (!window.is_empty()).then(|| window.iter().sum::<f64>() / window.len() as f64);
     let p_mean = p_mean_num.map_or(Value::Null, |p| json!(p));
     let last = t.len() - 1;
-    // Axisymmetric models give whole-body values: the "per metre" outputs use l_z = 1.
+    // Axisymmetric models give whole-body values: l_z = 1 and names without "per_m".
+    let axisymmetric = model.length_z().is_none();
     let length_z = model.length_z().unwrap_or(1.0);
+    let per_m = |name: &str| {
+        if axisymmetric {
+            name.to_string()
+        } else {
+            format!("{name}_per_m")
+        }
+    };
     let mut out = json!({
         "template": template,
-        "axisymmetric": model.length_z().is_none(),
+        "axisymmetric": axisymmetric,
         "nonlinear": !model.bh().is_empty(),
         "mode": mode,
         "h_s": h,
@@ -545,21 +566,40 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
             } else {
                 Value::Null
             };
-            json!({
+            let mut fu = json!({
                 "f_hz": f,
                 "steps_per_period": n,
                 "i_peak_a": ip.abs(),
                 "v_peak_v": vp.abs(),
                 "z_re_ohm": zr,
                 "z_im_ohm": zi,
-                "r_ohm_per_m": zr / length_z,
-                "r_loss_ohm_per_m": r_loss,
-                "x_ohm_per_m": zi / length_z,
-                "l_h_per_m": zi / (w * length_z),
-            })
+            });
+            fu[per_m("r_ohm")] = json!(zr / length_z);
+            fu[per_m("r_loss_ohm")] = r_loss;
+            fu[per_m("x_ohm")] = json!(zi / length_z);
+            fu[per_m("l_h")] = json!(zi / (w * length_z));
+            fu
         } else {
             Value::Null
         };
+    }
+    if !rec.ring_regions.is_empty() {
+        out["ring_currents"] = rec
+            .ring_regions
+            .iter()
+            .zip(&rec.ring_currents_a)
+            .map(|(r, ir)| {
+                let mut v = json!({
+                    "region": r.0,
+                    "i_a": pick(ir),
+                    "i_end_a": ir[last],
+                });
+                if let Some(n) = model.shape_name(r.0) {
+                    v["shape"] = json!(n);
+                }
+                v
+            })
+            .collect();
     }
     if mode == "voltage_step" {
         let i_final = i[last];
@@ -799,6 +839,68 @@ mod tests {
         let w = r["w_end_j"].as_f64().unwrap();
         let want = 0.5 * l * 9.0;
         assert!((w - want).abs() <= 1e-9 * want, "{w} vs {want}");
+    }
+
+    #[test]
+    fn axisymmetric_run_returns_ring_currents_and_whole_body_names() {
+        // The loop of axi_loop with a copper ring (not in a coil) next to it: the ring is a
+        // closed ring with its own current. The tool passes the core's ring currents through.
+        let mut model = axi_loop();
+        model["shapes"].as_array_mut().unwrap().push(json!(
+            { "name": "ring", "material": "cu", "type": "circle", "center": [0.03, 0.0], "radius": 0.002 }
+        ));
+        let f = 1e3;
+        let h = 1.0 / (f * 40.0);
+        let a = json!({
+            "template": "custom", "model": model.clone(), "r_dc": 0.0,
+            "waveform": { "kind": "sine", "amplitude": 2.0, "f": f },
+            "h": h, "t_stop": 2.0 / f, "max_points": 5000
+        });
+        let r = call("field2d_transient", &a).unwrap();
+        let fu = &r["fundamental"];
+        for k in ["r_ohm", "r_loss_ohm", "x_ohm", "l_h"] {
+            assert!(fu.get(k).is_some(), "{k} missing: {fu}");
+            assert!(
+                fu.get(format!("{k}_per_m")).is_none(),
+                "{k}_per_m present: {fu}"
+            );
+        }
+        assert!(fu["l_h"].as_f64().unwrap() > 0.0);
+        let rings = r["ring_currents"].as_array().unwrap();
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0]["shape"], json!("ring"));
+        let t = r["waveforms"]["t_s"].as_array().unwrap();
+        assert_eq!(rings[0]["i_a"].as_array().unwrap().len(), t.len());
+        // Same run directly on the core (independent of the tool's JSON handling).
+        let built = serde_json::from_value::<jouleon_fem2d::custom::CustomModel>(model)
+            .unwrap()
+            .build()
+            .unwrap();
+        let tr = built
+            .transient_axisymmetric(&[("loop".to_string(), 0.0)])
+            .unwrap();
+        let mut dev =
+            FieldCircuitDevice::new_axisymmetric(&tr.problem(built.mesh()), &tr.bh, 0.0).unwrap();
+        let steps = 80;
+        let currents: Vec<Vec<f64>> = (1..=steps)
+            .map(|k| vec![2.0 * (2.0 * PI * f * k as f64 * h).sin()])
+            .collect();
+        let rec = drive(&mut dev, h, &currents).unwrap();
+        let ring = built.region_id("ring").unwrap();
+        assert_eq!(rec.ring_regions, vec![ring]);
+        assert_eq!(rings[0]["region"], json!(ring.0));
+        let want = rec.ring_currents_a[0][steps];
+        let got = rings[0]["i_end_a"].as_f64().unwrap();
+        assert!(
+            (got - want).abs() <= 1e-9 * want.abs().max(1e-12),
+            "{got} vs {want}"
+        );
+        // Lenz: the ring current is not negligible and opposes the rising loop current early on.
+        let amp = rec.ring_currents_a[0]
+            .iter()
+            .fold(0.0f64, |m, x| m.max(x.abs()));
+        assert!(amp > 1e-3 * 2.0, "ring current amplitude {amp} A");
+        assert!(rec.ring_currents_a[0][1] < 0.0);
     }
 
     #[test]
