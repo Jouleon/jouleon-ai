@@ -1,0 +1,37 @@
+{
+  "id": "field2d/f5-round-wire-sine-vs-bessel-x5",
+  "description": "F5 planar, template solid_round_wire, current driven: copper wire a = 1 mm with coaxial return at 10 mm, i = 2 A·sin(ωt) at a/δ = 5 (f = 109.18 kHz), 200 backward-Euler steps per period, 4 periods. Fundamental of v/(l_z·i) of the last period: ωL' = Im Z'(ω) of the Bessel solution within 2 %; R' and the mean loss against the Bessel solution at the BE effective frequency s_h = (1 − e^(−jωh))/h (closed form of the time-discrete problem; Re Z'(ω) itself needs Richardson in h, see README).",
+  "source": "closed form (Bessel solution, Lammeraner & Štafl ch. 4; BE transfer function s_h), README.md, oracle.py",
+  "status": "active",
+  "tool": "field2d_transient",
+  "input": {
+    "template": "solid_round_wire",
+    "geometry": {
+      "radius": 0.001,
+      "r_return": 0.01
+    },
+    "materials": {
+      "sigma": 58000000.0,
+      "mu_r": 1.0
+    },
+    "length_z": 0.5,
+    "mode": "current_driven",
+    "waveform": {
+      "kind": "sine",
+      "amplitude": 2.0,
+      "f": 109182.30989997952
+    },
+    "h": 4.579496444598429e-08,
+    "t_stop": 3.6635971556787425e-05,
+    "max_points": 40
+  },
+  "expected": [
+    {"path": "/fundamental/i_peak_a", "value": 2.0, "rel_tol": 1e-09},
+    {"path": "/fundamental/x_ohm_per_m", "value": 0.329513033748019, "rel_tol": 0.02},
+    {"path": "/fundamental/l_h_per_m", "value": 4.803308171648564e-07, "rel_tol": 0.02},
+    {"path": "/fundamental/r_ohm_per_m", "value": 0.020262053062856788, "rel_tol": 0.01},
+    {"path": "/fundamental/r_loss_ohm_per_m", "value": 0.015191655436796871, "rel_tol": 0.01},
+    {"path": "/p_mean_w", "value": 0.015088155097363307, "rel_tol": 0.01}
+  ],
+  "slow": true
+}

@@ -1,0 +1,76 @@
+{
+  "format_version": 5,
+  "name": "Buck 48→12 V, 20 A, inductor with F_R table",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "low_side",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "buck",
+    "operating_point": {
+      "v_in": 48.0,
+      "v_out": 12.0,
+      "i_out": 20.0,
+      "i_ripple": 4.0,
+      "f_sw": 200000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side",
+    "inductor": {
+      "l": 1.125e-05,
+      "v_e": 3e-06,
+      "a_e": 5e-05,
+      "turns": 10,
+      "core": {
+        "type": "library",
+        "material": "example-ferrite"
+      },
+      "winding": {
+        "r_dc_20": 0.003,
+        "ac_factor": {
+          "type": "table",
+          "frequencies": [
+            100000.0,
+            1000000.0,
+            10000000.0
+          ],
+          "factors": [
+            1.2,
+            2.5,
+            6.0
+          ]
+        }
+      },
+      "thermal": {
+        "r_th": 15.0,
+        "reference": "ambient"
+      }
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

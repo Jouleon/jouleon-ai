@@ -1,0 +1,256 @@
+{
+  "format_version": 3,
+  "name": "B6 600 V, 100 A peak, shared heat sink (reference case b6-shared-heatsink)",
+  "units": "si",
+  "parts": [
+    {
+      "id": "igbt_a_upper",
+      "library_id": "example-igbt-1200v",
+      "kind": "igbt"
+    },
+    {
+      "id": "igbt_a_lower",
+      "library_id": "example-igbt-1200v",
+      "kind": "igbt"
+    },
+    {
+      "id": "igbt_b_upper",
+      "library_id": "example-igbt-1200v",
+      "kind": "igbt"
+    },
+    {
+      "id": "igbt_b_lower",
+      "library_id": "example-igbt-1200v",
+      "kind": "igbt"
+    },
+    {
+      "id": "igbt_c_upper",
+      "library_id": "example-igbt-1200v",
+      "kind": "igbt"
+    },
+    {
+      "id": "igbt_c_lower",
+      "library_id": "example-igbt-1200v",
+      "kind": "igbt"
+    },
+    {
+      "id": "diode_a_upper",
+      "library_id": "example-igbt-1200v",
+      "kind": "diode"
+    },
+    {
+      "id": "diode_a_lower",
+      "library_id": "example-igbt-1200v",
+      "kind": "diode"
+    },
+    {
+      "id": "diode_b_upper",
+      "library_id": "example-igbt-1200v",
+      "kind": "diode"
+    },
+    {
+      "id": "diode_b_lower",
+      "library_id": "example-igbt-1200v",
+      "kind": "diode"
+    },
+    {
+      "id": "diode_c_upper",
+      "library_id": "example-igbt-1200v",
+      "kind": "diode"
+    },
+    {
+      "id": "diode_c_lower",
+      "library_id": "example-igbt-1200v",
+      "kind": "diode"
+    }
+  ],
+  "thermal": {
+    "type": "shared_heatsink",
+    "t_ambient": 40.0,
+    "r_sink_ambient": 0.05,
+    "devices": [
+      {
+        "part": "igbt_a_upper",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.2,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "igbt_a_lower",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.2,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "igbt_b_upper",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.2,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "igbt_b_lower",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.2,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "igbt_c_upper",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.2,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "igbt_c_lower",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.2,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "diode_a_upper",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.35,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "diode_a_lower",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.35,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "diode_b_upper",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.35,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "diode_b_lower",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.35,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "diode_c_upper",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.35,
+              "tau": 1.0
+            }
+          ]
+        }
+      },
+      {
+        "part": "diode_c_lower",
+        "r_case_sink": 0.05,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.35,
+              "tau": 1.0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "study": {
+    "type": "b6",
+    "operating_point": {
+      "v_dc": 600.0,
+      "i_peak": 100.0,
+      "m": 0.9,
+      "cos_phi": 0.85,
+      "f_sw": 10000.0
+    },
+    "igbts": [
+      "igbt_a_upper",
+      "igbt_a_lower",
+      "igbt_b_upper",
+      "igbt_b_lower",
+      "igbt_c_upper",
+      "igbt_c_lower"
+    ],
+    "diodes": [
+      "diode_a_upper",
+      "diode_a_lower",
+      "diode_b_upper",
+      "diode_b_lower",
+      "diode_c_upper",
+      "diode_c_lower"
+    ]
+  }
+}

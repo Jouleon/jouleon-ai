@@ -11,12 +11,11 @@ use jouleon_ai::tools;
 use jouleon_io::{evaluate, Project};
 use serde_json::{json, Value};
 
-const V1_BUCK: &str = include_str!("../../jouleon-io/tests/data/v1_buck.jouleon");
-const V2_BUCK_SHARED: &str =
-    include_str!("../../jouleon-io/tests/data/v2_buck_shared_heatsink.jouleon");
-const V3_BUCK: &str = include_str!("../../jouleon-io/tests/data/v3_buck.jouleon");
-const V3_HALF_BRIDGE: &str = include_str!("../../jouleon-io/tests/data/v3_half_bridge.jouleon");
-const V3_B6: &str = include_str!("../../jouleon-io/tests/data/v3_b6_shared_heatsink.jouleon");
+const V1_BUCK: &str = include_str!("shared/jouleon-io/data/v1_buck.jouleon");
+const V2_BUCK_SHARED: &str = include_str!("shared/jouleon-io/data/v2_buck_shared_heatsink.jouleon");
+const V3_BUCK: &str = include_str!("shared/jouleon-io/data/v3_buck.jouleon");
+const V3_HALF_BRIDGE: &str = include_str!("shared/jouleon-io/data/v3_half_bridge.jouleon");
+const V3_B6: &str = include_str!("shared/jouleon-io/data/v3_b6_shared_heatsink.jouleon");
 
 const FIXTURES: [(&str, &str); 5] = [
     ("v1_buck", V1_BUCK),
@@ -109,8 +108,8 @@ fn evaluate_project_covers_buck_half_bridge_and_b6() {
 #[test]
 fn evaluate_project_passes_the_inductor_result_through() {
     for text in [
-        include_str!("../../jouleon-io/tests/data/v5_buck_inductor_heatsink.jouleon"),
-        include_str!("../../jouleon-io/tests/data/v5_buck_inductor_table.jouleon"),
+        include_str!("shared/jouleon-io/data/v5_buck_inductor_heatsink.jouleon"),
+        include_str!("shared/jouleon-io/data/v5_buck_inductor_table.jouleon"),
     ] {
         let out = tools::call(
             "evaluate_project",
@@ -295,7 +294,7 @@ fn get_component_invalid_input() {
 // Format 7: embedded components and the open project as context (V1-AI-01)
 // ---------------------------------------------------------------------------------------------
 
-const V7_USER_COMPONENT: &str = include_str!("../../../examples/projects/user-component.jouleon");
+const V7_USER_COMPONENT: &str = include_str!("shared/examples/projects/user-component.jouleon");
 
 /// A format-7 project whose high side is an embedded component evaluates as
 /// `jouleon_io::evaluate_document` does, with the project passed or taken from the context.

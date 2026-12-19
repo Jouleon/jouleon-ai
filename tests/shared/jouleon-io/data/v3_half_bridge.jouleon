@@ -1,0 +1,43 @@
+{
+  "format_version": 3,
+  "name": "Half bridge 800 V, D = 0.5 (reference case half-bridge-dcdc-d05)",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_ambient": 1.0
+      },
+      {
+        "part": "low_side",
+        "r_case_ambient": 1.0
+      }
+    ]
+  },
+  "study": {
+    "type": "half_bridge",
+    "operating_point": {
+      "v_dc": 800.0,
+      "v_out": 400.0,
+      "i_l_avg": 20.0,
+      "i_ripple": 8.0,
+      "f_sw": 50000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side"
+  }
+}

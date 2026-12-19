@@ -1,0 +1,76 @@
+{
+  "id": "mission/rc-step",
+  "description": "Mode 4, one Foster element (R = 0.5 K/W, tau = 2 s), 40 W step from ambient 25 °C, h = tau/100: T_j(t) = T_a + P·R·(1 − e^(−t/tau)) at t = 1, 2, 4, 10 s with the exact update; energy = P·t (issue #191 acceptance 1).",
+  "source": "closed form (first-order linear ODE)",
+  "status": "active",
+  "tool": "simulate_mission",
+  "input": {
+    "foster": [
+      {
+        "r_th": 0.5,
+        "tau": 2.0
+      }
+    ],
+    "profile": {
+      "channels": [
+        "p_w"
+      ],
+      "time": [
+        0.0,
+        10.0
+      ],
+      "values": [
+        [
+          40.0
+        ],
+        [
+          40.0
+        ]
+      ],
+      "interpolation": "step",
+      "repeat": 1
+    },
+    "loss_channel": "p_w",
+    "h_max": 0.02,
+    "t_ambient": 25.0,
+    "record_every": 1
+  },
+  "expected": [
+    {
+      "path": "/t_j/0/50",
+      "value": 32.86938680574733,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j/0/100",
+      "value": 37.64241117657115,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j/0/200",
+      "value": 42.293294335267746,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j/0/500",
+      "value": 44.86524106001829,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j_max/0",
+      "value": 44.86524106001829,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/energy/0",
+      "value": 400.0,
+      "rel_tol": 1e-12
+    },
+    {
+      "path": "/steps",
+      "value": 500.0,
+      "abs_tol": 0.0
+    }
+  ],
+  "slow": false
+}

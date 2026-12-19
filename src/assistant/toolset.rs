@@ -14,7 +14,7 @@ pub enum ToolSet {
     Full,
     /// [`COMPACT_TOOLS`] with short descriptions and schemas without rarely used optional
     /// fields (small local models, 12k token context of the local backend). Covers the
-    /// example prompts (`tests/assistant/prompts.json` and
+    /// example prompts (`crates/jouleon-ai/tests/assistant/prompts.json` and
     /// `crates/jouleon-ai/tests/assistant/prompts_v2.json`).
     Compact,
 }

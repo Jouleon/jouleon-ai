@@ -1,0 +1,35 @@
+{
+  "id": "field2d/round-wire-skin",
+  "description": "F3 planar, copper round wire r = 1 mm with a coaxial return at 10 mm (A = 0), 1 kHz to 400 kHz (a/δ = 0.48 ... 9.6): Z'(ω) = k·J0(ka)/(2π·a·σ·J1(ka)), k = (1 - j)/δ, plus μ0/(2π)·ln(b/a).",
+  "source": "closed form (Bessel solution), README.md, oracle.py (radial ODE)",
+  "status": "active",
+  "tool": "field2d_extract_rl",
+  "input": {
+    "template": "round_wire",
+    "geometry": {
+      "radius": 0.001,
+      "r_return": 0.01
+    },
+    "materials": {
+      "sigma": 58000000.0,
+      "mu_r": 1.0
+    },
+    "frequencies": [
+      1000.0,
+      10000.0,
+      100000.0,
+      400000.0
+    ]
+  },
+  "expected": [
+    {"path": "/results/0/r_ohm_per_m", "value": 0.005494090799629543, "rel_tol": 0.01},
+    {"path": "/results/0/l_h_per_m", "value": 5.104897376864217e-07, "rel_tol": 0.01},
+    {"path": "/results/1/r_ohm_per_m", "value": 0.00603978368191781, "rel_tol": 0.01},
+    {"path": "/results/1/l_h_per_m", "value": 5.080219479716989e-07, "rel_tol": 0.01},
+    {"path": "/results/2/r_ohm_per_m", "value": 0.014607310477118622, "rel_tol": 0.01},
+    {"path": "/results/2/l_h_per_m", "value": 4.812001597359746e-07, "rel_tol": 0.01},
+    {"path": "/results/3/r_ohm_per_m", "value": 0.027686611499431673, "rel_tol": 0.01},
+    {"path": "/results/3/l_h_per_m", "value": 4.7094227775028734e-07, "rel_tol": 0.01}
+  ],
+  "slow": false
+}

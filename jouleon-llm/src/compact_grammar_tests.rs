@@ -37,7 +37,7 @@ fn accepts(spec: &ToolSpec, args: &str) -> bool {
     Gbnf::parse(&grammar_for(std::slice::from_ref(spec), true)).accepts(&call_json(spec.name, args))
 }
 
-/// The `busbar-rl` example call of `tests/assistant/prompts.json` (members in grammar order).
+/// The `busbar-rl` example call of `crates/jouleon-ai/tests/assistant/prompts.json` (members in grammar order).
 const BUSBAR: &str = r#"{"template":"busbar","frequencies":[0,100000],"geometry":{"width":0.01,"thickness":0.002,"r_return":0.05},"materials":{"sigma":58000000.0}}"#;
 const BUSBAR_WITHOUT_FREQUENCIES: &str = r#"{"template":"busbar","geometry":{"width":0.01,"thickness":0.002,"r_return":0.05},"materials":{"sigma":58000000.0}}"#;
 
@@ -105,7 +105,7 @@ fn compact_grammar_admits_the_v2_example_calls() {
     ));
 }
 
-/// The `tj-step` example call of `tests/assistant/prompts.json` (members in grammar order:
+/// The `tj-step` example call of `crates/jouleon-ai/tests/assistant/prompts.json` (members in grammar order:
 /// required `power_w`, `times`, then `t_ambient` required by the compact set, then `foster`).
 const TJ_STEP: &str = r#"{"power_w":10,"times":[0.001,0.01,1],"t_ambient":40,"foster":[{"r_th":0.05,"tau":0.0001},{"r_th":0.15,"tau":0.002},{"r_th":0.3,"tau":0.05}]}"#;
 const TJ_STEP_WITHOUT_AMBIENT: &str = r#"{"power_w":10,"times":[0.001,0.01,1],"foster":[{"r_th":0.05,"tau":0.0001},{"r_th":0.15,"tau":0.002},{"r_th":0.3,"tau":0.05}]}"#;

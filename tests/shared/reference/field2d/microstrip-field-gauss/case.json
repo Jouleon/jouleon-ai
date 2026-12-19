@@ -1,0 +1,40 @@
+{
+  "id": "field2d/microstrip-field-gauss",
+  "description": "F4 planar microstrip of field2d/microstrip-c (w = 1.9 mm, h = 1 mm, ε_r = 4.4, zero thickness) at V = 5 V, field map: Gauss's law ∮ D·n ds around the strip = C'·V within 1 % of the C' of the same solve, and within 2 % of the method-of-moments C'·V.",
+  "source": "closed form (Gauss's law) + reference solver: spectral-domain Galerkin MoM (field2d_oracle.py), Hammerstad & Jensen 1980 cross-check; README.md",
+  "status": "active",
+  "tool": "field2d_field_map",
+  "input": {
+    "template": "microstrip",
+    "physics": "electrostatic",
+    "geometry": {
+      "width": 0.0019,
+      "height": 0.001,
+      "strip_thickness": 0.0
+    },
+    "materials": {
+      "eps_r": 4.4
+    },
+    "voltage": 5.0,
+    "quantity": "potential",
+    "max_triangles": 10000
+  },
+  "expected": [
+    {
+      "path": "/gauss/charge_c_per_m",
+      "value": 6.060823291528087e-10,
+      "rel_tol": 0.02
+    },
+    {
+      "path": "/gauss/c_f_per_m",
+      "value": 1.2121646583056176e-10,
+      "rel_tol": 0.02
+    },
+    {
+      "path": "/gauss/mismatch",
+      "value": 0.0,
+      "abs_tol": 0.01
+    }
+  ],
+  "slow": false
+}

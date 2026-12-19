@@ -1,0 +1,148 @@
+{
+  "id": "magnetics/design-buck-proposal",
+  "description": "Turns / gap proposal for the buck inductor of examples/projects/buck-inductor-design.jouleon (example-ee-core, example-ferrite, round wire 1.0/1.1 mm, fringing on): L_target = 11.25 µH (ΔI = 4 A), B̂ < 0.8·B_sat(T), gross fill ≤ 0.4, N ≤ 30, gapped, 40 °C. Hand calculation: N = 9 saturates (B̂ = 0.331 T > 0.8·0.39 T at its temperature), smallest N = 10 is also the lowest-loss candidate; gap from L(l_g) = L_target with McLyman fringing; 21 candidates N = 10 … 30 (issue #192 acceptance 4).",
+  "source": "hand calculation: reluctance model, McLyman fringing and temperature rise, iGSE, Dowell (../design_oracle.py); README",
+  "status": "active",
+  "tool": "magnetics_design",
+  "input": {
+    "action": "propose",
+    "project": {
+      "format_version": 8,
+      "name": "Example: buck 48 V → 12 V, 20 A, 200 kHz, gapped EE-core inductor design",
+      "units": "si",
+      "parts": [
+        {
+          "id": "high_side",
+          "library_id": "example-si-100v",
+          "kind": "mosfet"
+        },
+        {
+          "id": "low_side",
+          "library_id": "example-si-100v",
+          "kind": "mosfet"
+        }
+      ],
+      "thermal": {
+        "type": "per_device",
+        "t_ambient": 40.0,
+        "devices": [
+          {
+            "part": "high_side",
+            "r_case_ambient": 2.0
+          },
+          {
+            "part": "low_side",
+            "r_case_ambient": 2.0
+          }
+        ]
+      },
+      "study": {
+        "type": "buck",
+        "operating_point": {
+          "v_in": 48.0,
+          "v_out": 12.0,
+          "i_out": 20.0,
+          "i_ripple": 4.0,
+          "f_sw": 200000.0
+        },
+        "high_side": "high_side",
+        "low_side": "low_side",
+        "inductor": {
+          "v_e": 6.142e-06,
+          "a_e": 8.3e-05,
+          "turns": 10,
+          "core": {
+            "type": "library",
+            "material": "example-ferrite"
+          },
+          "winding": {
+            "r_dc_20": 0.0123,
+            "alpha_t": 0.00393,
+            "ac_factor": {
+              "type": "none"
+            }
+          },
+          "thermal": {
+            "r_th": 15.0,
+            "reference": "ambient"
+          },
+          "design": {
+            "core": "example-ee-core",
+            "gap": 0.00133,
+            "fringing": true,
+            "conductor": {
+              "type": "round",
+              "d": 0.001,
+              "d_outer": 0.0011
+            }
+          }
+        }
+      },
+      "simulation": {
+        "mode": "analytic"
+      }
+    },
+    "target": {
+      "l_target": 1.125e-05,
+      "k_sat": 0.8,
+      "fill_limit": 0.4,
+      "n_max": 30,
+      "gapped": true,
+      "t_ambient": 40.0
+    },
+    "max_candidates": 30
+  },
+  "expected": [
+    {
+      "path": "/smallest_turns",
+      "value": 10.0,
+      "abs_tol": 0.0
+    },
+    {
+      "path": "/candidates/0/turns",
+      "value": 10.0,
+      "abs_tol": 0.0
+    },
+    {
+      "path": "/candidates/20/turns",
+      "value": 30.0,
+      "abs_tol": 0.0
+    },
+    {
+      "path": "/candidates/0/l_g",
+      "value": 0.0013344601051804336,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/candidates/0/result/reluctance/l",
+      "value": 1.125e-05,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/candidates/0/result/b_peak",
+      "value": 0.29819277108433734,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/candidates/0/result/p_core",
+      "value": 0.029748691627343327,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/candidates/0/result/p_winding",
+      "value": 7.134244552540187,
+      "rel_tol": 1e-06
+    },
+    {
+      "path": "/candidates/0/result/t",
+      "value": 130.41103868488588,
+      "abs_tol": 0.0001
+    },
+    {
+      "path": "/candidates/0/result/b_sat",
+      "value": 0.39,
+      "rel_tol": 1e-09
+    }
+  ],
+  "slow": false
+}

@@ -1,0 +1,108 @@
+{
+  "id": "field2d/f6-transient-slab-first-mode",
+  "description": "Transient F6 (Crank–Nicolson, dt = τ1/100): plane slab L = 10 mm between two faces at 20 °C, uniform start 30 °C, λ = 50 W/(m·K), ρc = 4 MJ/(m³·K), τ1 = L²/(π²·a) = 0.810569 s: T_max (mid-plane) and the slab mean at t = τ1 and 2τ1 vs. the Fourier series (first mode dominant), within 1 % of the rise (issue #195 acceptance 2).",
+  "source": "closed form (Carslaw & Jaeger, Conduction of Heat in Solids, 2nd ed., §3.3, Fourier series)",
+  "status": "active",
+  "tool": "field2d_thermal",
+  "input": {
+    "template": "custom",
+    "model": {
+      "version": 1,
+      "model_kind": {
+        "kind": "planar",
+        "length_z": 1.0
+      },
+      "materials": [
+        {
+          "name": "steel",
+          "lambda": 50.0,
+          "rho_c": 4000000.0
+        }
+      ],
+      "shapes": [
+        {
+          "name": "slab",
+          "material": "steel",
+          "type": "rectangle",
+          "x0": 0.0,
+          "y0": 0.0,
+          "x1": 0.01,
+          "y1": 0.002
+        }
+      ],
+      "boundary_conditions": [
+        {
+          "name": "left",
+          "on": {
+            "segment": {
+              "from": [
+                0.0,
+                0.0
+              ],
+              "to": [
+                0.0,
+                0.002
+              ]
+            }
+          },
+          "condition": {
+            "type": "fixed_temperature",
+            "t": 20.0
+          }
+        },
+        {
+          "name": "right",
+          "on": {
+            "segment": {
+              "from": [
+                0.01,
+                0.0
+              ],
+              "to": [
+                0.01,
+                0.002
+              ]
+            }
+          },
+          "condition": {
+            "type": "fixed_temperature",
+            "t": 20.0
+          }
+        }
+      ],
+      "mesh": {
+        "max_element_size": 0.00025
+      }
+    },
+    "transient": {
+      "dt": 0.008105694691387022,
+      "steps": 200,
+      "method": "crank_nicolson",
+      "t_initial": 30.0,
+      "max_points": 1000
+    }
+  },
+  "expected": [
+    {
+      "path": "/transient/t_max_c/100",
+      "value": 24.683462754504994,
+      "abs_tol": 0.04683462754504994
+    },
+    {
+      "path": "/transient/t_max_c/200",
+      "value": 21.723142279509847,
+      "abs_tol": 0.017231422795098476
+    },
+    {
+      "path": "/transient/region_mean_t_c/0/t_c/100",
+      "value": 22.982029580288714,
+      "abs_tol": 0.02982029580288714
+    },
+    {
+      "path": "/transient/region_mean_t_c/0/t_c/200",
+      "value": 21.096986500604988,
+      "abs_tol": 0.01096986500604988
+    }
+  ],
+  "slow": false
+}

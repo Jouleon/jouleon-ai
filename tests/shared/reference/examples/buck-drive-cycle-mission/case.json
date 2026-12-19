@@ -1,0 +1,525 @@
+{
+  "id": "examples/buck-drive-cycle-mission",
+  "description": "Mode 4 of examples/projects/buck-drive-cycle.jouleon (10-min drive cycle: load current 5…30 A and ambient 25…33 °C, linear; two example-si-100v on one heat sink, C_sink = 150 J/K, R_sa = 1 K/W, h = 0.5 s): T_j at t = 300 s and 600 s, T_j,max per switch and loss energy vs. a quasi-static junction + lumped sink ODE (solve_ivp); 0.02 K, energy 2e-4 (2.5 × the explicit-coupling bias bound) (issue #197 acceptance 2 style, mission example).",
+  "source": "independent ODE model (quasi-static junctions, Z_th,jc time constants ≤ 5 ms ≪ h), buck closed forms of topology/buck_oracle.py; README",
+  "status": "active",
+  "tool": "load_profile_simulate",
+  "input": {
+    "project": {
+      "format_version": 11,
+      "name": "Example: buck 48 V → 12 V, 10-min drive cycle on a heat sink (mode 4)",
+      "units": "si",
+      "parts": [
+        {
+          "id": "high_side",
+          "library_id": "example-si-100v",
+          "kind": "mosfet"
+        },
+        {
+          "id": "low_side",
+          "library_id": "example-si-100v",
+          "kind": "mosfet"
+        }
+      ],
+      "thermal": {
+        "type": "shared_heatsink",
+        "t_ambient": 25.0,
+        "r_sink_ambient": 1.0,
+        "devices": [
+          {
+            "part": "high_side",
+            "r_case_sink": 0.3
+          },
+          {
+            "part": "low_side",
+            "r_case_sink": 0.3
+          }
+        ]
+      },
+      "study": {
+        "type": "buck",
+        "operating_point": {
+          "v_in": 48.0,
+          "v_out": 12.0,
+          "i_out": 20.0,
+          "i_ripple": 4.0,
+          "f_sw": 200000.0
+        },
+        "high_side": "high_side",
+        "low_side": "low_side",
+        "schematic": {
+          "title": "Buck converter",
+          "symbols": [
+            {
+              "name": "V_in",
+              "kind": "voltage_source",
+              "params": {
+                "waveform": {
+                  "Dc": {
+                    "value": 48.0
+                  }
+                }
+              },
+              "position": {
+                "x": 0,
+                "y": 8
+              },
+              "rotation": 0,
+              "mirror": false
+            },
+            {
+              "name": "HS",
+              "kind": "mosfet",
+              "params": {
+                "r_on": 0.004,
+                "r_off": 1000000000.0,
+                "gate": {
+                  "f_sw": 200000.0,
+                  "duty": 0.25,
+                  "phase": 0.0,
+                  "t_dead": 0.0,
+                  "complementary": false
+                }
+              },
+              "position": {
+                "x": 12,
+                "y": 6
+              },
+              "rotation": 0,
+              "mirror": false,
+              "part": "high_side"
+            },
+            {
+              "name": "LS",
+              "kind": "mosfet",
+              "params": {
+                "r_on": 0.004,
+                "r_off": 1000000000.0,
+                "gate": {
+                  "f_sw": 200000.0,
+                  "duty": 0.25,
+                  "phase": 0.0,
+                  "t_dead": 0.0,
+                  "complementary": true
+                }
+              },
+              "position": {
+                "x": 12,
+                "y": 14
+              },
+              "rotation": 0,
+              "mirror": false,
+              "part": "low_side"
+            },
+            {
+              "name": "L",
+              "kind": "inductor",
+              "params": {
+                "l": 1.125e-05,
+                "i0": 18.0
+              },
+              "position": {
+                "x": 16,
+                "y": 10
+              },
+              "rotation": 270,
+              "mirror": false
+            },
+            {
+              "name": "C",
+              "kind": "capacitor",
+              "params": {
+                "c": 0.0001,
+                "v0": 12.0
+              },
+              "position": {
+                "x": 24,
+                "y": 14
+              },
+              "rotation": 0,
+              "mirror": false
+            },
+            {
+              "name": "I_load",
+              "kind": "current_source",
+              "params": {
+                "waveform": {
+                  "Dc": {
+                    "value": 20.0
+                  }
+                }
+              },
+              "position": {
+                "x": 30,
+                "y": 14
+              },
+              "rotation": 0,
+              "mirror": false
+            },
+            {
+              "name": "",
+              "kind": "ground",
+              "position": {
+                "x": 0,
+                "y": 20
+              },
+              "rotation": 0,
+              "mirror": false
+            },
+            {
+              "name": "",
+              "kind": "net_label",
+              "params": {
+                "net": "in"
+              },
+              "position": {
+                "x": 6,
+                "y": 2
+              },
+              "rotation": 0,
+              "mirror": false
+            },
+            {
+              "name": "",
+              "kind": "net_label",
+              "params": {
+                "net": "sw"
+              },
+              "position": {
+                "x": 12,
+                "y": 10
+              },
+              "rotation": 0,
+              "mirror": false
+            },
+            {
+              "name": "",
+              "kind": "net_label",
+              "params": {
+                "net": "out"
+              },
+              "position": {
+                "x": 24,
+                "y": 10
+              },
+              "rotation": 0,
+              "mirror": false
+            }
+          ],
+          "wires": [
+            {
+              "points": [
+                {
+                  "x": 0,
+                  "y": 6
+                },
+                {
+                  "x": 0,
+                  "y": 2
+                },
+                {
+                  "x": 12,
+                  "y": 2
+                },
+                {
+                  "x": 12,
+                  "y": 4
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 12,
+                  "y": 8
+                },
+                {
+                  "x": 12,
+                  "y": 12
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 12,
+                  "y": 10
+                },
+                {
+                  "x": 14,
+                  "y": 10
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 18,
+                  "y": 10
+                },
+                {
+                  "x": 30,
+                  "y": 10
+                },
+                {
+                  "x": 30,
+                  "y": 12
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 24,
+                  "y": 10
+                },
+                {
+                  "x": 24,
+                  "y": 12
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 0,
+                  "y": 10
+                },
+                {
+                  "x": 0,
+                  "y": 20
+                },
+                {
+                  "x": 30,
+                  "y": 20
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 12,
+                  "y": 16
+                },
+                {
+                  "x": 12,
+                  "y": 20
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 24,
+                  "y": 16
+                },
+                {
+                  "x": 24,
+                  "y": 20
+                }
+              ]
+            },
+            {
+              "points": [
+                {
+                  "x": 30,
+                  "y": 16
+                },
+                {
+                  "x": 30,
+                  "y": 20
+                }
+              ]
+            }
+          ],
+          "junctions": [
+            {
+              "x": 12,
+              "y": 10
+            },
+            {
+              "x": 24,
+              "y": 10
+            },
+            {
+              "x": 12,
+              "y": 20
+            },
+            {
+              "x": 24,
+              "y": 20
+            }
+          ]
+        }
+      },
+      "simulation": {
+        "mode": "analytic"
+      },
+      "load_profile": {
+        "channels": [
+          "load_current",
+          "ambient_temperature"
+        ],
+        "time": [
+          0.0,
+          30.0,
+          60.0,
+          90.0,
+          120.0,
+          150.0,
+          180.0,
+          210.0,
+          240.0,
+          270.0,
+          300.0,
+          330.0,
+          360.0,
+          390.0,
+          420.0,
+          450.0,
+          480.0,
+          510.0,
+          540.0,
+          570.0,
+          600.0
+        ],
+        "values": [
+          [
+            5.0,
+            25.0
+          ],
+          [
+            12.0,
+            25.0
+          ],
+          [
+            20.0,
+            26.0
+          ],
+          [
+            25.0,
+            27.0
+          ],
+          [
+            18.0,
+            28.0
+          ],
+          [
+            10.0,
+            29.0
+          ],
+          [
+            8.0,
+            30.0
+          ],
+          [
+            22.0,
+            30.0
+          ],
+          [
+            28.0,
+            31.0
+          ],
+          [
+            30.0,
+            32.0
+          ],
+          [
+            24.0,
+            33.0
+          ],
+          [
+            15.0,
+            33.0
+          ],
+          [
+            10.0,
+            33.0
+          ],
+          [
+            6.0,
+            32.0
+          ],
+          [
+            14.0,
+            32.0
+          ],
+          [
+            26.0,
+            32.0
+          ],
+          [
+            20.0,
+            31.0
+          ],
+          [
+            12.0,
+            30.0
+          ],
+          [
+            8.0,
+            29.0
+          ],
+          [
+            5.0,
+            28.0
+          ],
+          [
+            5.0,
+            28.0
+          ]
+        ],
+        "interpolation": "linear",
+        "repeat": 1,
+        "h_max": 0.5,
+        "c_sink": 150.0,
+        "record_every": 2
+      }
+    },
+    "max_points": 100000,
+    "max_cycles": 0
+  },
+  "expected": [
+    {
+      "path": "/series/t_j_c/0/300",
+      "value": 45.97936235565479,
+      "abs_tol": 0.02
+    },
+    {
+      "path": "/series/t_j_c/1/300",
+      "value": 39.716885776999,
+      "abs_tol": 0.02
+    },
+    {
+      "path": "/series/t_j_c/0/600",
+      "value": 36.89732010792725,
+      "abs_tol": 0.02
+    },
+    {
+      "path": "/series/t_j_c/1/600",
+      "value": 35.529237117622834,
+      "abs_tol": 0.02
+    },
+    {
+      "path": "/devices/0/t_j_max_c",
+      "value": 46.9965884536651,
+      "abs_tol": 0.02
+    },
+    {
+      "path": "/devices/1/t_j_max_c",
+      "value": 40.41293003672268,
+      "abs_tol": 0.02
+    },
+    {
+      "path": "/devices/0/energy_j",
+      "value": 3777.3004437398786,
+      "rel_tol": 0.0002
+    },
+    {
+      "path": "/devices/1/energy_j",
+      "value": 596.248459393062,
+      "rel_tol": 0.0002
+    }
+  ],
+  "slow": false
+}

@@ -1,0 +1,92 @@
+{
+  "id": "field2d/custom-round-wire-rdc",
+  "description": "Free geometry = template (issue #279): copper round wire a = 1 mm drawn as a 256-gon (the outline of the template round_wire) with a coaxial A = 0 return at 10 mm, f = 0: R' = 1/(σ·S_256) with the exact 256-gon area, 1e-6 (P1 is exact for uniform J; the template gives the same value to 5e-15), L' = μ0/(8π) + μ0/(2π)·ln(b/a), 1 % (coarse mesh, fineness 0.3).",
+  "source": "closed form (polygon area, internal + external inductance), oracle.py",
+  "status": "active",
+  "tool": "field2d_extract_rl",
+  "input": {
+    "template": "custom",
+    "frequencies": [
+      0.0
+    ],
+    "model": {
+      "version": 1,
+      "model_kind": {
+        "kind": "planar",
+        "length_z": 1.0
+      },
+      "materials": [
+        {
+          "name": "copper",
+          "sigma": 58000000.0
+        },
+        {
+          "name": "air"
+        }
+      ],
+      "shapes": [
+        {
+          "name": "wire",
+          "material": "copper",
+          "type": "circle",
+          "center": [
+            0.0,
+            0.0
+          ],
+          "radius": 0.001,
+          "segments": 256
+        },
+        {
+          "name": "gap",
+          "material": "air",
+          "type": "circle",
+          "center": [
+            0.0,
+            0.0
+          ],
+          "radius": 0.01,
+          "segments": 256
+        }
+      ],
+      "boundary_conditions": [
+        {
+          "name": "return",
+          "on": {
+            "shape": "gap"
+          },
+          "condition": {
+            "type": "dirichlet",
+            "value": 0.0
+          }
+        }
+      ],
+      "conductors": [
+        {
+          "name": "wire",
+          "coil": "wire",
+          "shapes": [
+            "wire"
+          ],
+          "direction": "positive",
+          "kind": "solid"
+        }
+      ],
+      "mesh": {
+        "fineness": 0.3
+      }
+    }
+  },
+  "expected": [
+    {
+      "path": "/results/0/r_ohm_per_m",
+      "value": 0.005488652523499848,
+      "rel_tol": 1e-06
+    },
+    {
+      "path": "/results/0/l_h_per_m",
+      "value": 5.105170188767222e-07,
+      "rel_tol": 0.01
+    }
+  ],
+  "slow": false
+}

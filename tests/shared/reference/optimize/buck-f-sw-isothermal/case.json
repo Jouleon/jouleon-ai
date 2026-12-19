@@ -1,0 +1,101 @@
+{
+  "id": "optimize/buck-f-sw-isothermal",
+  "description": "Optimizer on the buck-optimizer example at constant T_j (R_th,ja = 1 µK/W, 25 °C): f_sw on [16 kHz, 200 kHz] with L = 10 µH, objective total loss. Closed form f* = (R·k²·I_ref·V_ref/(6·(E_on + E_off)·I·V_in))^(1/3) ≈ 21.086 kHz, k = (V_in − V_out)·D/L; f within 1e-5 (flatness of P at the minimum: √ε relative in f), P(f*) within 1e-7 (the 1 µK/W path raises T_j by ≈ 3 µK, R_DS(on) by ≈ 2e-8; issues #193 acceptance 4, #197 acceptance 3).",
+  "source": "closed form dP/df = 0 of the mode-1 buck model (topology/buck_oracle.py), cross-checked by a bounded scalar minimisation of the full model",
+  "status": "active",
+  "tool": "optimize_design",
+  "input": {
+    "mode": "optimize",
+    "project": {
+      "format_version": 8,
+      "name": "Reference: buck-optimizer example at constant T_j (25 °C)",
+      "units": "si",
+      "parts": [
+        {
+          "id": "high_side",
+          "library_id": "example-si-100v",
+          "kind": "mosfet"
+        },
+        {
+          "id": "low_side",
+          "library_id": "example-si-100v",
+          "kind": "mosfet"
+        }
+      ],
+      "thermal": {
+        "type": "per_device",
+        "t_ambient": 25.0,
+        "devices": [
+          {
+            "part": "high_side",
+            "r_case_ambient": 0.0,
+            "junction_case": {
+              "type": "foster",
+              "elements": [
+                {
+                  "r": 1e-06,
+                  "tau": 0.001
+                }
+              ]
+            }
+          },
+          {
+            "part": "low_side",
+            "r_case_ambient": 0.0,
+            "junction_case": {
+              "type": "foster",
+              "elements": [
+                {
+                  "r": 1e-06,
+                  "tau": 0.001
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "study": {
+        "type": "buck",
+        "operating_point": {
+          "v_in": 48.0,
+          "v_out": 12.0,
+          "i_out": 30.0,
+          "l": 1e-05,
+          "f_sw": 50000.0
+        },
+        "high_side": "high_side",
+        "low_side": "low_side"
+      },
+      "simulation": {
+        "mode": "analytic"
+      },
+      "optimizer": {
+        "parameters": [
+          {
+            "parameter": "switching_frequency",
+            "lower": 16000.0,
+            "upper": 200000.0
+          }
+        ],
+        "objective": "total_loss",
+        "constraints": {
+          "t_j_max": 125.0
+        },
+        "x_tol": 1e-08
+      }
+    }
+  },
+  "expected": [
+    {
+      "path": "/proposal/parameters/0/value",
+      "value": 21085.816632543716,
+      "rel_tol": 1e-05
+    },
+    {
+      "path": "/proposal/objective_value",
+      "value": 5.249014557051779,
+      "rel_tol": 1e-07
+    }
+  ],
+  "slow": false
+}

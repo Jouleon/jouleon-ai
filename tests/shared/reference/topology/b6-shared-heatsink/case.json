@@ -1,0 +1,109 @@
+{
+  "id": "topology/b6-shared-heatsink",
+  "description": "B6 inverter of topology/b6-spwm-igbt (600 V, 100 A peak, m = 0.9, cos phi = 0.85, 10 kHz, temperature-independent example device) with all 6 IGBTs and 6 diodes on one shared heat sink at 40 °C ambient. Losses equal the fixed-temperature case; T_s = T_a + R_sa·P_total, T_j = T_s + (R_jc + R_cs)·P_device.",
+  "source": "closed form: application-note sine-PWM loss formulas (as in topology/b6-spwm-igbt) and series/parallel thermal network, derivation in README.md, oracle.py",
+  "status": "active",
+  "tool": "b6_thermal",
+  "input": {
+    "v_dc": 600,
+    "i_peak": 100,
+    "m": 0.9,
+    "cos_phi": 0.85,
+    "f_sw": 10000.0,
+    "device": {
+      "id": "example-igbt-1200v",
+      "u_ce0": 0.8,
+      "r_ce": 0.008,
+      "u_f0": 0.9,
+      "r_f": 0.006,
+      "e_on_ref": 0.006,
+      "e_off_ref": 0.008,
+      "e_rec_ref": 0.004,
+      "i_ref": 150.0,
+      "v_ref": 600.0
+    },
+    "t_ambient": 40,
+    "r_th_sink_ambient": 0.05,
+    "igbt_thermal": {
+      "r_th_jc": 0.2,
+      "r_th_case_sink": 0.05
+    },
+    "diode_thermal": {
+      "r_th_jc": 0.35,
+      "r_th_case_sink": 0.05
+    }
+  },
+  "expected": [
+    {
+      "path": "/total_w",
+      "value": 500.5239425232866,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_sink_c",
+      "value": 65.02619712616433,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/0/conduction_w",
+      "value": 36.875917125500955,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/0/switching_w",
+      "value": 29.708922710487133,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/0/reverse_recovery_w",
+      "value": 0.0,
+      "abs_tol": 1e-12
+    },
+    {
+      "path": "/devices/0/t_j_c",
+      "value": 81.67240708516135,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/0/t_case_c",
+      "value": 68.35543911796374,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/5/t_j_c",
+      "value": 81.67240708516135,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/6/conduction_w",
+      "value": 8.347553619658584,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/6/reverse_recovery_w",
+      "value": 8.488263631567753,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/6/t_j_c",
+      "value": 71.76052402665486,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/devices/11/t_case_c",
+      "value": 65.86798798872564,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j_max_igbt_c",
+      "value": 81.67240708516135,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j_max_diode_c",
+      "value": 71.76052402665486,
+      "rel_tol": 1e-09
+    }
+  ],
+  "slow": false
+}

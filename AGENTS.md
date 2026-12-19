@@ -5,6 +5,7 @@ Owner role: `interfaces` · Full instructions: [docs/agents/implementation/inter
 - `tools.rs` is the single tool definition for the AI assistant and the MCP server. Names and schemas are a contract.
 - Units in every numeric field description. Core errors pass through as tool errors.
 - The AI never calculates; cloud backends are opt-in only; no secrets in code or tests.
-- `tests/reference_cases.rs` runs all reference cases in `tests/reference/` through `tools::call`; it belongs to the verification setup, change it only with the integrator.
+- `crates/jouleon-cli/tests/reference_cases.rs` runs all reference cases in `tests/reference/` through `tools::call` (in the umbrella crate since #319); it belongs to the verification setup, change it only with the integrator.
+- This crate reads no files outside its folder. Shared test data (examples, reference cases, `jouleon-io` test files) is copied below `tests/shared/`; `scripts/test-data.sh` checks the copies (see `docs/development.md`).
 
 Repository-wide rules: [AGENTS.md](../../AGENTS.md).
