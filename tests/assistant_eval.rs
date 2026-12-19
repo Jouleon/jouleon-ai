@@ -1,4 +1,4 @@
-//! The example prompts (`tests/assistant/prompts.json`) through the assistant loop with scripted
+//! The example prompts (`crates/jouleon-ai/tests/assistant/prompts.json`) through the assistant loop with scripted
 //! backends: a perfect transcript scores 100 %, wrong tools, bad arguments and invented
 //! numbers are detected.
 

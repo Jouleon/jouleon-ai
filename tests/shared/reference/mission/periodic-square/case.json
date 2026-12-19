@@ -1,0 +1,80 @@
+{
+  "id": "mission/periodic-square",
+  "description": "Mode 4, one Foster element (R = 1 K/W, tau = 10 s), square load 100 W for 5 s of a 20 s period, 30 periods (start-up residue e^(−58) of the last period): periodic steady-state T_j max/min = closed form P·R·(1 − e^(−t_on/tau))/(1 − e^(−T/tau)) and ·e^(−(T − t_on)/tau); energy 30·P·t_on; a converged rainflow cycle of range θ_max − θ_min (issue #191 acceptance 2).",
+  "source": "closed form (geometric series of the period responses); rainflow ASTM E1049-85 §5.4.4",
+  "status": "active",
+  "tool": "simulate_mission",
+  "input": {
+    "foster": [
+      {
+        "r_th": 1.0,
+        "tau": 10.0
+      }
+    ],
+    "profile": {
+      "channels": [
+        "p_w"
+      ],
+      "time": [
+        0.0,
+        5.0,
+        20.0
+      ],
+      "values": [
+        [
+          100.0
+        ],
+        [
+          0.0
+        ],
+        [
+          0.0
+        ]
+      ],
+      "interpolation": "step",
+      "repeat": 30
+    },
+    "loss_channel": "p_w",
+    "h_max": 0.05,
+    "t_ambient": 25.0,
+    "record_every": 1
+  },
+  "expected": [
+    {
+      "path": "/t_j/0/11700",
+      "value": 70.50542339234113,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j/0/12000",
+      "value": 35.15363240915518,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/t_j_max/0",
+      "value": 70.50542339234113,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/energy/0",
+      "value": 15000.0,
+      "rel_tol": 1e-12
+    },
+    {
+      "path": "/cycles/0/25/range",
+      "value": 35.35179098318598,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/cycles/0/25/count",
+      "value": 1.0,
+      "abs_tol": 0.0
+    },
+    {
+      "path": "/steps",
+      "value": 12000.0,
+      "abs_tol": 0.0
+    }
+  ],
+  "slow": false
+}

@@ -1,4 +1,4 @@
-//! Scores a backend against the example prompts (`tests/assistant/prompts.json`, format in
+//! Scores a backend against the example prompts (`crates/jouleon-ai/tests/assistant/prompts.json`, format in
 //! `docs/assistant/example-prompts.md`).
 //!
 //! Every prompt is asked in a fresh conversation, in its own language ([`run`]) or in a fixed
@@ -32,7 +32,7 @@ use super::{guard, schema, Assistant, AssistantEvent, Language, ToolCallRecord};
 use crate::tools;
 
 /// The example prompts file, compiled in.
-const BUILTIN_PROMPTS: &str = include_str!("../../../../tests/assistant/prompts.json");
+const BUILTIN_PROMPTS: &str = include_str!("../../tests/assistant/prompts.json");
 
 /// One expected tool call of an [`EvalPrompt`].
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +95,7 @@ pub struct EvalPrompt {
     pub project: Option<Value>,
 }
 
-/// The built-in example prompts (`tests/assistant/prompts.json`).
+/// The built-in example prompts (`crates/jouleon-ai/tests/assistant/prompts.json`).
 pub fn builtin_prompts() -> Result<Vec<EvalPrompt>, String> {
     parse_prompts(BUILTIN_PROMPTS)
 }
@@ -134,7 +134,7 @@ const BUILTIN_PROMPTS_V2: &str = include_str!("../../tests/assistant/prompts_v2.
 const V2_PROJECTS: &[(&str, &str)] = &[
     (
         "buck-optimizer.jouleon",
-        include_str!("../../../../examples/projects/buck-optimizer.jouleon"),
+        include_str!("../../tests/shared/examples/projects/buck-optimizer.jouleon"),
     ),
     (
         "b6-drive-cycle.jouleon",

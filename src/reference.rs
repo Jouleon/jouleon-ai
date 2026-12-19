@@ -11,7 +11,7 @@
 //! ([`Report::skipped_slow`]), never dropped silently.
 //!
 //! This module only reads files and compares numbers; it never computes physics. It is shared by
-//! `crates/jouleon-ai/tests/reference_cases.rs` and the `jouleon check <dir>` command.
+//! `crates/jouleon-cli/tests/reference_cases.rs` and the `jouleon check <dir>` command.
 
 use std::path::{Path, PathBuf};
 

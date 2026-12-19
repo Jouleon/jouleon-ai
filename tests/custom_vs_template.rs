@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 /// The custom model of the reference case, with the frequencies replaced.
 fn custom(frequencies: &[f64]) -> Value {
     let case: Value = serde_json::from_str(include_str!(
-        "../../../tests/reference/field2d/custom-round-wire-rdc/case.json"
+        "shared/reference/field2d/custom-round-wire-rdc/case.json"
     ))
     .unwrap();
     let mut input = case["input"].clone();

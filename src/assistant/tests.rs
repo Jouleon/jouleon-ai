@@ -762,7 +762,7 @@ fn embedded_components_are_listed_and_fetched() {
 /// the tools' input schemas, including the unknown-key rule of the eval check.
 #[test]
 fn v20_reference_case_inputs_satisfy_the_tool_schemas() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/reference");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared/reference");
     let cases = [
         "mission/rc-step",
         "mission/rc-step-trapezoidal",

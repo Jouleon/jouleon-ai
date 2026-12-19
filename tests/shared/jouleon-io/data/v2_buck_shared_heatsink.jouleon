@@ -1,0 +1,57 @@
+{
+  "format_version": 2,
+  "name": "Buck 48→12 V, shared heat sink",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "shared_heatsink",
+    "t_ambient": 40.0,
+    "r_sink_ambient": 0.5,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_sink": 0.2,
+        "junction_case": {
+          "type": "foster",
+          "elements": [
+            {
+              "r": 0.1,
+              "tau": 0.001
+            },
+            {
+              "r": 0.3,
+              "tau": 0.1
+            }
+          ]
+        }
+      },
+      {
+        "part": "low_side",
+        "r_case_sink": 0.2
+      }
+    ]
+  },
+  "study": {
+    "type": "buck",
+    "operating_point": {
+      "v_in": 48.0,
+      "v_out": 12.0,
+      "i_out": 20.0,
+      "i_ripple": 4.0,
+      "f_sw": 200000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "id": "field2d/slot-conductor",
+  "description": "F3 planar, copper conductor 10 mm high × 5 mm wide filling an ideal (μ → ∞) slot, 50 Hz to 4 kHz (ξ = h/δ = 1.07 ... 9.6): R_ac/R_dc = ξ·(sinh 2ξ + sin 2ξ)/(cosh 2ξ - cos 2ξ) and Field's internal-inductance factor.",
+  "source": "closed form, derivation in README.md, oracle.py",
+  "status": "active",
+  "tool": "field2d_extract_rl",
+  "input": {
+    "template": "slot_conductor",
+    "geometry": {
+      "height": 0.01,
+      "width": 0.005
+    },
+    "materials": {
+      "sigma": 58000000.0,
+      "mu_r": 1.0,
+      "iron": "ideal"
+    },
+    "frequencies": [
+      50.0,
+      200.0,
+      1000.0,
+      4000.0
+    ]
+  },
+  "expected": [
+    {"path": "/results/0/r_ohm_per_m", "value": 0.0003830994028578577, "rel_tol": 0.01},
+    {"path": "/results/0/l_h_per_m", "value": 8.112718355672751e-07, "rel_tol": 0.01},
+    {"path": "/results/1/r_ohm_per_m", "value": 0.0007108471278295118, "rel_tol": 0.01},
+    {"path": "/results/1/l_h_per_m", "value": 5.948531244491493e-07, "rel_tol": 0.01},
+    {"path": "/results/2/r_ohm_per_m", "value": 0.0016497841140293594, "rel_tol": 0.01},
+    {"path": "/results/2/l_h_per_m", "value": 2.6258192078492673e-07, "rel_tol": 0.01},
+    {"path": "/results/3/r_ohm_per_m", "value": 0.003300090639626568, "rel_tol": 0.01},
+    {"path": "/results/3/l_h_per_m", "value": 1.3130643375342636e-07, "rel_tol": 0.01}
+  ],
+  "slow": false
+}

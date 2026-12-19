@@ -1,0 +1,76 @@
+{
+  "id": "mission/energy-balance",
+  "description": "Mode 4, two-stage Cauer ladder (0.3 K/W, 2 J/K; 0.5 K/W, 60 J/K to ambient), 50 W for 30 s of 60 s, 2 periods, exact scheme: node temperatures at t = 30 s and 120 s equal the matrix-exponential solution, so the stored heat Σ C·θ(end) and the heat to ambient close the energy balance ∫P dt = 3000 J (oracle: to 1e-9) (issue #191 acceptance 3).",
+  "source": "closed form (matrix exponential of the linear state equation, energy balance by quadrature)",
+  "status": "active",
+  "tool": "simulate_mission",
+  "input": {
+    "cauer": [
+      {
+        "r_th": 0.3,
+        "c_th": 2.0
+      },
+      {
+        "r_th": 0.5,
+        "c_th": 60.0
+      }
+    ],
+    "scheme": "exponential",
+    "profile": {
+      "channels": [
+        "p_w"
+      ],
+      "time": [
+        0.0,
+        30.0,
+        60.0
+      ],
+      "values": [
+        [
+          50.0
+        ],
+        [
+          0.0
+        ],
+        [
+          0.0
+        ]
+      ],
+      "interpolation": "step",
+      "repeat": 2
+    },
+    "loss_channel": "p_w",
+    "h_max": 0.5,
+    "t_ambient": 25.0,
+    "record_every": 1,
+    "record_nodes": true
+  },
+  "expected": [
+    {
+      "path": "/t_j/0/60",
+      "value": 55.12343144498175,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/node_temperatures/0/240",
+      "value": 32.00654588125043,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/node_temperatures/1/240",
+      "value": 31.87102154445497,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/node_temperatures/1/60",
+      "value": 40.31446928672564,
+      "rel_tol": 1e-09
+    },
+    {
+      "path": "/energy/0",
+      "value": 3000.0,
+      "rel_tol": 1e-12
+    }
+  ],
+  "slow": false
+}

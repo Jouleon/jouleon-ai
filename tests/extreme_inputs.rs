@@ -11,7 +11,7 @@ use serde_json::Value;
 /// Reference case `case` (path below tests/reference) with the value at `path` replaced.
 fn mutated(case: &str, path: &[&str], value: Value) -> (String, Value) {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/reference")
+        .join("tests/shared/reference")
         .join(case)
         .join("case.json");
     let case: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();

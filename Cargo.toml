@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+readme = "README.md"
+keywords = ["power-electronics", "mcp", "llm", "tools", "assistant"]
+categories = ["science", "simulation"]
 
 [dependencies]
 jouleon-core = { workspace = true }
@@ -17,6 +20,6 @@ jouleon-io = { workspace = true, features = ["surrogate"] }
 # Options and result types of the surrogate loop (SurrogateOptions, ModelKind, CheckRole).
 # Workspace crate (AGPL, like this one), no physics, no I/O.
 jouleon-surrogate = { workspace = true }
-jouleon-fem2d = { path = "../jouleon-fem2d" }
+jouleon-fem2d = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

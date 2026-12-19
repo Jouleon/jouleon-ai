@@ -1,0 +1,124 @@
+{
+  "id": "field2d/f6-axisym-hollow-cylinder",
+  "description": "Axisymmetric F6 (r-z, weight 2π·r): hollow cylinder r_i = 10 mm, r_o = 30 mm, height 10 mm, λ = 50 W/(m·K), T_i = 100 °C, T_o = 20 °C, insulated end faces: log profile T(r) at r = 12, 17.32 (= √(r_i·r_o), the log midpoint, 60 °C), 25 mm, volume mean and wall heat flow Q = 2π·λ·H·ΔT/ln(r_o/r_i) within 1e-3 of the 80 K span (issue #195 acceptance 1).",
+  "source": "closed form (Incropera, Fundamentals of Heat and Mass Transfer, 6th ed., §3.3.1)",
+  "status": "active",
+  "tool": "field2d_thermal",
+  "input": {
+    "template": "custom",
+    "model": {
+      "version": 1,
+      "model_kind": {
+        "kind": "axisymmetric"
+      },
+      "materials": [
+        {
+          "name": "steel",
+          "lambda": 50.0
+        }
+      ],
+      "shapes": [
+        {
+          "name": "wall",
+          "material": "steel",
+          "type": "rectangle",
+          "x0": 0.01,
+          "y0": 0.0,
+          "x1": 0.03,
+          "y1": 0.01
+        }
+      ],
+      "boundary_conditions": [
+        {
+          "name": "inner",
+          "on": {
+            "segment": {
+              "from": [
+                0.01,
+                0.0
+              ],
+              "to": [
+                0.01,
+                0.01
+              ]
+            }
+          },
+          "condition": {
+            "type": "fixed_temperature",
+            "t": 100.0
+          }
+        },
+        {
+          "name": "outer",
+          "on": {
+            "segment": {
+              "from": [
+                0.03,
+                0.0
+              ],
+              "to": [
+                0.03,
+                0.01
+              ]
+            }
+          },
+          "condition": {
+            "type": "fixed_temperature",
+            "t": 20.0
+          }
+        }
+      ],
+      "mesh": {
+        "max_element_size": 0.0005
+      }
+    },
+    "points": [
+      [
+        0.012,
+        0.005
+      ],
+      [
+        0.017320508075688773,
+        0.005
+      ],
+      [
+        0.025,
+        0.005
+      ]
+    ],
+    "axisymmetric": true
+  },
+  "expected": [
+    {
+      "path": "/points/0/t_c",
+      "value": 86.72350137171759,
+      "abs_tol": 0.08
+    },
+    {
+      "path": "/points/1/t_c",
+      "value": 60.000000000000014,
+      "abs_tol": 0.08
+    },
+    {
+      "path": "/points/2/t_c",
+      "value": 33.276498628282425,
+      "abs_tol": 0.08
+    },
+    {
+      "path": "/region_mean_t_c/0/t_c",
+      "value": 46.409569065073484,
+      "abs_tol": 0.08
+    },
+    {
+      "path": "/boundaries/0/heat_w",
+      "value": -228.76806939041015,
+      "rel_tol": 0.001
+    },
+    {
+      "path": "/boundaries/1/heat_w",
+      "value": 228.76806939041015,
+      "rel_tol": 0.001
+    }
+  ],
+  "slow": false
+}

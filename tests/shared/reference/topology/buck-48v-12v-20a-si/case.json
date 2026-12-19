@@ -1,0 +1,22 @@
+{
+  "id": "topology/buck-48v-12v-20a-si",
+  "description": "Synchronous buck 48 V -> 12 V, 20 A, 4 A ripple, 200 kHz, two example-si-100v switches, 2 K/W case-ambient each, 40 °C ambient. Checks RMS split, linear E_on/E_off scaling and the electro-thermal fixed point.",
+  "source": "closed form, derivation in README.md (independent of the Rust implementation)",
+  "status": "active",
+  "tool": "buck_losses",
+  "input": {
+    "v_in": 48, "v_out": 12, "i_out": 20, "i_ripple": 4, "f_sw": 200e3,
+    "high_side": "example-si-100v", "low_side": "example-si-100v",
+    "t_ambient": 40, "r_th_case_ambient": 2.0
+  },
+  "expected": [
+    { "path": "/duty", "value": 0.25, "rel_tol": 1e-12 },
+    { "path": "/high_side/switching_w", "value": 7.5264, "rel_tol": 1e-9 },
+    { "path": "/high_side/conduction_w", "value": 0.49984432262590933, "rel_tol": 1e-6 },
+    { "path": "/high_side/t_j_c", "value": 60.06561080656477, "rel_tol": 1e-6 },
+    { "path": "/low_side/switching_w", "value": 0.0, "abs_tol": 1e-12 },
+    { "path": "/low_side/conduction_w", "value": 1.3590552950670631, "rel_tol": 1e-6 },
+    { "path": "/low_side/t_j_c", "value": 43.39763823766766, "rel_tol": 1e-6 },
+    { "path": "/total_w", "value": 9.385299617692974, "rel_tol": 1e-6 }
+  ]
+}

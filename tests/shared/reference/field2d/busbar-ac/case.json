@@ -1,0 +1,68 @@
+{
+  "id": "field2d/busbar-ac",
+  "description": "F3 planar, copper busbar 10 mm × 2 mm with a coaxial return circle (A = 0) at 50 mm, f = 0, 1, 10, 100 kHz (t/δ = 0 … 9.6): R' and L' against an independent volume-integral-equation solution (Richardson-extrapolated, ≤ 1e-5) and, at DC, R' = 1/(σwt) and Grover's GMD inductance.",
+  "source": "reference solver: volume integral equation of the bar current (busbar_vie.py, NumPy), 3-level Richardson; DC: closed form and Grover 1946; derivation in README.md",
+  "status": "active",
+  "tool": "field2d_extract_rl",
+  "input": {
+    "template": "busbar",
+    "geometry": {
+      "width": 0.01,
+      "thickness": 0.002,
+      "r_return": 0.05
+    },
+    "materials": {
+      "sigma": 58000000.0,
+      "mu_r": 1.0
+    },
+    "frequencies": [
+      0.0,
+      1000.0,
+      10000.0,
+      100000.0
+    ]
+  },
+  "expected": [
+    {
+      "path": "/results/0/r_ohm_per_m",
+      "value": 0.0008620689655172414,
+      "rel_tol": 0.005
+    },
+    {
+      "path": "/results/0/l_h_per_m",
+      "value": 5.849251459773383e-07,
+      "rel_tol": 0.005
+    },
+    {
+      "path": "/results/1/r_ohm_per_m",
+      "value": 0.000910670453,
+      "rel_tol": 0.01
+    },
+    {
+      "path": "/results/1/l_h_per_m",
+      "value": 5.82013593e-07,
+      "rel_tol": 0.01
+    },
+    {
+      "path": "/results/2/r_ohm_per_m",
+      "value": 0.00160172138,
+      "rel_tol": 0.01
+    },
+    {
+      "path": "/results/2/l_h_per_m",
+      "value": 5.62270549e-07,
+      "rel_tol": 0.01
+    },
+    {
+      "path": "/results/3/r_ohm_per_m",
+      "value": 0.00485779079,
+      "rel_tol": 0.01
+    },
+    {
+      "path": "/results/3/l_h_per_m",
+      "value": 5.47632568e-07,
+      "rel_tol": 0.01
+    }
+  ],
+  "slow": false
+}

@@ -170,7 +170,7 @@ mod tests {
 
     fn buck() -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../jouleon-io/tests/data/schematic_buck.jsch.json");
+            .join("tests/shared/jouleon-io/data/schematic_buck.jsch.json");
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 

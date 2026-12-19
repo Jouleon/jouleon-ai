@@ -1,0 +1,31 @@
+{
+  "id": "topology/half-bridge-dcdc-d05",
+  "description": "Synchronous DC-DC half bridge (MOSFET leg, inductor to a 400 V output) at the symmetric duty D = 0.5: 800 V, +20 A average inductor current (buck mode), 8 A ripple, 50 kHz, two example-sic-1200v, 1 K/W case-ambient, 40 °C. Both switches carry the same RMS current; all switching loss is in the high side.",
+  "source": "closed form, derivation in README.md, oracle.py (independent of the Rust implementation)",
+  "status": "active",
+  "tool": "half_bridge_losses",
+  "input": {
+    "v_dc": 800,
+    "v_out": 400,
+    "i_l_avg": 20,
+    "i_ripple": 8,
+    "f_sw": 50000.0,
+    "high_side": "example-sic-1200v",
+    "low_side": "example-sic-1200v",
+    "t_ambient": 40,
+    "r_th_case_ambient": 1.0
+  },
+  "expected": [
+    { "path": "/duty", "value": 0.5, "rel_tol": 1e-12 },
+    { "path": "/high_side/i_rms_a", "value": 14.236104336041748, "rel_tol": 1e-12 },
+    { "path": "/high_side/switching_w", "value": 14.5, "rel_tol": 1e-9 },
+    { "path": "/high_side/conduction_w", "value": 5.929621099961618, "rel_tol": 1e-6 },
+    { "path": "/high_side/t_j_c", "value": 67.57998848494819, "rel_tol": 1e-6 },
+    { "path": "/low_side/i_rms_a", "value": 14.236104336041748, "rel_tol": 1e-12 },
+    { "path": "/low_side/switching_w", "value": 0.0, "abs_tol": 1e-12 },
+    { "path": "/low_side/conduction_w", "value": 5.521741514503483, "rel_tol": 1e-6 },
+    { "path": "/low_side/t_j_c", "value": 47.4543510445797, "rel_tol": 1e-6 },
+    { "path": "/total_w", "value": 25.9513626144651, "rel_tol": 1e-6 }
+  ],
+  "slow": false
+}
