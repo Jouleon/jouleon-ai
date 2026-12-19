@@ -1,0 +1,382 @@
+{
+  "version": 1,
+  "description": "Example prompts of the Phase 6 milestone (the assistant answers them with a local model). expected_calls: every entry must be matched by one executed call whose name is in any_of and whose arguments contain required_args. expected_results (optional): tool result values at a JSON pointer that some successful call of the tool must reach within rel_tol (the values check). example_calls: one correct call sequence (used by the scripted tests). Format: docs/assistant/example-prompts.md.",
+  "prompts": [
+    {
+      "id": "buck-losses",
+      "language": "en",
+      "topic": "buck converter losses",
+      "prompt": "What are the switch losses and junction temperatures of a synchronous buck converter from 48 V to 12 V at 20 A output current, 200 kHz and 4 A peak-to-peak ripple? Both switches are example-si-100v with 2 K/W case-to-ambient each.",
+      "expected_calls": [
+        {
+          "any_of": [
+            "buck_losses",
+            "buck_thermal"
+          ],
+          "required_args": [
+            "v_in",
+            "v_out",
+            "i_out",
+            "f_sw"
+          ]
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "buck_losses",
+          "arguments": {
+            "v_in": 48,
+            "v_out": 12,
+            "i_out": 20,
+            "i_ripple": 4,
+            "f_sw": 200000,
+            "high_side": "example-si-100v",
+            "low_side": "example-si-100v",
+            "r_th_case_ambient": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "b6-losses",
+      "language": "de",
+      "topic": "B6 inverter losses",
+      "prompt": "Wie hoch sind die Leitend- und Schaltverluste eines B6-Wechselrichters mit example-igbt-1200v bei 600 V Zwischenkreisspannung, 100 A Spitzenstrom, Modulationsgrad 0.9, cos φ = 0.85, 10 kHz Schaltfrequenz und 125 °C Sperrschichttemperatur?",
+      "expected_calls": [
+        {
+          "any_of": [
+            "b6_losses"
+          ],
+          "required_args": [
+            "v_dc",
+            "i_peak",
+            "m",
+            "cos_phi",
+            "f_sw",
+            "t_j",
+            "device_id"
+          ]
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "b6_losses",
+          "arguments": {
+            "v_dc": 600,
+            "i_peak": 100,
+            "m": 0.9,
+            "cos_phi": 0.85,
+            "f_sw": 10000,
+            "t_j": 125,
+            "device_id": "example-igbt-1200v"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tj-step",
+      "language": "en",
+      "topic": "junction temperature explained",
+      "prompt": "A MOSFET starts dissipating 10 W at t = 0. Its junction-to-ambient Foster network is R = 0.05, 0.15, 0.3 K/W with tau = 0.1 ms, 2 ms, 50 ms, ambient 40 °C. What is the junction temperature after 1 ms, 10 ms and 1 s, and why does it rise this way?",
+      "expected_calls": [
+        {
+          "any_of": [
+            "thermal_step_response"
+          ],
+          "required_args": [
+            "power_w",
+            "times"
+          ]
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "thermal_step_response",
+          "arguments": {
+            "power_w": 10,
+            "t_ambient": 40,
+            "foster": [
+              {
+                "r_th": 0.05,
+                "tau": 0.0001
+              },
+              {
+                "r_th": 0.15,
+                "tau": 0.002
+              },
+              {
+                "r_th": 0.3,
+                "tau": 0.05
+              }
+            ],
+            "times": [
+              0.001,
+              0.01,
+              1
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "zth",
+      "language": "de",
+      "topic": "thermal impedance",
+      "prompt": "Bestimme die thermische Impedanz Z_th(t) des Foster-Netzwerks R = 0.05, 0.15, 0.3 K/W mit τ = 0.1 ms, 2 ms, 50 ms bei t = 1 ms, 10 ms und 100 ms sowie den stationären Wärmewiderstand.",
+      "expected_calls": [
+        {
+          "any_of": [
+            "thermal_impedance"
+          ],
+          "required_args": [
+            "foster",
+            "times"
+          ]
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "thermal_impedance",
+          "arguments": {
+            "foster": [
+              {
+                "r_th": 0.05,
+                "tau": 0.0001
+              },
+              {
+                "r_th": 0.15,
+                "tau": 0.002
+              },
+              {
+                "r_th": 0.3,
+                "tau": 0.05
+              }
+            ],
+            "times": [
+              0.001,
+              0.01,
+              0.1
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "components",
+      "language": "en",
+      "topic": "component library",
+      "prompt": "Which switches are in the component library? Show me the full record of example-sic-1200v, including its thermal impedance.",
+      "expected_calls": [
+        {
+          "any_of": [
+            "list_components"
+          ],
+          "required_args": []
+        },
+        {
+          "any_of": [
+            "get_component"
+          ],
+          "required_args": [
+            "id"
+          ]
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "list_components",
+          "arguments": {}
+        },
+        {
+          "name": "get_component",
+          "arguments": {
+            "id": "example-sic-1200v"
+          }
+        }
+      ]
+    },
+    {
+      "id": "busbar-rl",
+      "language": "de",
+      "topic": "field2d R/L extraction",
+      "prompt": "Wie groß sind Widerstand und Induktivität pro Meter einer Kupferschiene 10 mm × 2 mm (σ = 58 MS/m) mit koaxialer Rückleitung im Radius 50 mm, bei Gleichstrom und bei 100 kHz?",
+      "expected_calls": [
+        {
+          "any_of": [
+            "field2d_extract_rl"
+          ],
+          "required_args": [
+            "template",
+            "geometry",
+            "materials",
+            "frequencies"
+          ]
+        }
+      ],
+      "expected_results": [
+        {
+          "tool": "field2d_extract_rl",
+          "path": "/results/*/r_ohm_per_m",
+          "value": 0.00086207,
+          "rel_tol": 0.01,
+          "source": "closed form R'_dc = 1/(sigma*A) = 1/(58e6 S/m * 10 mm * 2 mm) = 8.6207e-4 Ohm/m; the f = 0 point may be any entry of results (the tool keeps the caller's frequency order), the 100 kHz value is 5.7x away"
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "field2d_extract_rl",
+          "arguments": {
+            "template": "busbar",
+            "geometry": {
+              "width": 0.01,
+              "thickness": 0.002,
+              "r_return": 0.05
+            },
+            "materials": {
+              "sigma": 58000000.0
+            },
+            "frequencies": [
+              0,
+              100000
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "inductor-losses",
+      "language": "en",
+      "topic": "magnetics losses",
+      "prompt": "Estimate the losses of a buck inductor: ferrite core with Steinmetz k = 3 W/m³, alpha = 1.45, beta = 2.6, V_e = 5e-6 m³, triangular flux with 0.1 T peak-to-peak, duty 0.25 at 200 kHz; copper winding with R_dc = 10 mΩ at 20 °C, running at 80 °C, carrying 10 A DC with 4 A peak-to-peak triangular ripple.",
+      "expected_calls": [
+        {
+          "any_of": [
+            "magnetics_losses"
+          ],
+          "required_args": [
+            "core",
+            "winding"
+          ]
+        }
+      ],
+      "expected_results": [
+        {
+          "tool": "magnetics_losses",
+          "path": "/core/p_core_w",
+          "value": 0.306310637,
+          "rel_tol": 1e-06,
+          "source": "reference case tests/reference/losses/igse-triangle (iGSE, Venkatachalam et al. 2002), same core and flux"
+        },
+        {
+          "tool": "magnetics_losses",
+          "path": "/winding/p_winding_w",
+          "value": 1.2523,
+          "rel_tol": 0.001,
+          "source": "closed form R_dc,20*(1 + 0.00393/K*(80 - 20) K)*(I_dc^2 + dI^2/12) = 0.01*(1.2358)*(100 + 16/12) = 1.2523 W"
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "magnetics_losses",
+          "arguments": {
+            "core": {
+              "steinmetz": {
+                "k": 3,
+                "alpha": 1.45,
+                "beta": 2.6
+              },
+              "v_e": 5e-06,
+              "flux": {
+                "kind": "triangle",
+                "f": 200000,
+                "delta_b": 0.1,
+                "duty": 0.25
+              }
+            },
+            "winding": {
+              "r_dc_20": 0.01,
+              "conductor": "copper",
+              "t_winding": 80,
+              "current": {
+                "kind": "triangle",
+                "i_dc": 10,
+                "delta_i": 4,
+                "duty": 0.25,
+                "f": 200000
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "project-eval",
+      "language": "de",
+      "topic": "project evaluation",
+      "prompt": "Werte dieses Jouleon-Projekt aus und nenne Verluste und Sperrschichttemperaturen beider Schalter: {\"format_version\":5,\"name\":\"Example: SiC half bridge 800 V → 400 V, 20 A, 50 kHz\",\"units\":\"si\",\"parts\":[{\"id\":\"high_side\",\"library_id\":\"example-sic-1200v\",\"kind\":\"mosfet\"},{\"id\":\"low_side\",\"library_id\":\"example-sic-1200v\",\"kind\":\"mosfet\"}],\"thermal\":{\"type\":\"per_device\",\"t_ambient\":40.0,\"devices\":[{\"part\":\"high_side\",\"r_case_ambient\":1.0},{\"part\":\"low_side\",\"r_case_ambient\":1.0}]},\"study\":{\"type\":\"half_bridge\",\"operating_point\":{\"v_dc\":800.0,\"v_out\":400.0,\"i_l_avg\":20.0,\"i_ripple\":8.0,\"f_sw\":50000.0},\"high_side\":\"high_side\",\"low_side\":\"low_side\"},\"simulation\":{\"mode\":\"analytic\"}}",
+      "expected_calls": [
+        {
+          "any_of": [
+            "evaluate_project"
+          ],
+          "required_args": [
+            "project"
+          ]
+        }
+      ],
+      "example_calls": [
+        {
+          "name": "evaluate_project",
+          "arguments": {
+            "project": {
+              "format_version": 5,
+              "name": "Example: SiC half bridge 800 V → 400 V, 20 A, 50 kHz",
+              "units": "si",
+              "parts": [
+                {
+                  "id": "high_side",
+                  "library_id": "example-sic-1200v",
+                  "kind": "mosfet"
+                },
+                {
+                  "id": "low_side",
+                  "library_id": "example-sic-1200v",
+                  "kind": "mosfet"
+                }
+              ],
+              "thermal": {
+                "type": "per_device",
+                "t_ambient": 40.0,
+                "devices": [
+                  {
+                    "part": "high_side",
+                    "r_case_ambient": 1.0
+                  },
+                  {
+                    "part": "low_side",
+                    "r_case_ambient": 1.0
+                  }
+                ]
+              },
+              "study": {
+                "type": "half_bridge",
+                "operating_point": {
+                  "v_dc": 800.0,
+                  "v_out": 400.0,
+                  "i_l_avg": 20.0,
+                  "i_ripple": 8.0,
+                  "f_sw": 50000.0
+                },
+                "high_side": "high_side",
+                "low_side": "low_side"
+              },
+              "simulation": {
+                "mode": "analytic"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
