@@ -1,0 +1,23 @@
+# release-plz (MIT OR Apache-2.0): keeps the changelogs, opens the release PR with the SemVer bump
+# and sets the Git tag vX.Y.Z after its merge. Stage A of the multi-repo plan: Git tags only,
+# no crates.io until the licence tasks jouleon/jouleon#256–#261 are done (git_only skips
+# `cargo publish`). Without a tag yet, the current version (3.0.0) is the initial release.
+#
+# The two crates of this repo share one version (version_group). Git dependencies use the tag
+# vX.Y.Z of jouleon-ai for both crates; jouleon-llm gets its own tag only so that release-plz
+# (git_only) knows its last released version.
+[workspace]
+git_only = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+semver_check = true
+
+[[package]]
+name = "jouleon-ai"
+version_group = "jouleon-ai"
+
+[[package]]
+name = "jouleon-llm"
+version_group = "jouleon-ai"
+git_tag_name = "jouleon-llm-v{{ version }}"
+git_release_enable = false
