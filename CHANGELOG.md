@@ -4,6 +4,14 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.1] - 2026-12-20
+
+### Changed
+
+- Pin jouleon-core 3.1.0, jouleon-fem2d 3.0.1, jouleon-library 3.1.1, jouleon-io and
+  jouleon-surrogate 3.1.1 and jouleon-vcs 3.0.1, so that every repository above links one
+  jouleon-core for release v3.0.0 of Jouleon. No code change.
+
 ## [3.1.0] - 2026-12-20
 
 ### Added
