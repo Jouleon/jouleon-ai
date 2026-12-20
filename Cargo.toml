@@ -1,3 +1,78 @@
+# jouleon-ai repository: the tool definitions `jouleon-ai` (repository root; the MCP contract) and
+# the language model backends `jouleon-llm` (folder jouleon-llm/), which are only tested together
+# (multi-repo split R4, jouleon/jouleon#323). Both share one version and one tag vX.Y.Z
+# (release-plz.toml).
+[workspace]
+resolver = "2"
+members = [".", "jouleon-llm"]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/jouleon/jouleon-ai"
+homepage = "https://github.com/jouleon/jouleon"
+rust-version = "1.95"
+
+[workspace.dependencies]
+# Git tags of the public repos (stage A of the multi-repo plan); the `version` makes the switch
+# to crates.io (stage B) a one-line change. Local work across repos: `[patch]` written by
+# `scripts/workspace.sh` in the umbrella repo jouleon/jouleon.
+jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.0.0", version = "3.0.0" }
+jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.0.0", version = "3.0.0" }
+jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.0", version = "3.0.0" }
+jouleon-io = { git = "https://github.com/jouleon/jouleon-io", tag = "v3.0.0", version = "3.0.0" }
+jouleon-surrogate = { git = "https://github.com/jouleon/jouleon-io", tag = "v3.0.0", version = "3.0.0" }
+jouleon-ai = { path = ".", version = "3.0.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The MLP training of jouleon-surrogate runs inside burn and its matrix kernels (gemm, pulp);
+# unoptimised it is about 20x slower (measured: 15 s instead of 1 s for 1000 Adam steps on 300
+# points), which made the debug test suite take minutes. Optimise these crates and
+# jouleon-surrogate also in dev builds; the rest of the debug build is unchanged. gemm-f16 also
+# needs it for aarch64 (Android): unoptimised, its fp16 inline assembly fails to assemble
+# ("instruction requires: fullfp16") in a debug `cargo build --target aarch64-linux-android`.
+# Dependencies without debug info in dev and test builds (v2.13.0): with burn and gemm linked into
+# every test binary, a jouleon-io test binary was 304 MB
+# (78 MB without dependency debug info) and the CI runner's disk ran full (linker bus error).
+# Jouleon's own crates keep full debug info.
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.jouleon-surrogate]
+opt-level = 3
+[profile.dev.package.burn-flex]
+opt-level = 3
+[profile.dev.package.burn-autodiff]
+opt-level = 3
+[profile.dev.package.burn-backend]
+opt-level = 3
+[profile.dev.package.burn-tensor]
+opt-level = 3
+[profile.dev.package.burn-dispatch]
+opt-level = 3
+[profile.dev.package.burn-std]
+opt-level = 3
+[profile.dev.package.burn-ir]
+opt-level = 3
+[profile.dev.package.gemm]
+opt-level = 3
+[profile.dev.package.gemm-common]
+opt-level = 3
+[profile.dev.package.gemm-f32]
+opt-level = 3
+[profile.dev.package.pulp]
+opt-level = 3
+[profile.dev.package.half]
+opt-level = 3
+[profile.dev.package.num-traits]
+opt-level = 3
+[profile.dev.package.bytemuck]
+opt-level = 3
+[profile.dev.package.gemm-f16]
+opt-level = 3
+
 [package]
 name = "jouleon-ai"
 description = "Jouleon tool definitions shared by the AI assistant and the MCP server, plus LLM backend abstraction"
@@ -5,6 +80,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 readme = "README.md"
 keywords = ["power-electronics", "mcp", "llm", "tools", "assistant"]
@@ -18,7 +94,7 @@ jouleon-library = { workspace = true }
 # its behaviour do not depend on build flags; jouleon-io alone still builds without burn.
 jouleon-io = { workspace = true, features = ["surrogate"] }
 # Options and result types of the surrogate loop (SurrogateOptions, ModelKind, CheckRole).
-# Workspace crate (AGPL, like this one), no physics, no I/O.
+# Crate of the repo jouleon-io (AGPL, like this one), no physics, no I/O.
 jouleon-surrogate = { workspace = true }
 jouleon-fem2d = { workspace = true }
 serde = { workspace = true }

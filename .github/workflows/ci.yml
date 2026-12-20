@@ -1,0 +1,41 @@
+# CI of jouleon-ai (from jouleon-ci templates/ci.yml). Shared workflows pinned to the moving
+# major tag v1 of jouleon/jouleon-ci.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    uses: jouleon/jouleon-ci/.github/workflows/rust.yml@v1
+    with:
+      # Windows only on main, manual runs and PRs labelled ci:full.
+      os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest"]' }}
+      # Both crates; jouleon-llm with its local (llama.cpp, tiny GGUF test model) and cloud (mock)
+      # backends. vulkan and metal need GPU SDKs and are not built here.
+      clippy-args: --workspace --all-targets --features jouleon-llm/local,jouleon-llm/cloud
+      test-args: --workspace --features jouleon-llm/local,jouleon-llm/cloud
+  targets:
+    uses: jouleon/jouleon-ci/.github/workflows/targets.yml@v1
+    with:
+      # Both crates with default features (the web demo uses jouleon-llm without backends). The
+      # Android build with llama.cpp is checked where the app bridge links it.
+      packages: --workspace
+  msrv:
+    uses: jouleon/jouleon-ci/.github/workflows/msrv.yml@v1
+    with:
+      toolchain: "1.95"
+      check-args: --workspace --all-targets --features jouleon-llm/local,jouleon-llm/cloud
+  deny:
+    uses: jouleon/jouleon-ci/.github/workflows/deny.yml@v1
