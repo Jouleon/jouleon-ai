@@ -33,6 +33,7 @@ mod thermal2d;
 mod topology;
 mod transformer;
 mod transient2d;
+mod workspace;
 
 /// Description of a tool with a JSON schema for its input.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +76,11 @@ pub fn specs() -> Vec<ToolSpec> {
         .unwrap_or_default();
     specs.extend(topology::specs());
     specs.extend([
+        ToolSpec {
+            name: "workspace_changes_since_tag",
+            description: workspace::DESCRIPTION,
+            input_schema: workspace::schema(),
+        },
         ToolSpec {
             name: "load_profile_simulate",
             description: mission::DESCRIPTION,
@@ -1297,6 +1303,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "lifetime_estimate" => mission::lifetime_estimate(args),
         "transformer_design" => transformer::transformer_design(args),
         "measurement_chain" => measurement::measurement_chain(args),
+        "workspace_changes_since_tag" => workspace::changes_since_tag(args),
         other => Err(format!("unknown tool: {other}")),
     }
 }

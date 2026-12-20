@@ -4,6 +4,18 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-20
+
+### Added
+
+- Tool `workspace_changes_since_tag` (Git support G6, jouleon/jouleon#357): what changed in a
+  Jouleon Git workspace since a released version (readable value changes with units, commits
+  since the tag), read only, through `jouleon-vcs`. Not available on wasm32 (web demo).
+
+### Changed
+
+- Pins `jouleon-library` and `jouleon-io` 3.1.0 (record files, workspace module).
+
 ## [3.0.0] - 2026-12-20
 
 ### Changed
