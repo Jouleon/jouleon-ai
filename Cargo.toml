@@ -8,7 +8,7 @@ resolver = "2"
 members = ["jouleon-llm"]
 
 [workspace.package]
-version = "3.0.0"
+version = "3.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jouleon/jouleon-ai"
@@ -20,11 +20,13 @@ rust-version = "1.95"
 # to crates.io (stage B) a one-line change. Local work across repos: `[patch]` written by
 # `scripts/workspace.sh` in the umbrella repo jouleon/jouleon.
 jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.0.0", version = "3.0.0" }
-jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.0.0", version = "3.0.0" }
+jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.1.0", version = "3.1.0" }
 jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.0", version = "3.0.0" }
-jouleon-io = { git = "https://github.com/jouleon/jouleon-io", tag = "v3.0.0", version = "3.0.0" }
-jouleon-surrogate = { git = "https://github.com/jouleon/jouleon-io", tag = "v3.0.0", version = "3.0.0" }
-jouleon-ai = { path = ".", version = "3.0.0" }
+jouleon-io = { git = "https://github.com/jouleon/jouleon-io", tag = "v3.1.0", version = "3.1.0" }
+jouleon-surrogate = { git = "https://github.com/jouleon/jouleon-io", tag = "v3.1.0", version = "3.1.0" }
+jouleon-ai = { path = ".", version = "3.1.0" }
+# Git workspaces, read only (tool `workspace_changes_since_tag`).
+jouleon-vcs = { git = "https://github.com/jouleon/jouleon-vcs", tag = "v3.0.0", version = "3.0.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -100,3 +102,8 @@ jouleon-surrogate = { workspace = true }
 jouleon-fem2d = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+# `workspace_changes_since_tag` reads Git workspaces (Git support G6, jouleon/jouleon#357):
+# local repositories only, so without the https feature. The web demo has no file system.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jouleon-vcs = { workspace = true }
