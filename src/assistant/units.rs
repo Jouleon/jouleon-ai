@@ -16,10 +16,10 @@ use super::guard;
 
 /// Units (as [`guard::key_dimension`] names them) whose values [`engineering`] formats with an
 /// SI prefix. Not converted: °C, K, K/W, J/K, m², m³, W/m³, F/m, dimensionless (`"1"`) and keys
-/// of unknown dimension. F is not listed: no tool-result key names farads (a `_f` suffix would
-/// also match `r_f`, a resistance).
+/// of unknown dimension. F only reaches the exact keys `c_f` and `c_out_f` (3.2.0), not a `_f`
+/// suffix, which would also match `r_f`, a resistance.
 pub const ENGINEERING_UNITS: &[&str] = &[
-    "W", "V", "A", "Ω", "H", "J", "s", "Hz", "m", "T", "Ω/m", "H/m", "Ω·m", "S/m",
+    "W", "V", "A", "Ω", "H", "F", "J", "s", "Hz", "m", "T", "Ω/m", "H/m", "Ω·m", "S/m",
 ];
 
 /// SI prefixes used by [`format_engineering`]: power of ten and symbol (µ is U+00B5).
@@ -386,6 +386,7 @@ mod tests {
         ("A", Some("i_rms_a")),
         ("Ω", Some("r_dc_ohm")),
         ("H", Some("l_h")),
+        ("F", Some("c_out_f")),
         ("J", Some("e_on_j")),
         ("s", Some("t_on_s")),
         ("Hz", Some("f_hz")),

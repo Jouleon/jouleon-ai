@@ -42,7 +42,8 @@ struct CompactTool {
 }
 
 /// The compact set, chosen to answer the example prompts of both prompt files with the
-/// smallest schemas (#287; description and schema text together below 24 000 bytes):
+/// smallest schemas (#287; description and schema text together below 26 500 bytes, 24 000
+/// before the L/C tools of 3.2.0):
 ///
 /// - `list_components`, `get_component`: the component library (never invent datasheet
 ///   values).
@@ -63,6 +64,10 @@ struct CompactTool {
 ///   parameters and objective; the project's load profile) and to the standalone designer
 ///   with round wire and a buck or triangle current.
 /// - `propose_component`: the app's datasheet import.
+/// - `lc_from_parameters`, `converter_filter_design` (3.2.0): L from a core (A_e, l_e, μ_r, gap)
+///   or A_L and C of a plate capacitor; L and C_out of a buck, boost or flyback from ripple
+///   targets. The wire, coax, microstrip and DC-bias models and the push-pull and full-bridge
+///   filters are in the full set only.
 ///
 /// Left out ([`ToolSet::Full`] only): the schematic tools (a small model cannot author a
 /// schematic object), `simulate_mission`, `rainflow`, `lifetime_estimate`,
@@ -86,6 +91,8 @@ pub const COMPACT_TOOLS: &[&str] = &[
     "optimize_design",
     "load_profile_simulate",
     "magnetics_design",
+    "lc_from_parameters",
+    "converter_filter_design",
 ];
 
 /// Compact description of the `project` argument (the full one lists every format version).
@@ -382,6 +389,71 @@ const COMPACT: &[CompactTool] = &[
         require: &[],
         describe: &[],
     },
+    CompactTool {
+        name: "lc_from_parameters",
+        description: "Inductance l_h (H) or capacitance c_f (F) from physical parameters. \
+                      core: a_e, l_e, mu_r, l_g with turns -> l_h; target_l alone -> turns; \
+                      both -> gap l_g_m. inductance_factor: a_l with turns or target_l. \
+                      plate: area, gap, eps_r, layers. Units: m, m², H, F.",
+        drop: &[
+            "fringing_window",
+            "length",
+            "radius",
+            "spacing",
+            "r_inner",
+            "r_outer",
+            "current",
+            "width",
+            "height",
+            "c_nominal",
+            "v_dc",
+            "derating_v",
+            "derating_ratio",
+            "tan_delta",
+            "f",
+        ],
+        drop_enum: &[
+            ("model", "round_wire"),
+            ("model", "wire_pair"),
+            ("model", "coax"),
+            ("model", "microstrip"),
+            ("model", "dc_bias"),
+        ],
+        require: &[],
+        describe: &[
+            ("model", "core, inductance_factor or plate"),
+            ("turns", "Turns, count"),
+            ("target_l", "Target inductance in H"),
+            ("a_e", "Core cross-section in m²"),
+            ("l_e", "Magnetic path length in m"),
+            ("mu_r", "Relative permeability, dimensionless"),
+            ("l_g", "Air gap in m, default 0"),
+            ("a_l", "A_L in H"),
+            ("area", "Electrode area in m²"),
+            ("gap", "Dielectric thickness in m"),
+            ("eps_r", "Relative permittivity, dimensionless"),
+            ("layers", "Layers, count"),
+        ],
+    },
+    CompactTool {
+        name: "converter_filter_design",
+        description: "Converter filter: inductance l_h (H) for a ripple i_ripple (A) or \
+                      ripple_ratio (e.g. 0.3), output capacitance c_out_f (F) for delta_v (V); \
+                      or the ripples of given l and c_out. Also duty, l_crit_h (CCM/DCM \
+                      boundary). flyback: n = N_p/N_s, l = magnetizing L. Units: V, A, H, F, Hz.",
+        drop: &["l_lk", "v_clamp", "synchronous"],
+        drop_enum: &[("topology", "push_pull"), ("topology", "full_bridge")],
+        require: &[],
+        describe: &[
+            ("f_sw", "Switching frequency in Hz"),
+            ("i_ripple", "Peak-to-peak ripple in A"),
+            ("ripple_ratio", "Ripple over the DC current, dimensionless"),
+            ("l", "Given inductance in H"),
+            ("delta_v", "Output voltage ripple in V"),
+            ("c_out", "Given output capacitance in F"),
+            ("n", "Turns ratio, dimensionless (flyback)"),
+        ],
+    },
 ];
 
 impl ToolSet {
@@ -612,7 +684,12 @@ mod tests {
         }
         // Small enough for a 4k to 8k token context next to the conversation.
         assert!(size(&compact) * 3 < size(&full), "{}", size(&compact));
-        assert!(size(&compact) < 24_000, "{}", size(&compact));
+        // 26 500 since 3.2.0 (was 24 000, #287): lc_from_parameters and
+        // converter_filter_design (L and C from parameters, asked for on Android with Gemini
+        // Nano) add about 2 300 bytes, pruned to the core / A_L / plate models and the buck,
+        // boost and flyback filters. About 7 500 tokens, leaving more than 4 500 of the local
+        // backend's 12 288-token context for the conversation.
+        assert!(size(&compact) < 26_500, "{}", size(&compact));
         // Templates that need a dropped property are not offered.
         let rl = compact
             .iter()
