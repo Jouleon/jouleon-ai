@@ -27,6 +27,7 @@ mod magnetics;
 mod measurement;
 mod mission;
 mod optimizer;
+mod passives;
 mod probe;
 mod schematic;
 mod thermal2d;
@@ -130,6 +131,16 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "measurement_chain",
             description: measurement::DESCRIPTION,
             input_schema: measurement::input_schema(),
+        },
+        ToolSpec {
+            name: "lc_from_parameters",
+            description: passives::LC_DESCRIPTION,
+            input_schema: passives::lc_schema(),
+        },
+        ToolSpec {
+            name: "converter_filter_design",
+            description: passives::FILTER_DESCRIPTION,
+            input_schema: passives::filter_schema(),
         },
     ]);
     specs
@@ -1303,6 +1314,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "lifetime_estimate" => mission::lifetime_estimate(args),
         "transformer_design" => transformer::transformer_design(args),
         "measurement_chain" => measurement::measurement_chain(args),
+        "lc_from_parameters" => passives::lc_from_parameters(args),
+        "converter_filter_design" => passives::converter_filter_design(args),
         "workspace_changes_since_tag" => workspace::changes_since_tag(args),
         other => Err(format!("unknown tool: {other}")),
     }

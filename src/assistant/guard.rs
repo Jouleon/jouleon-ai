@@ -239,6 +239,12 @@ pub fn key_dimension(key: &str) -> Option<&'static str> {
         ("porosity", "1"),
         ("mu_r", "1"),
         ("eps_r", "1"),
+        // Capacitances of lc_from_parameters and converter_filter_design (3.2.0); a general
+        // `_f` suffix would also match `r_f`.
+        ("c_f", "F"),
+        ("c_out_f", "F"),
+        ("eps_eff", "1"),
+        ("ripple_ratio", "1"),
         ("iterations", "1"),
         // Names whose last part only looks like a unit suffix (magnetics and transformer
         // designer, IGBT energy scaling), v2.12.0 review findings 3 and 5.
