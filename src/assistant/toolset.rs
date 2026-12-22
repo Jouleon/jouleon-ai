@@ -95,6 +95,10 @@ pub const COMPACT_TOOLS: &[&str] = &[
     "converter_filter_design",
 ];
 
+/// Tools of the compact set that `app_new_project` replaces when the assistant operates the app:
+/// it starts the converter as a project and returns the same losses and temperatures.
+pub const REPLACED_BY_APP: [&str; 3] = ["buck_losses", "half_bridge_losses", "b6_losses"];
+
 /// Compact description of the `project` argument (the full one lists every format version).
 const PROJECT_DESCRIPTION: &str = "Jouleon project as JSON object (format_version, parts, \
                                    thermal, study), passed unchanged; numbers in SI units";
@@ -486,6 +490,21 @@ impl ToolSet {
         }
     }
 
+    /// The app actions ([`crate::app_actions::app_specs`]) and the tools of
+    /// [`ToolSet::specs`], for an assistant that operates the app.
+    ///
+    /// The compact set leaves out [`REPLACED_BY_APP`]: a small model then has one way to answer
+    /// a question about a converter, and the text stays within the size limit of the set.
+    pub fn specs_with_app(self) -> Vec<ToolSpec> {
+        let mut specs = crate::app_actions::app_specs();
+        specs.extend(
+            self.specs()
+                .into_iter()
+                .filter(|s| self == ToolSet::Full || !REPLACED_BY_APP.contains(&s.name)),
+        );
+        specs
+    }
+
     /// True if the model may call `name` in this set.
     pub fn contains(self, name: &str) -> bool {
         match self {
@@ -597,6 +616,20 @@ mod tests {
             .flatten()
             .filter_map(Value::as_str)
             .collect()
+    }
+
+    /// With the app actions the compact set stays within the same limit as without them.
+    #[test]
+    fn compact_set_with_app_actions_keeps_the_size_limit() {
+        let specs = ToolSet::Compact.specs_with_app();
+        assert!(size(&specs) < 26_500, "{}", size(&specs));
+        for name in REPLACED_BY_APP {
+            assert!(ToolSet::Compact.contains(name), "{name}");
+            assert!(!specs.iter().any(|s| s.name == name), "{name}");
+        }
+        assert!(specs.iter().any(|s| s.name == "app_new_project"));
+        let full = ToolSet::Full.specs_with_app();
+        assert!(full.iter().any(|s| s.name == "buck_losses"));
     }
 
     #[test]

@@ -13,7 +13,9 @@
 // The nested JSON schemas of the circuit tools need more than the default 128.
 #![recursion_limit = "256"]
 
+pub mod app_actions;
 pub mod assistant;
+pub mod commands;
 pub mod reference;
 pub mod tools;
 

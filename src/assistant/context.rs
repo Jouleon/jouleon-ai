@@ -90,23 +90,47 @@ fn members(v: &Value) -> String {
         .join(", ")
 }
 
+/// Beginning of [`project_summary`] in English and German.
+const SUMMARY_START_EN: &str = "Open project in Jouleon: ";
+const SUMMARY_START_DE: &str = "In Jouleon geöffnetes Projekt: ";
+
+/// Splits a system prompt of the assistant before its [`project_summary`]: the part that stays
+/// the same and the one that changes with the project (empty without a project). A backend that
+/// evaluates a prompt from its first changed token on puts the long tool list between the two.
+pub fn split_project_summary(system: &str) -> (&str, &str) {
+    let start = [SUMMARY_START_EN, SUMMARY_START_DE]
+        .iter()
+        .filter_map(|s| system.find(&format!("\n\n{s}")))
+        .min();
+    match start {
+        Some(i) => (&system[..i], &system[i + 2..]),
+        None => (system, ""),
+    }
+}
+
 /// The summary of the open project for the system prompt, at most
 /// [`PROJECT_SUMMARY_MAX_CHARS`] characters: name and format version, study type and its
 /// scalar settings (operating point as written, SI units), parts with their library ids,
 /// thermal setup, embedded components, and how to evaluate it.
 pub fn project_summary(ctx: &ToolContext, language: Language) -> Option<String> {
+    summary(ctx, language, false)
+}
+
+/// [`project_summary`]; with `app` the assistant operates the app, and the last line names the
+/// app actions for the open project.
+pub(super) fn summary(ctx: &ToolContext, language: Language, app: bool) -> Option<String> {
     let p = ctx.project.as_ref()?;
     let mut lines = Vec::new();
     let name = p.get("name").and_then(scalar).unwrap_or_default();
     let version = p.get("format_version").and_then(scalar).unwrap_or_default();
     lines.push(match language {
         Language::English => format!(
-            "Open project in Jouleon: \"{}\" (format_version {version}). Its numbers are in SI \
+            "{SUMMARY_START_EN}\"{}\" (format_version {version}). Its numbers are in SI \
              units (V, A, H, Hz, °C, K/W).",
             clip(&name, 120)
         ),
         Language::German => format!(
-            "In Jouleon geöffnetes Projekt: \"{}\" (format_version {version}). Seine Zahlen \
+            "{SUMMARY_START_DE}\"{}\" (format_version {version}). Seine Zahlen \
              sind in SI-Einheiten (V, A, H, Hz, °C, K/W).",
             clip(&name, 120)
         ),
@@ -176,6 +200,14 @@ pub fn project_summary(ctx: &ToolContext, language: Language) -> Option<String> 
         lines.push(format!("sections: {}", sections.join(", ")));
     }
     let how = match language {
+        Language::English if app => {
+            "This project is open in the app: app_calculate runs it, app_change_project changes \
+             it (keys as above)."
+        }
+        Language::German if app => {
+            "Dieses Projekt ist in der App offen: app_calculate rechnet es, app_change_project \
+             ändert es (Schlüssel wie oben)."
+        }
         Language::English => {
             "To evaluate or check this project, call evaluate_project or validate_project \
              without the project argument (also load_profile_simulate, magnetics_design, \
@@ -231,6 +263,20 @@ mod tests {
         assert!(project_summary(&ToolContext::default(), Language::English).is_none());
         let de = project_summary(&ctx, Language::German).unwrap();
         assert!(de.contains("ohne das Argument project"), "{de}");
+    }
+
+    #[test]
+    fn a_system_prompt_splits_before_the_summary() {
+        let ctx = ToolContext::with_project(project()).unwrap();
+        for language in [Language::English, Language::German] {
+            let summary = project_summary(&ctx, language).unwrap();
+            let rules = language.system_prompt();
+            assert_eq!(
+                split_project_summary(&format!("{rules}\n\n{summary}")),
+                (rules, summary.as_str())
+            );
+            assert_eq!(split_project_summary(rules), (rules, ""));
+        }
     }
 
     #[test]

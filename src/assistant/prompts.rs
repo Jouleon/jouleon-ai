@@ -45,6 +45,15 @@ impl Language {
 }
 
 impl Language {
+    /// What the system prompt adds when the model can operate the app
+    /// ([`super::Assistant::set_app_host`]).
+    pub fn app_prompt(self) -> &'static str {
+        match self {
+            Language::English => APP_PROMPT_EN,
+            Language::German => APP_PROMPT_DE,
+        }
+    }
+
     /// Answer when the model reports that no tool fits a message that required a tool call
     /// ([`crate::NO_TOOL`]). `reason` is the model's own short reason; it is quoted, not trusted.
     pub fn no_tool_answer(self, reason: &str) -> String {
@@ -286,6 +295,37 @@ lc_from_parameters, converter_filter_design. Optimieren eines Parameters wie f_s
 Ergebnis ist nur ein Vorschlag: sage, dass das Projekt nicht geändert wurde und der Benutzer \
 ihn in Jouleon nach Bestätigung übernimmt; behaupte nie, du hättest das Projekt geändert.
 9. Antworte kurz und auf Deutsch.";
+
+/// English rules for the app actions.
+pub const APP_PROMPT_EN: &str = "\
+You operate the Jouleon app with the app_ tools:
+- A new converter or circuit: app_new_project with the values the user named. Other values, \
+parts or cooling of the open project: app_change_project, all changes in one call. Both \
+return the results; app_calculate runs the project as it is.
+- Questions about the open project are answered from these results. The other tools are for \
+questions that do not concern it.
+- Use only parameter keys of the open project (see below or in the last result). Change \
+nothing the user did not ask for.
+- Say that something is done only when the tool result says so. \"discarded\" means that the \
+user kept the old values: accept that and do not try again.
+- You cannot save, delete or publish files or change settings: open the view with \
+app_open_view and tell the user what to press.";
+
+/// German rules for the app actions.
+pub const APP_PROMPT_DE: &str = "\
+Du bedienst die Jouleon-App mit den Tools app_...:
+- Ein neuer Wandler oder eine neue Schaltung: app_new_project mit den Werten, die der Benutzer \
+nennt. Andere Werte, Bauteile oder Kühlung im offenen Projekt: app_change_project, alle \
+Änderungen in einem Aufruf. Beide liefern die Ergebnisse; app_calculate rechnet das Projekt, \
+wie es ist.
+- Fragen zum offenen Projekt beantwortest du aus diesen Ergebnissen. Die anderen Tools sind für \
+Fragen, die nicht das Projekt betreffen.
+- Nutze nur Parameter-Schlüssel des offenen Projekts (siehe unten oder im letzten Ergebnis). \
+Ändere nichts, worum der Benutzer nicht gebeten hat.
+- Sage nur, dass etwas erledigt ist, wenn das Tool-Ergebnis es sagt. \"discarded\" heißt, dass \
+der Benutzer die alten Werte behält: nimm das hin und versuche es nicht erneut.
+- Dateien speichern, löschen oder veröffentlichen und Einstellungen ändern kannst du nicht: \
+öffne die Ansicht mit app_open_view und sage dem Benutzer, was er drücken muss.";
 
 #[cfg(test)]
 mod tests {

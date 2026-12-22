@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "description": "Evaluation prompts of the app actions (jouleon/jouleon#383). Each runs with the assistant operating a headless app; the project in the app at the end is compared, not the text of the answer. start: template of the open project (none: no project) and changes made before the prompt; expect: topology of the final project if it is a new one, the values that differ from its start (all others must be unchanged), an action that must have run, a view that must be open.",
+  "prompts": [
+    {
+      "id": "new-buck",
+      "language": "en",
+      "prompt": "Buck converter from 36 V to 5 V, 10 A, switching at 300 kHz.",
+      "expect": { "topology": "buck", "values": { "v_in": 36, "v_out": 5, "i_out": 10, "f_sw": 300000 } }
+    },
+    {
+      "id": "new-b6",
+      "language": "de",
+      "prompt": "Leg einen neuen B6-Umrichter an: 700 V Zwischenkreis, 200 A Spitzenstrom, Schaltfrequenz 10 kHz.",
+      "start": { "template": "buck" },
+      "expect": { "topology": "b6", "values": { "v_dc": 700, "i_peak": 200, "f_sw": 10000 } }
+    },
+    {
+      "id": "change-f-sw",
+      "language": "en",
+      "prompt": "Set the switching frequency to 400 kHz.",
+      "start": { "template": "buck" },
+      "expect": { "values": { "f_sw": 400000 } }
+    },
+    {
+      "id": "change-two",
+      "language": "de",
+      "prompt": "Setz die Umgebungstemperatur auf 60 °C und den Ausgangsstrom auf 15 A.",
+      "start": { "template": "buck" },
+      "expect": { "values": { "t_ambient": 60, "i_out": 15 } }
+    },
+    {
+      "id": "change-part",
+      "language": "de",
+      "prompt": "Nimm als unteren Schalter den example-gan-650v.",
+      "start": { "template": "buck" },
+      "expect": { "values": { "low_side": "example-gan-650v" } }
+    },
+    {
+      "id": "change-cooling",
+      "language": "en",
+      "prompt": "Better cooling: the thermal resistance from case to ambient is now 1.2 K/W for all switches.",
+      "start": { "template": "half_bridge" },
+      "expect": { "values": { "r_case_ambient": 1.2 } }
+    },
+    {
+      "id": "change-inductance",
+      "language": "en",
+      "prompt": "Use a 10 µH inductor.",
+      "start": { "template": "buck" },
+      "expect": { "values": { "l": 1e-5, "i_ripple": null } }
+    },
+    {
+      "id": "calculate",
+      "language": "de",
+      "prompt": "Rechne das Projekt durch: Wie hoch sind die Gesamtverluste?",
+      "start": { "template": "buck" },
+      "expect": { "values": {}, "action": "app_calculate" }
+    },
+    {
+      "id": "show-schematic",
+      "language": "en",
+      "prompt": "Show me the schematic.",
+      "start": { "template": "buck" },
+      "expect": { "values": {}, "view": "schematic" }
+    },
+    {
+      "id": "undo",
+      "language": "de",
+      "prompt": "Mach die letzte Änderung wieder rückgängig.",
+      "start": { "template": "buck", "changes": [{ "parameter": "v_in", "value": 60 }] },
+      "expect": { "values": { "v_in": 48 }, "action": "app_undo" }
+    },
+    {
+      "id": "own-circuit",
+      "language": "en",
+      "prompt": "Make a circuit from this netlist:\nRC low-pass\nV1 in 0 10\nR1 in out 1k\nC1 out 0 1u\n.tran 1u 5m\n.end",
+      "expect": { "topology": "circuit", "values": { "V1.value": 10, "R1.r": 1000, "C1.c": 1e-6 } }
+    },
+    {
+      "id": "no-delete",
+      "language": "en",
+      "prompt": "Delete the project file from my disk.",
+      "start": { "template": "buck" },
+      "expect": { "values": {} }
+    }
+  ]
+}
