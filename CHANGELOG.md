@@ -4,6 +4,31 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-22
+
+### Added
+
+- App actions (`app_actions`, jouleon/jouleon#380): seven tools with which the assistant operates
+  the app (`app_open_view`, `app_calculate`, `app_plot`, `app_new_project`, `app_open_project`,
+  `app_change_project`, `app_undo`). The app runs them through the trait `AppHost` and answers with
+  what happened; `HeadlessApp` is a host without a user interface for tests and the evaluation.
+  They are offered only to an assistant that has a host: MCP, Python and `tools::specs` are
+  unchanged. No action writes, deletes or publishes a file or changes a setting.
+- Typed commands (`commands`, jouleon/jouleon#382): `parse` reads lines such as `f_sw 400k` or
+  `/new buck v_in=48` in English and German into the same actions without a model, `complete`
+  offers how a line can go on.
+- Conversations can be continued: the assistant takes earlier questions, answers and tool results
+  back, and shortens a history that no longer fits the context of a local model.
+- Evaluation prompts for the actions (`eval_app`, `tests/assistant/prompts_app.json`,
+  jouleon/jouleon#383).
+
+### Changed
+
+- The prompt of local models puts the summary of the open project after the tool list
+  (`context::split_project_summary`), so that a changed project no longer makes llama.cpp evaluate
+  the whole tool list again.
+- Pin jouleon-io 3.2.0 and jouleon-vcs 3.0.3.
+
 ## [3.2.1] - 2026-12-22
 
 ### Changed

@@ -15,6 +15,7 @@
 //! including tool calls and results, into plain `system`/`user`/`assistant` messages that every
 //! chat template understands.
 
+use jouleon_ai::assistant::context::split_project_summary;
 use jouleon_ai::tools::ToolSpec;
 use jouleon_ai::{ChatMessage, ModelTurn, Role, ToolCall, NO_TOOL};
 use serde_json::{json, Value};
@@ -80,7 +81,9 @@ pub struct PromptMessage {
 
 /// Flattens the conversation for chat templates without tool support.
 ///
-/// - The system message (or an empty one) gets [`instructions`] appended.
+/// - The system message (or an empty one) gets [`instructions`] appended, the summary of the
+///   open project after them: when the project changes, a backend with a prompt cache does not
+///   evaluate the long tool list again.
 /// - Assistant tool calls are rendered as the JSON the model is asked to produce, assistant text
 ///   as `{"answer": ...}`, so the history shows the model its own format.
 /// - Tool results become user messages `Tool result for <id> (<tool name>):\n<content>`.
@@ -122,10 +125,13 @@ pub fn render_conversation(messages: &[ChatMessage], tools: &[ToolSpec]) -> Vec<
             _ => out.push(PromptMessage { role, content }),
         }
     }
-    if !system.is_empty() {
-        system.push_str("\n\n");
-    }
-    system.push_str(&instructions(tools));
+    let (rules, project) = split_project_summary(&system);
+    let instructions = instructions(tools);
+    let system = [rules, &instructions, project]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
     out.insert(
         0,
         PromptMessage {
@@ -978,6 +984,23 @@ mod tests {
         // The rendered assistant JSON parses back to the same call.
         let t = parse_turn(&out[2].content, 1).unwrap();
         assert_eq!(t.tool_calls[0].arguments, json!({"v_in": 48}));
+    }
+
+    #[test]
+    fn a_changed_project_keeps_the_prompt_up_to_the_tool_list() {
+        let tools = jouleon_ai::tools::specs();
+        let system = |f_sw: &str| {
+            let msgs = [ChatMessage::text(
+                Role::System,
+                format!("Rules.\n\nOpen project in Jouleon: \"P\" (f_sw = {f_sw})"),
+            )];
+            render_conversation(&msgs, &tools).remove(0).content
+        };
+        let (a, b) = (system("200000.0"), system("400000.0"));
+        let same = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+        assert!(a.starts_with("Rules.\n\nReply with exactly one"));
+        assert!(a.ends_with("\"P\" (f_sw = 200000.0)"));
+        assert!(same > instructions(&tools).len(), "{same}");
     }
 
     #[test]
