@@ -140,3 +140,31 @@ fn compact_magnetics_losses_admits_the_inductor_example_with_steinmetz() {
         &args(&format!(r#""material":"example-ferrite",{steinmetz}"#))
     ));
 }
+
+/// The app actions (jouleon/jouleon#380) with the grammar of a local model: a change takes a
+/// number or a text, an unknown key is not possible.
+#[test]
+fn app_actions_fit_the_grammar() {
+    let spec = |name: &str| {
+        ToolSet::Compact
+            .specs_with_app()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap()
+    };
+    let change = spec("app_change_project");
+    assert!(accepts(
+        &change,
+        r#"{"changes":[{"parameter":"f_sw","value":400000},{"parameter":"low_side","value":"example-gan-650v"}]}"#
+    ));
+    assert!(!accepts(&change, r#"{"changes":[{"parameter":"f_sw"}]}"#));
+    assert!(accepts(
+        &spec("app_new_project"),
+        r#"{"template":"buck","values":[{"parameter":"v_in","value":36}]}"#
+    ));
+    assert!(!accepts(&spec("app_new_project"), r#"{"template":"zeta"}"#));
+    assert!(accepts(&spec("app_open_view"), r#"{"view":"schematic"}"#));
+    assert!(!accepts(&spec("app_open_view"), r#"{"view":"terminal"}"#));
+    assert!(accepts(&spec("app_calculate"), "{}"));
+    assert!(accepts(&spec("app_undo"), "{}"));
+}

@@ -81,6 +81,14 @@
 //! ([`context::project_summary`]) is appended to the system prompt, and the guard accepts
 //! numbers quoted from the project.
 //!
+//! **Operating the app** ([`Assistant::set_app_host`], jouleon/jouleon#380): with an
+//! [`AppHost`] the model can also open views, calculate, plot, start or open a project, change
+//! values and undo ([`crate::app_actions`]). The host runs the action and may ask the user
+//! first; its result is the only source for "done", never the text of the model.
+//!
+//! **Long and saved conversations** ([`Assistant::restore`], jouleon/jouleon#382): earlier turns
+//! are trimmed, oldest first, before a message that would not fit the model; see [`PastTurn`].
+//!
 //! The loop stops with an error after [`AssistantConfig::max_steps`] model turns, on a backend
 //! error, or when cancelled (observer returns `false`, or [`CancelHandle::cancel`] from another
 //! thread). The assistant is `Send`, synchronous and has no global state, so the FFI layer can
@@ -88,7 +96,9 @@
 
 pub mod context;
 pub mod eval;
+pub mod eval_app;
 pub mod guard;
+mod history;
 mod prompts;
 mod schema;
 mod scripted;
@@ -101,10 +111,12 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 pub use guard::UnverifiedNumber;
+pub use history::{PastTurn, COMPACT_HISTORY_CHARS, FULL_HISTORY_CHARS};
 pub use prompts::{Language, SYSTEM_PROMPT_DE, SYSTEM_PROMPT_EN};
 pub use scripted::{ScriptLog, ScriptedBackend, ScriptedRequest, ScriptedTurn, TurnFn};
-pub use toolset::{ToolSet, COMPACT_TOOLS};
+pub use toolset::{ToolSet, COMPACT_TOOLS, REPLACED_BY_APP};
 
+use crate::app_actions::{is_app_action, AppAction, AppHost};
 use crate::tools::{self, ToolContext, ToolSpec};
 use crate::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Role, ToolCall, NO_TOOL};
 
@@ -337,6 +349,14 @@ pub struct Assistant {
     messages: Vec<ChatMessage>,
     cancel: CancelHandle,
     context: ToolContext,
+    host: Option<Arc<dyn AppHost>>,
+    /// Index in `messages` of the user message of every finished turn.
+    turn_starts: Vec<usize>,
+    /// Length of `messages` after the last finished turn.
+    finished: usize,
+    /// Tool results and user messages that left the conversation, sources for the guard.
+    archive: Vec<(Role, String)>,
+    history_limit: usize,
 }
 
 impl Assistant {
@@ -344,15 +364,50 @@ impl Assistant {
     pub fn new(backend: Box<dyn LlmBackend>, config: AssistantConfig) -> Self {
         let specs = config.tool_set.specs();
         let mut a = Self {
+            history_limit: history::default_limit(config.tool_set),
+            turn_starts: Vec::new(),
+            finished: 0,
+            archive: Vec::new(),
             backend,
             config,
             specs,
             messages: Vec::new(),
             cancel: CancelHandle::default(),
             context: ToolContext::default(),
+            host: None,
         };
         a.reset();
         a
+    }
+
+    /// Lets the model operate the app: with a `host` the app actions
+    /// ([`crate::app_actions::app_specs`]) are offered next to the tools and the system prompt
+    /// says how to use them; `None` takes them away again. The conversation is kept.
+    ///
+    /// The host's project ([`AppHost::project`]) becomes the open project after every action,
+    /// so a later tool call of the same turn works with the changed project.
+    pub fn set_app_host(&mut self, host: Option<Arc<dyn AppHost>>) {
+        self.host = host;
+        self.refresh();
+    }
+
+    /// Rebuilds the offered tools and the system message for the current project and host.
+    fn refresh(&mut self) {
+        let specs = match self.host {
+            Some(_) => self.config.tool_set.specs_with_app(),
+            None => self.config.tool_set.specs(),
+        };
+        self.specs = match self.context.project {
+            Some(_) => context::specs_with_project(specs),
+            None => specs,
+        };
+        let prompt = self.system_prompt();
+        match self.messages.first_mut() {
+            Some(m) if m.role == Role::System => m.content = prompt,
+            _ => self
+                .messages
+                .insert(0, ChatMessage::text(Role::System, prompt)),
+        }
     }
 
     /// The backend's display name ([`LlmBackend::name`]).
@@ -388,16 +443,26 @@ impl Assistant {
     /// Clears the conversation (keeps the backend, the settings and the open project).
     pub fn reset(&mut self) {
         self.messages = vec![ChatMessage::text(Role::System, self.system_prompt())];
+        self.turn_starts.clear();
+        self.finished = self.messages.len();
+        self.archive.clear();
     }
 
     /// The system prompt: the one of the language, plus the project summary when a project
     /// is open.
     fn system_prompt(&self) -> String {
-        let base = self.config.language.system_prompt();
-        match context::project_summary(&self.context, self.config.language) {
-            Some(summary) => format!("{base}\n\n{summary}"),
-            None => base.to_string(),
+        let mut prompt = self.config.language.system_prompt().to_string();
+        if self.host.is_some() {
+            prompt.push_str("\n\n");
+            prompt.push_str(self.config.language.app_prompt());
         }
+        if let Some(summary) =
+            context::summary(&self.context, self.config.language, self.host.is_some())
+        {
+            prompt.push_str("\n\n");
+            prompt.push_str(&summary);
+        }
+        prompt
     }
 
     /// Sets (or with `None` clears) the project open in the app, the JSON object of a
@@ -409,22 +474,11 @@ impl Assistant {
     /// embedded `components` section is malformed. The project itself is checked by the tools
     /// when the model calls them (a tool error then names the problem).
     pub fn set_project(&mut self, project: Option<Value>) -> Result<(), String> {
-        let (context, specs) = match project {
-            Some(p) => (
-                ToolContext::with_project(p)?,
-                context::specs_with_project(self.config.tool_set.specs()),
-            ),
-            None => (ToolContext::default(), self.config.tool_set.specs()),
+        self.context = match project {
+            Some(p) => ToolContext::with_project(p)?,
+            None => ToolContext::default(),
         };
-        self.context = context;
-        self.specs = specs;
-        let prompt = self.system_prompt();
-        match self.messages.first_mut() {
-            Some(m) if m.role == Role::System => m.content = prompt,
-            _ => self
-                .messages
-                .insert(0, ChatMessage::text(Role::System, prompt)),
-        }
+        self.refresh();
         Ok(())
     }
 
@@ -466,10 +520,13 @@ impl Assistant {
         observer: &mut dyn FnMut(AssistantEvent) -> bool,
     ) -> Result<AssistantAnswer, AssistantError> {
         self.cancel.reset();
-        let rollback = self.messages.len();
+        self.finished = self.messages.len();
+        self.trim_history();
         let result = self.run_steps(user_text, observer);
         match result {
             Ok(answer) => {
+                self.turn_starts.push(self.finished);
+                self.finished = self.messages.len();
                 observer(AssistantEvent::Answer {
                     text: answer.text.clone(),
                     unverified_numbers: answer.unverified_numbers.clone(),
@@ -477,7 +534,7 @@ impl Assistant {
                 Ok(answer)
             }
             Err(e) => {
-                self.messages.truncate(rollback);
+                self.messages.truncate(self.finished);
                 observer(AssistantEvent::Error(e.clone()));
                 Err(e)
             }
@@ -513,20 +570,29 @@ impl Assistant {
                 ..self.config.generate
             };
             require_tool = false;
-            let cancel = &self.cancel;
-            let turn = self
-                .backend
-                .next_turn(&self.messages, &self.specs, &options, &mut |t: &str| {
-                    if cancel.is_cancelled() || !observer(AssistantEvent::Token(t.to_string())) {
-                        cancel.cancel();
-                        return false;
-                    }
-                    true
-                })
-                .map_err(|e| match e {
-                    LlmError::Cancelled => AssistantError::Cancelled,
-                    e => AssistantError::Backend(e),
-                })?;
+            let turn = loop {
+                let cancel = &self.cancel;
+                let turn = self.backend.next_turn(
+                    &self.messages,
+                    &self.specs,
+                    &options,
+                    &mut |t: &str| {
+                        if cancel.is_cancelled() || !observer(AssistantEvent::Token(t.to_string()))
+                        {
+                            cancel.cancel();
+                            return false;
+                        }
+                        true
+                    },
+                );
+                match turn {
+                    Ok(turn) => break turn,
+                    Err(LlmError::Cancelled) => return Err(AssistantError::Cancelled),
+                    // Earlier turns make room (nothing was generated yet).
+                    Err(LlmError::ContextOverflow { .. }) if self.shorten_history() => {}
+                    Err(e) => return Err(AssistantError::Backend(e)),
+                }
+            };
             if self.cancel.is_cancelled() {
                 return Err(AssistantError::Cancelled);
             }
@@ -696,7 +762,7 @@ impl Assistant {
 
     /// Runs one tool call (if it is in the tool set) and reports it to the observer.
     fn execute(
-        &self,
+        &mut self,
         call: ToolCall,
         observer: &mut dyn FnMut(AssistantEvent) -> bool,
     ) -> Result<ToolCallRecord, AssistantError> {
@@ -709,7 +775,18 @@ impl Assistant {
         {
             return Err(AssistantError::Cancelled);
         }
-        let result = if self.specs.iter().any(|s| s.name == call.name) {
+        let offered = self.specs.iter().any(|s| s.name == call.name);
+        let result = if let (true, true, Some(host)) =
+            (offered, is_app_action(&call.name), self.host.clone())
+        {
+            let result = AppAction::parse(&call.name, &call.arguments).and_then(|a| host.run(a));
+            if result.is_ok() {
+                // A project the tools cannot read stays out of the context; the action itself
+                // has happened.
+                let _ = self.set_project(host.project());
+            }
+            result
+        } else if offered {
             tools::call_with(&call.name, &call.arguments, &self.context)
         } else {
             let names: Vec<&str> = self.specs.iter().map(|s| s.name).collect();
@@ -737,13 +814,20 @@ impl Assistant {
     }
 
     /// Guard over the whole conversation: tool results as the model saw them, user messages,
-    /// and the open project (read like a tool result: dimensions from its keys).
+    /// and the open project (read like a tool result: dimensions from its keys). Messages that
+    /// were trimmed count as well.
     fn check_numbers(&self, answer: &str) -> Vec<UnverifiedNumber> {
         let of = |role: Role| -> Vec<&str> {
             self.messages
                 .iter()
                 .filter(|m| m.role == role)
                 .map(|m| m.content.as_str())
+                .chain(
+                    self.archive
+                        .iter()
+                        .filter(|(r, _)| *r == role)
+                        .map(|(_, text)| text.as_str()),
+                )
                 .collect()
         };
         let project = self.context.project.as_ref().map(Value::to_string);

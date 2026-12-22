@@ -95,6 +95,12 @@ fn members(v: &Value) -> String {
 /// scalar settings (operating point as written, SI units), parts with their library ids,
 /// thermal setup, embedded components, and how to evaluate it.
 pub fn project_summary(ctx: &ToolContext, language: Language) -> Option<String> {
+    summary(ctx, language, false)
+}
+
+/// [`project_summary`]; with `app` the assistant operates the app, and the last line names the
+/// app actions for the open project.
+pub(super) fn summary(ctx: &ToolContext, language: Language, app: bool) -> Option<String> {
     let p = ctx.project.as_ref()?;
     let mut lines = Vec::new();
     let name = p.get("name").and_then(scalar).unwrap_or_default();
@@ -176,6 +182,14 @@ pub fn project_summary(ctx: &ToolContext, language: Language) -> Option<String> 
         lines.push(format!("sections: {}", sections.join(", ")));
     }
     let how = match language {
+        Language::English if app => {
+            "This project is open in the app: app_calculate runs it, app_change_project changes \
+             it (keys as above)."
+        }
+        Language::German if app => {
+            "Dieses Projekt ist in der App offen: app_calculate rechnet es, app_change_project \
+             ändert es (Schlüssel wie oben)."
+        }
         Language::English => {
             "To evaluate or check this project, call evaluate_project or validate_project \
              without the project argument (also load_profile_simulate, magnetics_design, \
