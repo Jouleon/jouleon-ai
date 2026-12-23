@@ -398,7 +398,8 @@ fn with_title_line(netlist: String) -> String {
 }
 
 /// The document of a new project, with the values that differ from the template's defaults
-/// (none for a netlist). `library` is the user's component library.
+/// (none for a netlist). Without a `name` a template with other values than the defaults gets the
+/// name of its kind (`"Buck"`). `library` is the user's component library.
 pub fn new_document(
     source: &NewProject,
     name: Option<&str>,
@@ -419,8 +420,18 @@ pub fn new_document(
             changes: Vec::new(),
         },
     };
+    let named = outcome.changes.iter().any(|c| c.parameter == "name");
     if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
         outcome.document.project.name = n.into();
+    } else if let (NewProject::Template { topology, .. }, false, false) =
+        (source, outcome.changes.is_empty(), named)
+    {
+        // "Buck 48→12 V, 20 A" tells the default values, which are not the project's any more.
+        let words = topology.info().default_name.split(' ');
+        outcome.document.project.name = words
+            .take_while(|w| !w.starts_with(|c: char| c.is_ascii_digit()))
+            .collect::<Vec<_>>()
+            .join(" ");
     }
     Ok(outcome)
 }

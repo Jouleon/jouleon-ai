@@ -114,10 +114,27 @@ impl CommandError {
                     ("1", false) => "without unit".to_string(),
                     (u, _) => format!("in {u}"),
                 };
-                if de {
-                    format!("{parameter} braucht eine Zahl {unit}, nicht „{value}“.")
-                } else {
-                    format!("{parameter} needs a number {unit}, not \"{value}\".")
+                let start = value.trim_start_matches(['-', '+']);
+                let end = start
+                    .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+                    .unwrap_or(start.len());
+                match (grouped(&start[..end]), de) {
+                    (false, true) => {
+                        format!("{parameter} braucht eine Zahl {unit}, nicht „{value}“.")
+                    }
+                    (false, false) => {
+                        format!("{parameter} needs a number {unit}, not \"{value}\".")
+                    }
+                    (true, true) => format!(
+                        "{parameter}: „{value}“ ist mehrdeutig. Tausender bitte ohne Trennzeichen \
+                         schreiben (200000 oder 200k), drei Nachkommastellen mit einer Null \
+                         dahinter (48,1250)."
+                    ),
+                    (true, false) => format!(
+                        "{parameter}: \"{value}\" is ambiguous. Write thousands without a \
+                         separator (200000 or 200k) and three decimals with a zero behind them \
+                         (48.1250)."
+                    ),
                 }
             }
             Self::Other(m) => m.clone(),
@@ -393,11 +410,24 @@ fn value(
     }
 }
 
+/// True for digits that may be grouped by thousands: `200.000`, `12,500`, `1,000,000`. The same
+/// text can mean 200 in one country and 200 000 in another.
+fn grouped(digits: &str) -> bool {
+    let mut parts = digits.split(['.', ',']);
+    let head = parts.next().unwrap_or_default();
+    let mut groups = parts.peekable();
+    (1..=3).contains(&head.len())
+        && !head.starts_with('0')
+        && groups.peek().is_some()
+        && groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// `text` as a number in `unit`: `400k`, `400 kHz`, `4,7µ`, `0.5`, `50 %` (dimensionless),
 /// `1.5 K/W`, `55 °C`, `10mm`. `None` for anything else, also for another unit.
 ///
 /// The SI prefix scales the number by a power of ten and nothing else is computed. A lone `m`
-/// is milli, except for a length, where it is metre.
+/// is milli, except for a length, where it is metre. Digits that may be grouped by thousands
+/// (`200.000`) are refused for a unit that takes SI prefixes, unless a prefix follows (`1.234k`).
 pub fn number(text: &str, unit: &str) -> Option<f64> {
     let text = text.trim().replace('\u{2212}', "-");
     // The longest start that reads as a number; an exponent needs a digit (`2e3`).
@@ -442,7 +472,8 @@ pub fn number(text: &str, unit: &str) -> Option<f64> {
         return matches!(suffix.as_str(), "" | "°C" | "C" | "°").then_some(x);
     }
     if suffix.is_empty() || suffix == unit {
-        return Some(x);
+        let ambiguous = !unit.contains('/') && grouped(text[..end].trim_start_matches(['-', '+']));
+        return (!ambiguous).then_some(x);
     }
     let prefix = suffix.strip_suffix(unit).unwrap_or(&suffix);
     // Thermal resistances and heat capacities have compound units: no bare prefix.

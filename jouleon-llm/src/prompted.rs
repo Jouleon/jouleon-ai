@@ -271,4 +271,51 @@ mod tests {
             .unwrap_err();
         assert_eq!(e, LlmError::Backend("AICore busy".into()));
     }
+
+    /// A window of 4 000 tokens is never exceeded, by the text that really goes to the model: long
+    /// questions, several tool calls per turn, several turns. The platform reports no overflow.
+    #[test]
+    fn a_small_window_is_never_exceeded() {
+        use jouleon_ai::app_actions::{AppAction, AppHost, HeadlessApp};
+        use jouleon_ai::assistant::{Assistant, AssistantConfig, Language};
+        use std::sync::{Arc, Mutex};
+
+        const TOKENS: u32 = 4_000;
+        let app = Arc::new(HeadlessApp::new(None));
+        let new = AppAction::parse("app_new_project", &json!({ "template": "b6" })).unwrap();
+        app.run(new).unwrap();
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let log = sizes.clone();
+        let mut calls = 0;
+        let generate = move |r: &PromptRequest| {
+            let chars = r.system.chars().count() + r.prompt.chars().count();
+            log.lock()
+                .unwrap()
+                .push(chars as f64 / 3.5 + f64::from(r.max_tokens));
+            calls += 1;
+            Ok(match calls % 4 {
+                1 => json!({ "tool": "app_change_project", "arguments": { "changes": [
+                    { "parameter": "f_sw", "value": 1e4 + f64::from(calls) } ] } }),
+                2 => json!({ "tool": "app_calculate", "arguments": {} }),
+                3 => json!({ "tool": "evaluate_project", "arguments": {} }),
+                _ => json!({ "answer": "Fertig, die Verluste stehen in den Ergebnissen. ".repeat(6) }),
+            }
+            .to_string())
+        };
+        let backend = PromptedBackend::new("local: test", Box::new(generate));
+        let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::German));
+        a.set_project(app.project()).unwrap();
+        a.set_app_host(Some(app.clone()));
+        a.fit_context(TOKENS);
+        for _ in 0..4 {
+            let question = "Stelle die Schaltfrequenz ein und rechne bitte. ".repeat(4);
+            let answer = a.run_turn(&question, &mut |_| true).unwrap();
+            assert_eq!(answer.tool_calls.len(), 3);
+            assert!(answer.tool_calls.iter().all(|c| c.result.is_ok()));
+        }
+        let sizes = sizes.lock().unwrap();
+        assert_eq!(sizes.len(), 16);
+        let largest = sizes.iter().copied().fold(0.0, f64::max);
+        assert!(largest <= f64::from(TOKENS), "{sizes:?}");
+    }
 }

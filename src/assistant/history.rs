@@ -7,7 +7,7 @@
 //! [`guard`](super::guard), so an answer that quotes an earlier result is not flagged because
 //! the result has left the conversation.
 
-use super::{Assistant, ToolSet};
+use super::{truncate_tool_result, Assistant, ToolSet};
 use crate::{ChatMessage, Role};
 
 /// Characters of earlier turns that a [`ToolSet::Compact`] conversation keeps: about 1 700
@@ -16,6 +16,16 @@ pub const COMPACT_HISTORY_CHARS: usize = 6_000;
 
 /// Characters of earlier turns that a [`ToolSet::Full`] conversation keeps, about 50 000 tokens.
 pub const FULL_HISTORY_CHARS: usize = 200_000;
+
+/// Characters per token of JSON and German text, for the estimate of a small context window. On
+/// the low side of the usual 3.5 to 4 for such text; no tokenizer of the platform model is known.
+const CHARS_PER_TOKEN: f64 = 3.5;
+/// Characters of the reply format in front of the tools (`jouleon-llm`, `protocol::instructions`).
+const REPLY_FORMAT_CHARS: usize = 700;
+/// Characters around one tool in the list (heading, "Input schema:").
+const TOOL_FRAME_CHARS: usize = 25;
+/// Characters around one message (role, "Tool result for ... (...):").
+const MESSAGE_FRAME_CHARS: usize = 60;
 
 /// One earlier turn of a saved conversation ([`Assistant::restore`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -61,6 +71,54 @@ impl Assistant {
     pub(super) fn trim_history(&mut self) {
         let end = self.messages.len();
         while self.history_chars(end) > self.history_limit && self.shorten_history() {}
+    }
+
+    /// Shortens the conversation until the next model turn fits a small context window
+    /// ([`Assistant::fit_context`]): first the earlier turns, then the tool results of the running
+    /// turn, the oldest first and the newest last. Without a small window nothing happens.
+    pub(super) fn make_room(&mut self) {
+        let Some(tokens) = self.small_context else {
+            return;
+        };
+        let reply = self.config.generate.max_tokens;
+        let limit = (f64::from(tokens.saturating_sub(reply)) * CHARS_PER_TOKEN) as usize;
+        while self.prompt_chars() > limit && self.shorten_history() {}
+        for i in self.finished.max(1)..self.messages.len() {
+            if self.prompt_chars() <= limit {
+                return;
+            }
+            let m = &mut self.messages[i];
+            if m.role != Role::Tool {
+                continue;
+            }
+            let short = truncate_tool_result(&m.content, 0);
+            if short != m.content {
+                let full = std::mem::replace(&mut m.content, short);
+                self.archive.push((Role::Tool, full));
+            }
+        }
+    }
+
+    /// Characters of the whole prompt as a model without native tool calls gets it: system
+    /// message, reply format, tools and conversation.
+    fn prompt_chars(&self) -> usize {
+        let tools: usize = self
+            .specs
+            .iter()
+            .map(|s| {
+                s.name.len()
+                    + s.description.chars().count()
+                    + s.client_input_schema().to_string().chars().count()
+                    + TOOL_FRAME_CHARS
+            })
+            .sum();
+        let end = self.messages.len();
+        let frames = end * MESSAGE_FRAME_CHARS;
+        let system = self
+            .messages
+            .first()
+            .map_or(0, |m| m.content.chars().count());
+        system + REPLY_FORMAT_CHARS + tools + self.history_chars(end) + frames
     }
 
     /// Characters of the messages after the system message and before `end`.
