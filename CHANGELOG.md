@@ -4,6 +4,21 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.0] - 2026-12-23
+
+### Added
+
+- `schematic_simulate` takes a `controller`: a Rhai script that reads voltages and currents once per
+  sampling period and sets duty cycles (closed loop). The result has its samples.
+- The assistant can put a digital controller into an own circuit and write its script
+  (`app_change_project` with `controller`, `controller.script`, …). `app_calculate` returns first,
+  last, smallest and largest value of the controller's signals.
+
+### Changed
+
+- Pin jouleon-io 4.0.0 (project format version 14), jouleon-core 3.2.0, jouleon-fem2d 3.0.2,
+  jouleon-library 3.1.2 and jouleon-vcs 3.0.6.
+
 ## [3.5.1] - 2026-12-23
 
 ### Fixed

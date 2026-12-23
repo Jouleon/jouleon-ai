@@ -5,8 +5,9 @@
 //! SPICE netlist are `jouleon_io::schematic`; the simulation is the `transient_simulate` path
 //! (`jouleon_core::circuit::Circuit::switching_transient`) on the extracted circuit.
 
-use jouleon_core::circuit::{Circuit, ElementKind, NodeId};
+use jouleon_core::circuit::{Circuit, Control, ElementKind, NodeId};
 use jouleon_io::schematic::{Diagnostic, Schematic, SchematicNetlist};
+use jouleon_io::{simulate_controlled, CircuitController, ControllerSeries, ControllerTrace};
 use serde_json::{json, Value};
 
 use super::circuit;
@@ -32,7 +33,10 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
      schematic_to_netlist) or element names. Returns the transient_simulate result \
      (samples at sample_times, optional min/max-decimated waveforms with max_points, \
      measures, switching events, final_state, step counts, warnings) plus nodes and the \
-     schematic warnings. Units: V, A, Ω, H, F, s, Hz.";
+     schematic warnings. With controller the duty cycles come from a digital controller, a Rhai \
+     script called once per sampling period (closed loop); the result then has controller: \
+     {samples, t_s, inputs, outputs, signals}, each signal with unit, first, last, min, max \
+     and values at t_s (at most 1000 evenly spaced samples). Units: V, A, Ω, H, F, s, Hz.";
 
 /// Schema of the `schematic` argument.
 fn schematic_schema() -> Value {
@@ -53,6 +57,89 @@ pub(super) fn netlist_schema() -> Value {
     })
 }
 
+/// Schema of the `controller` argument: `analysis.controller` of a project file.
+fn controller_schema() -> Value {
+    let name =
+        json!({ "type": "string", "description": "Name in the script (letters, digits, _)" });
+    json!({
+        "type": "object",
+        "description": "Digital controller that sets duty cycles while the circuit runs (the analysis.controller object of a Jouleon project)",
+        "properties": {
+            "script": {
+                "type": ["string", "array"],
+                "items": { "type": "string" },
+                "description": "Rhai source, one text or an array of lines. fn control(m, p) is called once per sample: m.<input> measured values (V, A), m.t time in s, p.<parameter>, p.t_s sampling period in s, `this` the state kept between samples; it returns a map with one duty cycle (0 to 1) per output, further numbers are recorded. Optional fn init(p) returns the start state. Example: fn init(p) { #{ i: 0.0 } } fn control(m, p) { let e = p.v_ref - m.v_out; this.i = clamp(this.i + p.ki * p.t_s * e, 0.0, 0.9); #{ duty: clamp(this.i + p.kp * e, 0.0, 0.9) } }"
+            },
+            "inputs": {
+                "type": "array", "description": "Measured signals",
+                "items": { "type": "object", "properties": {
+                    "name": name,
+                    "signal": { "type": "string", "description": "v(net) or v(net, net) in V (net label or probe name), i(element) in A" }
+                }, "required": ["name", "signal"] }
+            },
+            "outputs": {
+                "type": "array", "description": "Duty cycles",
+                "items": { "type": "object", "properties": {
+                    "name": name,
+                    "gates": { "type": "array", "items": { "type": "string" }, "description": "Names of the switches that follow it; give both switches of a phase leg (the complementary one is on for the rest of the period)" },
+                    "initial": { "type": "number", "description": "Duty cycle in 1 (0 to 1) until the first result acts; default: the duty cycle of the symbol" }
+                }, "required": ["name", "gates"] }
+            },
+            "parameters": {
+                "type": "array", "description": "Numbers the script reads as p.<name>",
+                "items": { "type": "object", "properties": {
+                    "name": name,
+                    "value": { "type": "number", "description": "Value in the unit the script expects, e.g. V, A, s or 1" }
+                }, "required": ["name", "value"] }
+            },
+            "t_sample": { "type": "number", "description": "Sampling period in s, > 0; default: the PWM period of the first gate" },
+            "t_offset": { "type": "number", "description": "Time of the first sample in s", "default": 0 },
+            "t_delay": { "type": "number", "description": "Time from a sample until its duty cycle can act in s, >= 0 (it is taken at the next start of a PWM period); default: one sampling period" }
+        },
+        "required": ["script", "inputs", "outputs"]
+    })
+}
+
+/// Largest number of samples per controller series in a result (count).
+const MAX_CONTROLLER_VALUES: usize = 1000;
+
+/// The controller's samples for a result: `values` thinned out evenly to `limit` samples (0:
+/// left out), and first, last, smallest and largest value of all samples.
+pub(crate) fn controller_json(c: &ControllerTrace, limit: usize) -> Value {
+    let every = c.times.len().div_ceil(limit.max(1)).max(1);
+    let thin = |x: &[f64]| -> Vec<f64> { x.iter().step_by(every).copied().collect() };
+    let group = |series: &[ControllerSeries]| -> Value {
+        series
+            .iter()
+            .map(|s| {
+                let v = &s.values;
+                let mut out = json!({
+                    "unit": s.unit,
+                    "first": v.first(),
+                    "last": v.last(),
+                    "min": v.iter().copied().reduce(f64::min),
+                    "max": v.iter().copied().reduce(f64::max),
+                });
+                if limit > 0 {
+                    out["values"] = json!(thin(v));
+                }
+                (s.name.clone(), out)
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    let mut out = json!({
+        "samples": c.times.len(),
+        "inputs": group(&c.inputs),
+        "outputs": group(&c.outputs),
+        "signals": group(&c.signals),
+    });
+    if limit > 0 {
+        out["t_s"] = json!(thin(&c.times));
+    }
+    out
+}
+
 /// Input schema of `schematic_simulate`: the options of `transient_simulate` with `schematic`
 /// instead of `circuit`.
 pub(super) fn simulate_schema(transient: &Value) -> Value {
@@ -60,6 +147,7 @@ pub(super) fn simulate_schema(transient: &Value) -> Value {
     if let Value::Object(p) = &mut props {
         p.remove("circuit");
         p.insert("schematic".into(), schematic_schema());
+        p.insert("controller".into(), controller_schema());
         if let Some(probes) = p.get_mut("probes") {
             probes["description"] = json!("Extra signals besides the schematic's probe symbols: kind voltage {nodes: [a, b]} gives v(a) - v(b) in V (node names as schematic_to_netlist returns them, \"0\" = ground), kind current {element} the element current n_plus -> n_minus in A");
         }
@@ -156,7 +244,26 @@ pub(super) fn schematic_simulate(args: &Value) -> Result<Value, String> {
     let n = s.to_circuit().map_err(|e| e.to_string())?;
     let probes = n.probes.iter().map(|p| (p.name.clone(), p.node)).collect();
     let nodes = n.circuit.nodes.clone();
-    let mut out = circuit::transient_of_circuit(n.circuit, args, probes)?;
+    let controller = args
+        .get("controller")
+        .filter(|c| !c.is_null())
+        .map(|c| serde_json::from_value::<CircuitController>(c.clone()))
+        .transpose()
+        .map_err(|e| format!("controller: {e}"))?;
+    let mut out = match controller.filter(|c| c.enabled) {
+        None => circuit::transient_of_circuit(n.circuit, args, probes, None)?,
+        Some(c) => circuit::transient_of_circuit(
+            n.circuit.clone(),
+            args,
+            probes,
+            Some(&|_, opts, x0| {
+                let (r, trace) =
+                    simulate_controlled(&s, &n, &c, opts, x0, &mut |_| Control::Continue)
+                        .map_err(|e| e.to_string())?;
+                Ok((r, controller_json(&trace, MAX_CONTROLLER_VALUES)))
+            }),
+        )?,
+    };
     out["nodes"] = json!(nodes);
     out["schematic_warnings"] = json!(n.warnings.iter().map(diag_json).collect::<Vec<_>>());
     Ok(out)
@@ -230,6 +337,49 @@ mod tests {
             assert!(r["samples"].get(&p.name).is_some(), "{}", p.name);
         }
         assert_eq!(r["nodes"], json!(n.circuit.nodes));
+    }
+
+    /// The controller of the tool is the one of `jouleon-io`, sample by sample; its duty cycles
+    /// replace those of the drawing.
+    #[test]
+    fn simulate_with_a_controller_is_the_closed_loop_of_the_io_crate() {
+        use jouleon_io::{new_controller, simulate_controlled, ControllerTemplate};
+        let s = Schematic::from_json(&buck().to_string()).unwrap();
+        let mut c = new_controller(&s, ControllerTemplate::Pi);
+        c.parameters[0].value = 5.0;
+        let (t_stop, dt_max) = (100e-6, 0.5e-6);
+        let args = json!({
+            "schematic": buck(), "t_stop": t_stop, "dt_max": dt_max, "controller": c,
+        });
+        let r = call("schematic_simulate", &args).unwrap();
+        let opts = jouleon_core::circuit::SwitchingOptions::new(t_stop, dt_max);
+        let n = s.to_circuit().unwrap();
+        let go = &mut |_| jouleon_core::circuit::Control::Continue;
+        let (_, t) = simulate_controlled(&s, &n, &c, &opts, None, go).unwrap();
+        let got = &r["controller"];
+        assert_eq!(got["samples"], json!(t.times.len()));
+        assert_eq!(got["t_s"], json!(t.times));
+        assert_eq!(got["outputs"]["duty"]["values"], json!(t.outputs[0].values));
+        assert_eq!(got["outputs"]["duty"]["unit"], "1");
+        assert_eq!(
+            got["inputs"]["v_out"]["last"],
+            json!(t.inputs[0].values.last())
+        );
+        assert!(got["signals"]["error"]["max"].is_number());
+
+        // The script as lines, or switched off; errors name the place.
+        let mut open = args.clone();
+        open["controller"]["enabled"] = json!(false);
+        let open = call("schematic_simulate", &open).unwrap();
+        assert!(open.get("controller").is_none());
+        assert_ne!(open["final_state"], r["final_state"]);
+        let mut bad = args;
+        bad["controller"]["script"] = json!("fn control(m, p) {\n  m.v_aus\n}");
+        let e = call("schematic_simulate", &bad).unwrap_err();
+        assert!(e.contains("line 2") && e.contains("v_aus"), "{e}");
+        bad["controller"] = json!({ "script": "x" });
+        let e = call("schematic_simulate", &bad).unwrap_err();
+        assert!(e.contains("controller") && e.contains("inputs"), "{e}");
     }
 
     #[test]
