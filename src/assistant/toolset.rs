@@ -95,6 +95,18 @@ pub const COMPACT_TOOLS: &[&str] = &[
     "converter_filter_design",
 ];
 
+/// Tools offered to a model with a small context window ([`super::Assistant::fit_context`]): the
+/// component library, one operating point of the standard topologies and the open project. Next
+/// to the app actions their text stays below 6 000 characters.
+pub const SMALL_CONTEXT_TOOLS: &[&str] = &[
+    "list_components",
+    "get_component",
+    "buck_losses",
+    "half_bridge_losses",
+    "b6_losses",
+    "evaluate_project",
+];
+
 /// Tools of the compact set that `app_new_project` replaces when the assistant operates the app:
 /// it starts the converter as a project and returns the same losses and temperatures.
 pub const REPLACED_BY_APP: [&str; 3] = ["buck_losses", "half_bridge_losses", "b6_losses"];

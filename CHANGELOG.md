@@ -4,6 +4,15 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.0] - 2026-12-23
+
+### Added
+
+- `Assistant::fit_context` for models with a small context window (jouleon/jouleon#384). Gemini
+  Nano accepts about 4 000 tokens on many phones, and the compact tool set alone needs about
+  7 000. Below `SMALL_CONTEXT_TOKENS` the model gets the app actions and `SMALL_CONTEXT_TOOLS`,
+  with shorter tool results, replies and history.
+
 ## [3.4.0] - 2026-12-23
 
 ### Added
