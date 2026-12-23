@@ -397,9 +397,12 @@ impl Assistant {
             Some(_) => self.config.tool_set.specs_with_app(),
             None => self.config.tool_set.specs(),
         };
-        self.specs = match self.context.project {
-            Some(_) => context::specs_with_project(specs),
-            None => specs,
+        // With an app the list does not depend on whether a project is open: the first project of a
+        // conversation would otherwise make a local model evaluate the whole list again.
+        self.specs = if self.host.is_some() || self.context.project.is_some() {
+            context::specs_with_project(specs)
+        } else {
+            specs
         };
         let prompt = self.system_prompt();
         match self.messages.first_mut() {
@@ -785,7 +788,14 @@ impl Assistant {
                 // has happened.
                 let _ = self.set_project(host.project());
             }
-            result
+            // Small models fill in values and parts of their own and then try to repair them.
+            result.map_err(|e| match call.arguments.get("values") {
+                Some(_) => format!(
+                    "{e}. Give only the values the user named and leave out all others; the \
+                     template has a value for them"
+                ),
+                None => e,
+            })
         } else if offered {
             tools::call_with(&call.name, &call.arguments, &self.context)
         } else {

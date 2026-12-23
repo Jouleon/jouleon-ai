@@ -4,6 +4,24 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-23
+
+### Added
+
+- `app_actions::change_document`: `jouleon_io::apply_edits` with an error text that names every
+  change that cannot be made, not only the first one.
+
+### Changed
+
+- `app_new_project` lists the parameter keys of every template. In the evaluation Qwen2.5 7B used
+  the keys of the buck (`v_in`, `high_side`) for a B6 inverter and could not correct itself. The
+  tool and its error text also say to leave out what the user did not name.
+- With an app, `project` of the project tools is optional also while no project is open. The tool
+  list stays the same when the first project opens, so a local model does not evaluate it again.
+- `app_new_project` takes a netlist also with a template (without values) next to it, and a netlist
+  without a title line keeps its first element instead of losing it as the title.
+- Pin jouleon-io 3.2.1 and jouleon-vcs 3.0.4. A new B6 calculates in the analytic mode.
+
 ## [3.3.0] - 2026-12-22
 
 ### Added

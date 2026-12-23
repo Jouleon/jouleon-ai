@@ -140,6 +140,7 @@ pub fn app_specs() -> Vec<ToolSpec> {
         })
     };
     let templates: Vec<&str> = TemplateTopology::ALL.iter().map(|t| t.name()).collect();
+    let keys: Vec<String> = jouleon_io::templates().iter().map(template_keys).collect();
     vec![
         ToolSpec {
             name: "app_open_view",
@@ -176,8 +177,12 @@ pub fn app_specs() -> Vec<ToolSpec> {
                           the analytic mode, the results (W, °C).",
             input_schema: object(
                 json!({
-                    "template": { "type": "string", "enum": templates },
-                    "values": change("Values that differ from the template"),
+                    "template": {
+                        "type": "string",
+                        "enum": templates,
+                        "description": format!("Parameter keys: {}", keys.join("; ")),
+                    },
+                    "values": change("Only what the user named; leave out the rest, it keeps the template's value"),
                     "netlist": { "type": "string", "description": "SPICE netlist of an own circuit, title in the first line" },
                     "name": { "type": "string", "description": "Project name" },
                 }),
@@ -212,6 +217,14 @@ pub fn app_specs() -> Vec<ToolSpec> {
             input_schema: object(json!({}), json!([])),
         },
     ]
+}
+
+/// The parameter keys of a template, e.g. `b6: v_dc i_peak m cos_phi f_sw`. Without them a small
+/// model uses the keys of the buck for every template. The keys of the parts are left out: listed,
+/// they made the model fill in parts that nobody asked for.
+fn template_keys(info: &jouleon_io::TemplateInfo) -> String {
+    let keys: Vec<&str> = info.parameters.iter().map(|p| p.key).collect();
+    format!("{}: {}", info.key, keys.join(" "))
 }
 
 /// The template that `name` means: its key without regard to case and punctuation
@@ -304,7 +317,11 @@ impl AppAction {
                         })?,
                         values: n.values,
                     },
-                    (Option::None, Some(net)) if n.values.is_empty() => NewProject::Netlist(net),
+                    // A netlist says all of it: a template without values next to it is a slip of
+                    // small models.
+                    (_, Some(net)) if n.values.is_empty() => {
+                        NewProject::Netlist(with_title_line(net))
+                    }
                     (Option::None, Some(_)) => {
                         return Err("values belong to a template; put them into the netlist".into())
                     }
@@ -365,6 +382,21 @@ impl AppAction {
     }
 }
 
+/// `netlist` with an empty title line in front if its first line is an element. SPICE takes the
+/// first line as the title whatever it says, so a netlist without one would silently lose its first
+/// element; models leave the title out now and then. A title is not a valid element line.
+fn with_title_line(netlist: String) -> String {
+    let first = netlist.lines().next().unwrap_or_default();
+    let is_element = !first.trim().is_empty()
+        && !first.trim_start().starts_with(['*', '.'])
+        && jouleon_io::spice::parse(&format!("\n{first}\n.end")).is_ok();
+    if is_element {
+        format!("\n{netlist}")
+    } else {
+        netlist
+    }
+}
+
 /// The document of a new project, with the values that differ from the template's defaults
 /// (none for a netlist). `library` is the user's component library.
 pub fn new_document(
@@ -378,7 +410,9 @@ pub fn new_document(
             changes: Vec::new(),
         },
         NewProject::Template { topology, values } => {
-            new_project(*topology, values, library).map_err(|e| e.to_string())?
+            let empty = jouleon_io::template_default_project(*topology).into();
+            new_project(*topology, values, library)
+                .map_err(|e| all_errors(&empty, values, library, e.to_string()))?
         }
         NewProject::Netlist(net) => EditOutcome {
             document: new_circuit_project(net, name).map_err(|e| e.to_string())?,
@@ -389,6 +423,56 @@ pub fn new_document(
         outcome.document.project.name = n.into();
     }
     Ok(outcome)
+}
+
+/// [`apply_edits`] with an error text that names every change that cannot be made, not only the
+/// first one: a small model gets one or two attempts to correct its call.
+pub fn change_document(
+    document: &ProjectDocument,
+    edits: &[Edit],
+    library: &Library,
+) -> Result<EditOutcome, String> {
+    apply_edits(document, edits, library)
+        .map_err(|e| all_errors(document, edits, library, e.to_string()))
+}
+
+/// The errors of the single `edits` in one text, each once, with the list of the project's
+/// parameters only at the end. `first` is the error of all edits together and stays the text when
+/// at most one of them fails alone.
+fn all_errors(
+    document: &ProjectDocument,
+    edits: &[Edit],
+    library: &Library,
+    first: String,
+) -> String {
+    const LIST: &str = "; it has: ";
+    let mut texts: Vec<String> = Vec::new();
+    let mut list = None;
+    for edit in edits.iter().take(MAX_EDITS) {
+        let Err(e) = apply_edits(document, std::slice::from_ref(edit), library) else {
+            continue;
+        };
+        let e = e.to_string();
+        let text = match e.split_once(LIST) {
+            Some((text, keys)) => {
+                list = Some(keys.to_string());
+                text.to_string()
+            }
+            Option::None => e,
+        };
+        if !texts.contains(&text) {
+            texts.push(text);
+        }
+    }
+    if texts.len() < 2 {
+        return first;
+    }
+    let mut out = texts.join("; ").replace("; invalid project: ", "; ");
+    if let Some(keys) = list {
+        out.push_str(LIST);
+        out.push_str(&keys);
+    }
+    out
 }
 
 /// Name and inputs of a project for the model: `{"name", "inputs": {key: value}}` with the
@@ -593,7 +677,7 @@ impl AppHost for HeadlessApp {
             }
             AppAction::ChangeProject(edits) => {
                 let before = s.open()?.clone();
-                let o = apply_edits(&before, &edits, &self.library).map_err(|e| e.to_string())?;
+                let o = change_document(&before, &edits, &self.library)?;
                 let out = json!({ "status": "applied", "changes": changes_text(&o.changes) });
                 let out = with_result(out, &o.document, true);
                 if !o.changes.is_empty() {

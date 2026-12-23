@@ -145,7 +145,7 @@ fn malformed_arguments_are_errors_for_the_model() {
         ("app_new_project", json!({}), "exactly one"),
         (
             "app_new_project",
-            json!({ "template": "buck", "netlist": "x" }),
+            json!({ "template": "buck", "netlist": "x", "values": [{ "parameter": "v_in", "value": 1 }] }),
             "exactly one",
         ),
         (
@@ -178,6 +178,59 @@ fn malformed_arguments_are_errors_for_the_model() {
     for name in ["app_calculate", "app_undo"] {
         assert!(run(&empty, name, json!({})).is_err());
     }
+}
+
+#[test]
+fn every_wrong_key_is_named_at_once() {
+    let app = HeadlessApp::default();
+    // The call Qwen2.5 7B made for a B6 inverter in the evaluation of 3.3.0.
+    let e = run(
+        &app,
+        "app_new_project",
+        json!({ "template": "b6", "values": [
+            { "parameter": "v_in", "value": 700 },
+            { "parameter": "f_sw", "value": 10000 },
+            { "parameter": "high_side", "value": "example-igbt-1200v" },
+            { "parameter": "i_peak", "value": -1 },
+        ] }),
+    )
+    .unwrap_err();
+    assert!(e.contains("\"v_in\"") && e.contains("\"high_side\""), "{e}");
+    assert!(e.contains("i_peak"), "{e}");
+    assert!(
+        !e.contains("f_sw =") && e.matches("it has:").count() == 1,
+        "{e}"
+    );
+    assert!(e.contains("v_dc, i_peak"), "{e}");
+    // The same for a change; one wrong value alone keeps its own text.
+    run(&app, "app_new_project", json!({ "template": "b6" })).unwrap();
+    let change = |keys: &[&str]| {
+        let changes: Vec<Value> = keys
+            .iter()
+            .map(|k| json!({ "parameter": k, "value": 1 }))
+            .collect();
+        run(&app, "app_change_project", json!({ "changes": changes })).unwrap_err()
+    };
+    let e = change(&["v_in", "v_out", "m"]);
+    assert!(e.contains("\"v_in\"") && e.contains("\"v_out\""), "{e}");
+    let one = change(&["v_in"]);
+    assert_eq!(one.matches("no parameter").count(), 1, "{one}");
+}
+
+#[test]
+fn the_tool_names_the_keys_of_every_template() {
+    let specs = app_specs();
+    let new = specs.iter().find(|s| s.name == "app_new_project").unwrap();
+    let text = new.input_schema["properties"]["template"]["description"]
+        .as_str()
+        .unwrap();
+    for info in jouleon_io::templates() {
+        assert!(text.contains(&format!("{}: ", info.key)), "{}", info.key);
+        for p in info.parameters {
+            assert!(text.contains(p.key), "{}", p.key);
+        }
+    }
+    assert!(text.contains("b6: v_dc i_peak m cos_phi f_sw;"), "{text}");
 }
 
 #[test]
@@ -277,6 +330,73 @@ fn a_discarded_change_reaches_the_model() {
         Ok(json!({ "status": "discarded" }))
     );
     assert!(a.messages()[0].content.contains("v_in = 48"));
+}
+
+/// The call Qwen2.5 7B made in the evaluation: a template next to the netlist, and the title line
+/// left out. SPICE would take the voltage source as the title.
+#[test]
+fn a_netlist_without_title_keeps_its_first_element() {
+    let new = |netlist: &str, template: Option<&str>| {
+        let app = HeadlessApp::default();
+        let mut args = json!({ "name": "RC", "netlist": netlist });
+        if let Some(t) = template {
+            args["template"] = json!(t);
+        }
+        run(&app, "app_new_project", args).map(|r| r["inputs"].clone())
+    };
+    let cards = "V1 in 0 10\nR1 in out 1k\nC1 out 0 1u\n.tran 1u 5m\n.end";
+    let titled = new(&format!("RC low-pass\n{cards}"), None).unwrap();
+    assert_eq!(titled["V1.value"], json!(10.0));
+    assert_eq!(new(cards, Some("buck")).unwrap(), titled);
+    // Titles that begin like an element stay titles.
+    for title in ["R1 is the load", "Low-pass 1 k 1 u", "C filter", ""] {
+        assert_eq!(
+            new(&format!("{title}\n{cards}"), None).unwrap(),
+            titled,
+            "{title}"
+        );
+    }
+    // Values belong to a template: both together stay an error.
+    let both = json!({ "template": "buck", "netlist": cards,
+        "values": [{ "parameter": "v_in", "value": 1 }] });
+    assert!(run(&HeadlessApp::default(), "app_new_project", both).is_err());
+}
+
+/// The first project of a conversation leaves the tool list as it is (a local model would read
+/// all of it again), and a failed new project tells the model to leave out what nobody asked for.
+#[test]
+fn a_new_project_with_invented_values() {
+    let call = |values: Value| {
+        ScriptedTurn::call(
+            "app_new_project",
+            json!({ "template": "b6", "values": values }),
+        )
+    };
+    let v_dc = json!({ "parameter": "v_dc", "value": 700 });
+    let backend = ScriptedBackend::new(vec![
+        call(json!([v_dc, { "parameter": "igbts", "value": "example-igbt-700v" }])),
+        call(json!([v_dc])),
+        ScriptedTurn::text("Der B6-Umrichter ist angelegt."),
+    ]);
+    let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::German));
+    a.set_app_host(Some(Arc::new(HeadlessApp::default())));
+    let before = a.tool_specs().to_vec();
+    let answer = a
+        .run_turn("Neuer B6 mit 700 V", &mut |_: AssistantEvent| true)
+        .unwrap();
+    let e = answer.tool_calls[0].result.clone().unwrap_err();
+    assert!(
+        e.contains("example-igbt-700v") && e.contains("only the values the user named"),
+        "{e}"
+    );
+    assert!(answer.tool_calls[1].result.is_ok());
+    assert!(a.project().is_some());
+    assert!(before
+        .iter()
+        .zip(a.tool_specs())
+        .all(|(x, y)| x.name == y.name
+            && x.description == y.description
+            && x.input_schema == y.input_schema));
 }
 
 #[test]
