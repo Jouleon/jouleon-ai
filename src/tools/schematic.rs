@@ -90,7 +90,7 @@ fn controller_schema() -> Value {
                 "type": "array", "description": "Numbers the script reads as p.<name>",
                 "items": { "type": "object", "properties": {
                     "name": name,
-                    "value": { "type": "number", "description": "Value in the unit the script expects, e.g. V, A, s or 1" }
+                    "value": { "type": "number", "description": "Value in V, A, s, 1 or another SI unit, as the script expects it" }
                 }, "required": ["name", "value"] }
             },
             "t_sample": { "type": "number", "description": "Sampling period in s, > 0; default: the PWM period of the first gate" },
