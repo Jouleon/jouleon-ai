@@ -295,6 +295,61 @@ fn the_assistant_operates_the_app() {
     assert!(ToolSet::Full.specs_with_app().len() > ToolSet::Full.specs().len());
 }
 
+/// A window of 4 000 tokens (Gemini Nano on many phones) holds the system prompt, the tools and
+/// the app actions with room for the conversation; the compact set alone would fill it.
+#[test]
+fn a_small_context_window_keeps_the_app_actions() {
+    let doc: ProjectDocument = template_default_project(TemplateTopology::HalfBridge).into();
+    let app = Arc::new(HeadlessApp::new(Some(doc)));
+    let assistant = |tokens: u32| {
+        let backend = ScriptedBackend::new(vec![
+            ScriptedTurn::call("app_calculate", json!({})),
+            ScriptedTurn::text("Fertig."),
+        ]);
+        let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::German));
+        a.set_project(app.project()).unwrap();
+        a.set_app_host(Some(app.clone()));
+        a.fit_context(tokens);
+        a
+    };
+    let names =
+        |a: &Assistant| -> Vec<&'static str> { a.tool_specs().iter().map(|s| s.name).collect() };
+    let chars = |a: &Assistant| -> usize {
+        a.messages()[0].content.chars().count()
+            + a.tool_specs()
+                .iter()
+                .map(|s| {
+                    s.name.len()
+                        + s.description.chars().count()
+                        + s.input_schema.to_string().chars().count()
+                })
+                .sum::<usize>()
+    };
+
+    let mut small = assistant(4_000);
+    for spec in app_specs() {
+        assert!(names(&small).contains(&spec.name), "{}", spec.name);
+    }
+    assert!(names(&small).contains(&"evaluate_project"));
+    assert!(!names(&small).contains(&"magnetics_losses"));
+    // About 3.5 characters per token of JSON and German text: at most 3 000 of 4 000 tokens.
+    let n = chars(&small);
+    assert!(n <= 10_500, "{n} characters");
+    assert_eq!(small.config().generate.max_tokens, 512);
+    let answer = small
+        .run_turn("Rechne", &mut |_: AssistantEvent| true)
+        .unwrap();
+    assert!(answer.tool_calls[0].result.is_ok());
+
+    // The set stays small when the project or the host changes.
+    small.set_project(None).unwrap();
+    assert!(!names(&small).contains(&"magnetics_losses"));
+
+    let large = assistant(32_000);
+    assert!(names(&large).contains(&"magnetics_losses"));
+    assert_eq!(large.config(), &AssistantConfig::local(Language::German));
+}
+
 /// A host that refuses: the model reads "discarded" and the project stays.
 #[test]
 fn a_discarded_change_reaches_the_model() {

@@ -114,7 +114,7 @@ pub use guard::UnverifiedNumber;
 pub use history::{PastTurn, COMPACT_HISTORY_CHARS, FULL_HISTORY_CHARS};
 pub use prompts::{Language, SYSTEM_PROMPT_DE, SYSTEM_PROMPT_EN};
 pub use scripted::{ScriptLog, ScriptedBackend, ScriptedRequest, ScriptedTurn, TurnFn};
-pub use toolset::{ToolSet, COMPACT_TOOLS, REPLACED_BY_APP};
+pub use toolset::{ToolSet, COMPACT_TOOLS, REPLACED_BY_APP, SMALL_CONTEXT_TOOLS};
 
 use crate::app_actions::{is_app_action, AppAction, AppHost};
 use crate::tools::{self, ToolContext, ToolSpec};
@@ -357,7 +357,13 @@ pub struct Assistant {
     /// Tool results and user messages that left the conversation, sources for the guard.
     archive: Vec<(Role, String)>,
     history_limit: usize,
+    /// The backend's context window is small ([`Assistant::fit_context`]).
+    small_context: bool,
 }
+
+/// Below this context window in tokens (prompt and reply together) the compact tool set does not
+/// fit ([`Assistant::fit_context`]): its text alone is about 7 000 tokens.
+pub const SMALL_CONTEXT_TOKENS: u32 = 10_000;
 
 impl Assistant {
     /// A new conversation with `backend`; starts with the system prompt of `config.language`.
@@ -375,6 +381,7 @@ impl Assistant {
             cancel: CancelHandle::default(),
             context: ToolContext::default(),
             host: None,
+            small_context: false,
         };
         a.reset();
         a
@@ -391,11 +398,36 @@ impl Assistant {
         self.refresh();
     }
 
+    /// Fits the conversation into the backend's context window of `tokens` (prompt and reply
+    /// together), e.g. the 4 000 tokens of Gemini Nano on many phones. Below
+    /// [`SMALL_CONTEXT_TOKENS`] only the app actions and [`SMALL_CONTEXT_TOOLS`] are offered,
+    /// tool results are cut at 800 characters, a reply has at most 512 tokens and earlier turns
+    /// keep 1 200 characters. A larger window changes nothing. The conversation is kept.
+    pub fn fit_context(&mut self, tokens: u32) {
+        if tokens >= SMALL_CONTEXT_TOKENS {
+            return;
+        }
+        self.small_context = true;
+        self.history_limit = self.history_limit.min(1_200);
+        let c = &mut self.config;
+        c.max_tool_result_chars = c.max_tool_result_chars.min(800);
+        c.generate.max_tokens = c.generate.max_tokens.min(512);
+        self.refresh();
+    }
+
     /// Rebuilds the offered tools and the system message for the current project and host.
     fn refresh(&mut self) {
         let specs = match self.host {
             Some(_) => self.config.tool_set.specs_with_app(),
             None => self.config.tool_set.specs(),
+        };
+        let specs = if self.small_context {
+            specs
+                .into_iter()
+                .filter(|s| is_app_action(s.name) || SMALL_CONTEXT_TOOLS.contains(&s.name))
+                .collect()
+        } else {
+            specs
         };
         // With an app the list does not depend on whether a project is open: the first project of a
         // conversation would otherwise make a local model evaluate the whole list again.
