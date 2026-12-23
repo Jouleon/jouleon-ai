@@ -4,6 +4,23 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.1] - 2026-12-23
+
+### Fixed
+
+- Typed commands refuse a number whose digits may be grouped by thousands (`f_sw 200.000`,
+  `1,000,000`) and say how to write it. `200.000` was read as 200 Hz.
+- In a small context window (`Assistant::fit_context`) older turns and tool results are shortened
+  before every model turn, so that the prompt, the reply and their frames stay inside the window.
+  A second question or several tool calls could exceed the limit of Gemini Nano.
+- A new project from a template with other values than the defaults is named after its kind
+  (`Buck`), not after the default values (`Buck 48→12 V, 20 A`).
+
+### Changed
+
+- Pin jouleon-io 3.2.2 (junction resistance of an exchanged B6 part, checks of typed values) and
+  jouleon-vcs 3.0.5.
+
 ## [3.5.0] - 2026-12-23
 
 ### Added

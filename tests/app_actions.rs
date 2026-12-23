@@ -42,6 +42,7 @@ fn actions_and_commands_give_the_project_made_by_hand() {
     // By hand: the fields of the project structs.
     let mut created: ProjectDocument =
         template_default_project(TemplateTopology::HalfBridge).into();
+    created.project.name = "Half bridge".into();
     set_template_value(&mut created.project.study, "v_dc", Some(400.0)).unwrap();
     set_template_value(&mut created.project.study, "v_out", Some(200.0)).unwrap();
     let mut changed = created.clone();
@@ -536,7 +537,17 @@ fn commands_in_both_languages() {
         err("f_sw 400 kV"),
         CommandError::NotANumber { .. }
     ));
-    for t in ["/löschen", "/new", "/new sepic", "/show x", "f_sw 400 kV"] {
+    assert!(err("f_sw 200.000")
+        .message(Language::German)
+        .contains("200000 oder 200k"));
+    for t in [
+        "/löschen",
+        "/new",
+        "/new sepic",
+        "/show x",
+        "f_sw 400 kV",
+        "f_sw 200.000",
+    ] {
         let e = err(t);
         assert_ne!(
             e.message(Language::German),
@@ -548,6 +559,23 @@ fn commands_in_both_languages() {
 
 fn ok_open_recent(n: usize) -> AppAction {
     AppAction::OpenProject(jouleon_ai::app_actions::OpenProject::Recent(n))
+}
+
+/// The default name of a template tells its default values, so other values get a plain name.
+#[test]
+fn a_new_project_is_not_named_after_values_it_does_not_have() {
+    let name = |topology, values: Vec<Edit>, name: Option<&str>| {
+        let source = NewProject::Template { topology, values };
+        let o = jouleon_ai::app_actions::new_document(&source, name, &Default::default()).unwrap();
+        o.document.project.name
+    };
+    let buck = TemplateTopology::Buck;
+    assert_eq!(name(buck, vec![], None), "Buck 48→12 V, 20 A");
+    assert_eq!(name(buck, vec![Edit::new("v_in", 24.0)], None), "Buck");
+    assert_eq!(name(buck, vec![Edit::new("v_in", 24.0)], Some("X")), "X");
+    assert_eq!(name(buck, vec![Edit::new("name", "Y")], None), "Y");
+    let b6 = TemplateTopology::B6;
+    assert_eq!(name(b6, vec![Edit::new("t_ambient", 50.0)], None), "B6");
 }
 
 #[test]
@@ -573,6 +601,18 @@ fn numbers_with_prefix_and_unit() {
         ("", "V", None),
         ("abc", "V", None),
         ("1.2.3", "V", None),
+        // Thousands or decimals? Refused, unless a prefix or the unit settles it.
+        ("200.000", "Hz", None),
+        ("200,000 Hz", "Hz", None),
+        ("1,000,000", "Hz", None),
+        ("-12.500", "V", None),
+        ("48.1250", "V", Some(48.125)),
+        ("0.125", "V", Some(0.125)),
+        ("1.234k", "Hz", Some(1234.0)),
+        ("1.234 kHz", "Hz", Some(1234.0)),
+        ("1.125", "1", Some(1.125)),
+        ("1.125 K/W", "K/W", Some(1.125)),
+        ("2.125e3", "V", Some(2125.0)),
     ] {
         assert_eq!(number(text, unit), want, "{text} in {unit}");
     }

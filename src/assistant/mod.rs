@@ -357,8 +357,8 @@ pub struct Assistant {
     /// Tool results and user messages that left the conversation, sources for the guard.
     archive: Vec<(Role, String)>,
     history_limit: usize,
-    /// The backend's context window is small ([`Assistant::fit_context`]).
-    small_context: bool,
+    /// Tokens of a small context window ([`Assistant::fit_context`]).
+    small_context: Option<u32>,
 }
 
 /// Below this context window in tokens (prompt and reply together) the compact tool set does not
@@ -381,7 +381,7 @@ impl Assistant {
             cancel: CancelHandle::default(),
             context: ToolContext::default(),
             host: None,
-            small_context: false,
+            small_context: None,
         };
         a.reset();
         a
@@ -402,12 +402,15 @@ impl Assistant {
     /// together), e.g. the 4 000 tokens of Gemini Nano on many phones. Below
     /// [`SMALL_CONTEXT_TOKENS`] only the app actions and [`SMALL_CONTEXT_TOOLS`] are offered,
     /// tool results are cut at 800 characters, a reply has at most 512 tokens and earlier turns
-    /// keep 1 200 characters. A larger window changes nothing. The conversation is kept.
+    /// keep 1 200 characters. Before every model turn the earlier turns, then the earlier tool
+    /// results of the running turn, are shortened until prompt and reply fit by an estimate of
+    /// 3.5 characters per token: a platform model does not report an overflow. A larger window
+    /// changes nothing. The conversation is kept.
     pub fn fit_context(&mut self, tokens: u32) {
         if tokens >= SMALL_CONTEXT_TOKENS {
             return;
         }
-        self.small_context = true;
+        self.small_context = Some(tokens);
         self.history_limit = self.history_limit.min(1_200);
         let c = &mut self.config;
         c.max_tool_result_chars = c.max_tool_result_chars.min(800);
@@ -421,7 +424,7 @@ impl Assistant {
             Some(_) => self.config.tool_set.specs_with_app(),
             None => self.config.tool_set.specs(),
         };
-        let specs = if self.small_context {
+        let specs = if self.small_context.is_some() {
             specs
                 .into_iter()
                 .filter(|s| is_app_action(s.name) || SMALL_CONTEXT_TOOLS.contains(&s.name))
@@ -605,6 +608,7 @@ impl Assistant {
                 ..self.config.generate
             };
             require_tool = false;
+            self.make_room();
             let turn = loop {
                 let cancel = &self.cancel;
                 let turn = self.backend.next_turn(
