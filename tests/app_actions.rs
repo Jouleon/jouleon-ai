@@ -282,7 +282,10 @@ fn the_assistant_can_write_a_controller() {
         Ok(v) => v.to_string(),
         Err(e) => e,
     };
-    assert!(text.contains("line 2") && text.contains("no value"), "{text}");
+    assert!(
+        text.contains("line 2") && text.contains("no value"),
+        "{text}"
+    );
 }
 
 #[test]

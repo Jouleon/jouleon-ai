@@ -65,6 +65,7 @@ fn controller_schema() -> Value {
         "type": "object",
         "description": "Digital controller that sets duty cycles while the circuit runs (the analysis.controller object of a Jouleon project)",
         "properties": {
+            "enabled": { "type": "boolean", "description": "false: run open loop, the controller is ignored", "default": true },
             "script": {
                 "type": ["string", "array"],
                 "items": { "type": "string" },

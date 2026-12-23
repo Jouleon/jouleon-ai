@@ -209,7 +209,8 @@ pub fn app_specs() -> Vec<ToolSpec> {
                           An own circuit can have a digital controller: parameter controller \
                           = pi, pid, on, off or none; then controller.script (Rhai, \
                           fn control(m, p)), controller.inputs, controller.outputs, \
-                          controller.t_sample and controller.<name> for its numbers.",
+                          controller.t_sample, controller.t_offset and \
+                          controller.t_delay in s, controller.<name> for its numbers.",
             input_schema: object(
                 json!({ "changes": change("The changes") }),
                 json!(["changes"]),
