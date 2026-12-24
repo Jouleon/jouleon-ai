@@ -11,7 +11,9 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 - Tool `controller_design`: gains of a digital PI or PID voltage controller for a buck or boost
   converter from V_in, V_out, load, L, C, resistances, f_sw, sampling period and computation delay,
   with phase margin, gain margin and the predicted answer to a load step; or these figures for
-  given gains. Its `changes` go unchanged into `app_change_project`. Also in the compact set.
+  given gains. Its `changes` go unchanged into `app_change_project`. Also in the
+  compact set, there without the check of given gains and the times. For the own circuit that is
+  open it takes the sampling period and the delay of its controller when they are omitted.
 - Results of a run with a controller (`schematic_simulate`, `app_calculate`,
   `app_change_project`) have `steps`: overshoot, undershoot, settling time and remaining error
   after the start and after each load or source step.

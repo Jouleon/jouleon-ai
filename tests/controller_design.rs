@@ -240,12 +240,11 @@ fn a_design_that_is_only_talked_about_is_asked_for_once() {
     let args = with(buck(), json!({ "i_out_min": 10 }));
     let changes = call("controller_design", &args).unwrap()["changes"].clone();
     let no_tool = || ScriptedTurn::call(jouleon_ai::NO_TOOL, json!({ "reason": "only gains" }));
-    let run = |turns: Vec<ScriptedTurn>, open: bool| {
-        let app = std::sync::Arc::new(HeadlessApp::new(open.then(|| doc.clone())));
-        let mut a = Assistant::new(
-            Box::new(ScriptedBackend::new(turns)),
-            AssistantConfig::local(Language::English),
-        );
+    let run_with = |turns: Vec<ScriptedTurn>, open: Option<jouleon_io::ProjectDocument>, config| {
+        let app = std::sync::Arc::new(HeadlessApp::new(open));
+        let backend = ScriptedBackend::new(turns);
+        let log = backend.log();
+        let mut a = Assistant::new(Box::new(backend), config);
         a.set_project(app.project()).unwrap();
         a.set_app_host(Some(app.clone()));
         let mut retries = 0;
@@ -256,8 +255,20 @@ fn a_design_that_is_only_talked_about_is_asked_for_once() {
             })
             .unwrap();
         let names: Vec<String> = answer.tool_calls.iter().map(|r| r.name.clone()).collect();
+        // The turn after the hint, and only that one, has to be a tool call.
+        if retries == 1 {
+            let log = log.lock().unwrap();
+            let hint = AssistantConfig::local(Language::English)
+                .language
+                .apply_design_hint();
+            assert!(log[2].options.require_tool_call && !log[1].options.require_tool_call);
+            assert_eq!(log[2].messages.last().unwrap().content, hint);
+        }
         (answer.text, names, retries)
     };
+    let local = || AssistantConfig::local(Language::English);
+    let run =
+        |turns: Vec<ScriptedTurn>, open: bool| run_with(turns, open.then(|| doc.clone()), local());
     let design = || ScriptedTurn::call("controller_design", args.clone());
     let talk = || ScriptedTurn::text("Please call app_change_project.");
     let change = || ScriptedTurn::call("app_change_project", json!({ "changes": changes }));
@@ -279,6 +290,58 @@ fn a_design_that_is_only_talked_about_is_asked_for_once() {
     let direct = vec![design(), change(), ScriptedTurn::text("Done.")];
     assert_eq!(run(direct, true).2, 0);
     assert_eq!(run(vec![design(), talk()], false).2, 0);
+
+    // A change that failed was tried: not asked again for the design, only for the failed call.
+    let failed = ScriptedTurn::call("app_change_project", json!({ "changes": [] }));
+    let r = run(
+        vec![design(), failed, no_tool(), talk(), no_tool(), talk()],
+        true,
+    );
+    assert_eq!(r.1, ["controller_design", "app_change_project"]);
+    // Another converter, a template project, a check of given gains, a cloud model.
+    let other = with(args.clone(), json!({ "l": 10e-6 }));
+    let other = || ScriptedTurn::call("controller_design", other.clone());
+    assert_eq!(run(vec![other(), talk()], true).2, 0);
+    let template = jouleon_io::template_default_project(jouleon_io::TemplateTopology::Buck);
+    let r = run_with(vec![design(), talk()], Some(template.into()), local());
+    assert_eq!(r.2, 0);
+    let mut full = local();
+    full.tool_set = jouleon_ai::assistant::ToolSet::Full;
+    let given = with(args.clone(), json!({ "kp": 0.002, "ki": 40 }));
+    let given = ScriptedTurn::call("controller_design", given);
+    let r = run_with(vec![given, talk()], Some(doc.clone()), full);
+    assert_eq!(r.2, 0);
+    let mut free = local();
+    free.require_first_tool_call = false;
+    let r = run_with(vec![design(), talk()], Some(doc.clone()), free);
+    assert_eq!(r.2, 0);
+}
+
+/// A design for the open circuit keeps the times of its controller, unless they are given.
+#[test]
+fn a_design_keeps_the_times_of_the_open_controller() {
+    use jouleon_ai::tools::{call_with, ToolContext};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/shared/examples/projects/controlled-buck.jouleon"
+    );
+    let mut project: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    project["study"]["analysis"]["controller"]["t_sample"] = json!(10e-6);
+    project["study"]["analysis"]["controller"]["t_delay"] = json!(2e-6);
+    let ctx = ToolContext::with_project(project).unwrap();
+    let times = |extra: Value| {
+        let r = call_with("controller_design", &with(buck(), extra), &ctx).unwrap();
+        let t = |k: &str| r["assumed"][k].as_f64().unwrap();
+        (t("t_sample_s"), t("t_delay_s"))
+    };
+    assert_eq!(times(json!({})), (10e-6, 2e-6));
+    assert_eq!(times(json!({ "t_delay": 1e-6 })), (10e-6, 1e-6));
+    assert_eq!(times(json!({ "t_sample": 5e-6 })), (5e-6, 5e-6));
+    assert_eq!(
+        times(json!({ "l": 10e-6 })),
+        (5e-6, 5e-6),
+        "another converter"
+    );
 }
 
 /// The assistant sees the values that the design needs in its system prompt, without the script.

@@ -477,8 +477,9 @@ const COMPACT: &[CompactTool] = &[
     CompactTool {
         name: "controller_design",
         description: "Gains and margins of a PI or PID voltage controller for a buck or boost \
-                      (CCM). Pass its changes unchanged to app_change_project. Units: V, A, H, \
-                      F, Ω, Hz, s.",
+                      (CCM). Pass its changes unchanged to app_change_project. Samples like the \
+                      controller of the open circuit, else once per period. Units: V, A, H, F, \
+                      Ω, Hz.",
         drop: &["f_c_max", "kp", "ki", "kd", "t_f", "t_sample", "t_delay"],
         drop_enum: &[],
         require: &[],

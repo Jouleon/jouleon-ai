@@ -97,6 +97,47 @@ fn figures_json(f: &LoopFigures) -> Value {
     })
 }
 
+/// Whether a design with `args` is for the own circuit of `project` (the JSON of a project file):
+/// one of its inductors has the inductance of the design. `false` for a template project.
+pub(crate) fn is_for_circuit(args: &Value, project: &Value) -> bool {
+    if project["study"]["type"] != "circuit" {
+        return false;
+    }
+    let (Some(l), Ok(doc)) = (
+        args.get("l").and_then(Value::as_f64),
+        jouleon_io::ProjectDocument::from_json(&project.to_string()),
+    ) else {
+        return false;
+    };
+    jouleon_io::editable_parameters(&doc.project)
+        .into_iter()
+        .any(|p| match p.value {
+            // 0.1 %: a model may round the value it read.
+            Some(jouleon_io::EditValue::Number(x)) => {
+                p.unit == "H" && (x - l).abs() <= 1e-3 * l.abs()
+            }
+            _ => false,
+        })
+}
+
+/// `args` with the sampling period and the computation delay of the controller in the open
+/// `project`, if the design is for that circuit and does not say otherwise: the returned changes
+/// set these times, and a design must not change them unasked. A given `t_sample` keeps its own
+/// default delay.
+pub(super) fn with_times_of(args: &Value, project: &Value) -> Value {
+    let mut args = args.clone();
+    let missing = |a: &Value, key: &str| a.get(key).is_none_or(Value::is_null);
+    if missing(&args, "t_sample") && is_for_circuit(&args, project) {
+        let controller = &project["study"]["analysis"]["controller"];
+        for key in ["t_sample", "t_delay"] {
+            if missing(&args, key) && controller[key].is_number() {
+                args[key] = controller[key].clone();
+            }
+        }
+    }
+    args
+}
+
 /// `controller_design` (see [`DESCRIPTION`]).
 pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
     let text = |key: &str, default: Option<&'static str>| match args.get(key) {

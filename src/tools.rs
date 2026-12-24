@@ -18,7 +18,7 @@ use jouleon_core::topology::{
 use serde_json::{json, Value};
 
 mod circuit;
-mod controller;
+pub(crate) mod controller;
 mod custom2d;
 mod datasheet;
 mod design;
@@ -1183,7 +1183,9 @@ const MAX_SAMPLE_VALUES: usize = 1_000_000;
 ///   argument is omitted;
 /// - `list_components` / `get_component` also see [`ToolContext::components`], the component
 ///   records embedded in the project (format version 7, `components` section), marked with
-///   `origin: "project"`.
+///   `origin: "project"`;
+/// - `controller_design` for the own circuit that is open takes the sampling period and the
+///   computation delay of its controller when they are omitted.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolContext {
     /// The open project: the JSON object of a `.jouleon` file, as the app would save it.
@@ -1250,6 +1252,10 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         "validate_project" => validate_project(&*project_args(args, ctx)?),
         "evaluate_project" => evaluate_project(&*project_args(args, ctx)?),
         "load_profile_simulate" | "optimize_design" => call_tool(name, &*project_args(args, ctx)?),
+        "controller_design" => match &ctx.project {
+            Some(p) => call_tool(name, &controller::with_times_of(args, p)),
+            None => call_tool(name, args),
+        },
         // The standalone form (a library core) needs no project.
         "magnetics_design" if args.get("core").is_none() => {
             call_tool(name, &*project_args(args, ctx)?)
