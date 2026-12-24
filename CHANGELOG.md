@@ -17,6 +17,9 @@ All notable changes to `jouleon-ai` are listed here. The format follows
   after the start and after each load or source step.
 - The summary of the open project in the system prompt has the element values of an own circuit and
   the settings of its controller (not the script), so that the assistant can design for them.
+- When a model is about to answer with a controller design that it did not put into the open
+  circuit, the assistant loop asks it once to call `app_change_project` (which still needs the
+  user's consent).
 
 ### Changed
 

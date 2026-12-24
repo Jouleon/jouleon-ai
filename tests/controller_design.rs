@@ -225,6 +225,62 @@ fn a_designed_controller_goes_into_the_open_circuit() {
     assert!(load["final_ripple"].as_f64().unwrap() < 1e-3);
 }
 
+/// A model that answers with the design is asked once to put it into the circuit. It may still
+/// answer (a user who only wants the gains), and without an open circuit it is not asked.
+#[test]
+fn a_design_that_is_only_talked_about_is_asked_for_once() {
+    use jouleon_ai::assistant::{Assistant, AssistantConfig, AssistantEvent, Language};
+    use jouleon_ai::assistant::{ScriptedBackend, ScriptedTurn};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/shared/examples/projects/controlled-buck.jouleon"
+    );
+    let doc =
+        jouleon_io::ProjectDocument::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let args = with(buck(), json!({ "i_out_min": 10 }));
+    let changes = call("controller_design", &args).unwrap()["changes"].clone();
+    let no_tool = || ScriptedTurn::call(jouleon_ai::NO_TOOL, json!({ "reason": "only gains" }));
+    let run = |turns: Vec<ScriptedTurn>, open: bool| {
+        let app = std::sync::Arc::new(HeadlessApp::new(open.then(|| doc.clone())));
+        let mut a = Assistant::new(
+            Box::new(ScriptedBackend::new(turns)),
+            AssistantConfig::local(Language::English),
+        );
+        a.set_project(app.project()).unwrap();
+        a.set_app_host(Some(app.clone()));
+        let mut retries = 0;
+        let answer = a
+            .run_turn("Design a PID controller for the circuit", &mut |e| {
+                retries += usize::from(matches!(e, AssistantEvent::Retry { .. }));
+                true
+            })
+            .unwrap();
+        let names: Vec<String> = answer.tool_calls.iter().map(|r| r.name.clone()).collect();
+        (answer.text, names, retries)
+    };
+    let design = || ScriptedTurn::call("controller_design", args.clone());
+    let talk = || ScriptedTurn::text("Please call app_change_project.");
+    let change = || ScriptedTurn::call("app_change_project", json!({ "changes": changes }));
+
+    let (text, names, retries) = run(
+        vec![design(), talk(), change(), ScriptedTurn::text("Done.")],
+        true,
+    );
+    assert_eq!((text.as_str(), retries), ("Done.", 1));
+    assert_eq!(names, ["controller_design", "app_change_project"]);
+
+    let (text, names, retries) = run(vec![design(), talk(), no_tool(), talk()], true);
+    assert_eq!(
+        (text.as_str(), retries),
+        ("Please call app_change_project.", 1)
+    );
+    assert_eq!(names, ["controller_design"]);
+
+    let direct = vec![design(), change(), ScriptedTurn::text("Done.")];
+    assert_eq!(run(direct, true).2, 0);
+    assert_eq!(run(vec![design(), talk()], false).2, 0);
+}
+
 /// The assistant sees the values that the design needs in its system prompt, without the script.
 #[test]
 fn the_summary_of_a_circuit_has_its_values() {

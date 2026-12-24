@@ -122,6 +122,26 @@ impl Language {
         }
     }
 
+    /// Message to the model when it was about to answer with the result of `controller_design`
+    /// without putting it into the open circuit: call `app_change_project`, or answer if the user
+    /// only wanted the gains.
+    pub fn apply_design_hint(self) -> &'static str {
+        match self {
+            Language::English => {
+                "Jouleon: the designed controller is not in the open circuit yet, and only you can \
+                 call app_change_project. If I asked for the controller in the circuit, call it now \
+                 with the changes from the result of controller_design, unchanged. If I only asked \
+                 for the gains, report that no tool fits."
+            }
+            Language::German => {
+                "Jouleon: Der ausgelegte Regler ist noch nicht in der offenen Schaltung, und nur du \
+                 kannst app_change_project aufrufen. Wenn ich den Regler in der Schaltung haben \
+                 wollte, rufe es jetzt mit den changes aus dem Ergebnis von controller_design auf, \
+                 unverändert. Wenn ich nur die Verstärkungen wollte, melde, dass kein Tool passt."
+            }
+        }
+    }
+
     /// Message to the model after it reported that no tool fits ([`crate::NO_TOOL`]) although
     /// its reason names `tool`, a tool it is offered: call that tool if it answers the
     /// question, otherwise report again that no tool fits. A 7B model refused with "... we can
