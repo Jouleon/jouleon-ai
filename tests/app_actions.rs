@@ -350,6 +350,26 @@ fn the_assistant_operates_the_app() {
     assert!(ToolSet::Full.specs_with_app().len() > ToolSet::Full.specs().len());
 }
 
+/// The rule for designing a controller is there with an own circuit and the tool for it, and
+/// nowhere else: not with a template, and not in a small context window without the tool.
+#[test]
+fn the_controller_rule_comes_with_the_circuit_and_the_tool() {
+    let circuit = jouleon_io::new_circuit_project("RC\nV1 in 0 DC 1\nR1 in 0 1k\n", None).unwrap();
+    let template: ProjectDocument = template_default_project(TemplateTopology::Buck).into();
+    let prompt = |doc: &ProjectDocument, tokens: u32| {
+        let app = Arc::new(HeadlessApp::new(Some(doc.clone())));
+        let backend = ScriptedBackend::new(Vec::new());
+        let mut a = Assistant::new(Box::new(backend), AssistantConfig::local(Language::English));
+        a.set_project(app.project()).unwrap();
+        a.set_app_host(Some(app));
+        a.fit_context(tokens);
+        a.messages()[0].content.contains("controller_design")
+    };
+    assert!(prompt(&circuit, 12_288));
+    assert!(!prompt(&circuit, 4_000));
+    assert!(!prompt(&template, 12_288));
+}
+
 /// A window of 4 000 tokens (Gemini Nano on many phones) holds the system prompt, the tools and
 /// the app actions with room for the conversation; the compact set alone would fill it.
 #[test]

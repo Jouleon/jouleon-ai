@@ -212,8 +212,7 @@ pub fn app_specs() -> Vec<ToolSpec> {
                           = pi, pid, on, off or none; then controller.script (Rhai, \
                           fn control(m, p)), controller.inputs, controller.outputs, \
                           controller.t_sample, controller.t_offset and \
-                          controller.t_delay in s, controller.<name> for its numbers. Gains: \
-                          pass changes of controller_design.",
+                          controller.t_delay in s, controller.<name> for its numbers.",
             input_schema: object(
                 json!({ "changes": change("The changes") }),
                 json!(["changes"]),

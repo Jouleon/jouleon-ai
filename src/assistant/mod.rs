@@ -493,6 +493,15 @@ impl Assistant {
         if self.host.is_some() {
             prompt.push_str("\n\n");
             prompt.push_str(self.config.language.app_prompt());
+            let circuit = self
+                .context
+                .project
+                .as_ref()
+                .is_some_and(|p| p["study"]["type"] == "circuit");
+            if circuit && self.specs.iter().any(|s| s.name == "controller_design") {
+                prompt.push('\n');
+                prompt.push_str(self.config.language.controller_prompt());
+            }
         }
         if let Some(summary) =
             context::summary(&self.context, self.config.language, self.host.is_some())

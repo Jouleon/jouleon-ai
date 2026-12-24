@@ -54,6 +54,14 @@ impl Language {
         }
     }
 
+    /// The rule for designing a controller of an own circuit that is open in the app.
+    pub fn controller_prompt(self) -> &'static str {
+        match self {
+            Language::English => CONTROLLER_PROMPT_EN,
+            Language::German => CONTROLLER_PROMPT_DE,
+        }
+    }
+
     /// Answer when the model reports that no tool fits a message that required a tool call
     /// ([`crate::NO_TOOL`]). `reason` is the model's own short reason; it is quoted, not trusted.
     pub fn no_tool_answer(self, reason: &str) -> String {
@@ -257,8 +265,7 @@ values or part ids (such as high_side) into buck_losses or another tool.
 8. Drive cycles and load profiles: load_profile_simulate. Inductor design (turns, air gap, \
 saturation): magnetics_design. Inductance or capacitance from parameters (A_L, core and air \
 gap, plate) or for a ripple (L and C_out of a buck, boost or flyback): lc_from_parameters, \
-converter_filter_design. Gains and stability margins of a PI or PID voltage controller: \
-controller_design. Optimising a parameter such as f_sw: optimize_design. Its \
+converter_filter_design. Optimising a parameter such as f_sw: optimize_design. Its \
 result is only a proposal: say that the project is not changed and that the user applies it \
 in Jouleon after confirming; never claim you changed the project.
 9. Answer briefly and in English.";
@@ -292,11 +299,23 @@ Benutzers wertest du mit evaluate_project aus: übergib das JSON-Objekt unverän
 8. Fahrzyklen und Lastprofile: load_profile_simulate. Drosselauslegung (Windungen, Luftspalt, \
 Sättigung): magnetics_design. Induktivität oder Kapazität aus Parametern (A_L, Kern und \
 Luftspalt, Platten) oder für eine Welligkeit (L und C_out von Buck, Boost oder Flyback): \
-lc_from_parameters, converter_filter_design. Verstärkungen und Stabilitätsreserven eines PI- \
-oder PID-Spannungsreglers: controller_design. Optimieren eines Parameters wie f_sw: optimize_design. Sein \
+lc_from_parameters, converter_filter_design. Optimieren eines Parameters wie f_sw: optimize_design. Sein \
 Ergebnis ist nur ein Vorschlag: sage, dass das Projekt nicht geändert wurde und der Benutzer \
 ihn in Jouleon nach Bestätigung übernimmt; behaupte nie, du hättest das Projekt geändert.
 9. Antworte kurz und auf Deutsch.";
+
+/// English rule for a controller, added when an own circuit is open in the app and the model has
+/// the tool `controller_design`.
+pub const CONTROLLER_PROMPT_EN: &str = "\
+- A controller for the open own circuit: controller_design with its values (v_in, L, C, load, \
+resistances, f_sw), then app_change_project with the changes it returned, then judge \
+controller.steps of the result.";
+
+/// German rule for a controller.
+pub const CONTROLLER_PROMPT_DE: &str = "\
+- Ein Regler für die offene eigene Schaltung: controller_design mit ihren Werten (v_in, L, C, \
+Last, Widerstände, f_sw), dann app_change_project mit den changes daraus, dann controller.steps \
+im Ergebnis beurteilen.";
 
 /// English rules for the app actions.
 pub const APP_PROMPT_EN: &str = "\
@@ -310,9 +329,6 @@ questions that do not concern it.
 nothing the user did not ask for.
 - Say that something is done only when the tool result says so. \"discarded\" means that the \
 user kept the old values: accept that and do not try again.
-- A controller for the open own circuit: controller_design with its values (v_in, L, C, load, \
-resistances, f_sw), then app_change_project with the changes it returned, then judge \
-controller.steps of the result.
 - You cannot save, delete or publish files or change settings: open the view with \
 app_open_view and tell the user what to press.";
 
@@ -329,9 +345,6 @@ Fragen, die nicht das Projekt betreffen.
 Ändere nichts, worum der Benutzer nicht gebeten hat.
 - Sage nur, dass etwas erledigt ist, wenn das Tool-Ergebnis es sagt. \"discarded\" heißt, dass \
 der Benutzer die alten Werte behält: nimm das hin und versuche es nicht erneut.
-- Ein Regler für die offene eigene Schaltung: controller_design mit ihren Werten (v_in, L, C, \
-Last, Widerstände, f_sw), dann app_change_project mit den changes daraus, dann controller.steps \
-im Ergebnis beurteilen.
 - Dateien speichern, löschen oder veröffentlichen und Einstellungen ändern kannst du nicht: \
 öffne die Ansicht mit app_open_view und sage dem Benutzer, was er drücken muss.";
 
