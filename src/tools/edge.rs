@@ -20,8 +20,12 @@ pub(super) const DOUBLE_PULSE_DESCRIPTION: &str =
     "Double-pulse test of a MOSFET in a half bridge, calculated with a real device model: turn-on \
      and turn-off energy e_on and e_off (J, between the limits of a datasheet measurement), \
      recovery energy e_rec of the other device (J), loop_loss of the ringing after each edge (J), \
-     slopes dv_dt (V/s) and di_dt (A/s), peaks v_ds_peak (V) and i_d_peak (A). With hard switching \
-     the loss of a period is e_on + e_off + e_rec + both loop_loss. `device` is the id of a \
+     slopes dv_dt (V/s) and di_dt (A/s), peaks v_ds_peak (V) and i_d_peak (A). `loss` is the \
+     loss of a period with hard switching (J); use it instead of a sum, because e_off and \
+     loop_loss overlap. With zero-voltage switching the turn-off loss is heat + loop_loss of \
+     turn_off, not e_off. freewheel.v_gs_peak (V) above the threshold voltage means a parasitic \
+     turn-on. The model has no avalanche and no limit of the gate voltage. Pass the notes on. \
+     `device` is the id of a \
      built-in example or an object with datasheet values: two points of the transfer \
      characteristic, capacitances, internal gate resistance, R_DS(on), body diode, package. Ask \
      the user for values of a real part, or take them from its datasheet with page; never invent \
@@ -35,7 +39,8 @@ pub(super) const EDGE_DESCRIPTION: &str =
      choose one and call again. Result: heat in each chip over the window (J), peak voltage, \
      current and gate voltage, and notes, which you should pass on. `device` as in \
      double_pulse_test; it stands for every MOSFET that `devices` does not name. A bridge drawn \
-     without dead time needs t_dead. IGBTs and transformers are not supported. `points` adds the \
+     without dead time needs t_dead. Drawn diodes stay as drawn, without capacitance \
+     and reverse recovery. IGBTs and transformers are not supported. `points` adds the \
      waveforms. Units: V, A, Ω, F, H, C, s, °C.";
 
 /// Most points of a waveform in the result (count).
@@ -46,6 +51,8 @@ const MAX_CURRENTS: usize = 12;
 
 /// Edges listed without `t_edge` (count).
 const MAX_EDGES: usize = 20;
+
+const NO_EDGE: &str = "the run has no edge of a MOSFET (with this name)";
 
 fn device_schema(what: &str) -> Value {
     let num = |d: &str| json!({ "type": "number", "description": d });
@@ -71,7 +78,7 @@ fn device_schema(what: &str) -> Value {
                     "alpha": num("Exponent of the transfer characteristic [1], 1 to 2, default 2"),
                     "v_th_tc": num("Temperature coefficient of the threshold voltage in V/K, default 0"),
                     "mobility_exp": num("Exponent of the fall of the transfer coefficient with temperature [1], default 0"),
-                    "lambda": num("Channel-length modulation in 1/V (V^-1), default 0"),
+                    "lambda": num("Channel-length modulation in 1/V (V^-1), default 0; leave it 0 unless the transfer points were measured at a small V_DS"),
                     "dibl": num("Fall of the threshold voltage per volt of V_DS in V/V, default 0; not in datasheets"),
                     "v_gs_on": num("Gate voltage of R_DS(on) in V"),
                     "r_ds_on_25": num("R_DS(on) at 25 °C in Ω"),
@@ -105,7 +112,31 @@ fn device_schema(what: &str) -> Value {
                         "properties": { "l_d": num("Drain in H"), "l_s": num("Source in H"), "l_g": num("Gate loop in H"), "kelvin_source": { "type": "boolean", "description": "The gate driver has a source terminal of its own" } },
                         "required": ["l_d", "l_s", "l_g", "kelvin_source"]
                     },
-                    "source": { "type": "object", "description": "Where the values come from: {\"kind\": \"example\"} or {\"kind\": \"datasheet\", title, manufacturer, revision, page, extracted_by}" }
+                    "source": {
+                        "type": "object",
+                        "description": "Where the values come from. datasheet needs title, manufacturer, revision, page and extracted_by",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["datasheet", "example"], "description": "example only for invented values" },
+                            "note": { "type": "string", "description": "example: how the values were chosen" },
+                            "title": { "type": "string", "description": "Title of the datasheet" },
+                            "manufacturer": { "type": "string", "description": "Manufacturer" },
+                            "document_number": { "type": "string", "description": "Document number, if it has one" },
+                            "revision": { "type": "string", "description": "Revision or date as printed" },
+                            "page": { "type": "string", "description": "Pages, figures or tables of the values" },
+                            "url": { "type": "string", "description": "Where the datasheet comes from" },
+                            "extracted_by": {
+                                "type": "object",
+                                "description": "Who read the values: a person (manual, by) or an AI model whose values a person has checked (ai_import, reviewer)",
+                                "properties": {
+                                    "method": { "type": "string", "enum": ["manual", "ai_import"], "description": "How the values were read" },
+                                    "by": { "type": "string", "description": "manual: name of the person" },
+                                    "reviewer": { "type": "string", "description": "ai_import: name of the person who checked the values; ask the user, never invent it" }
+                                },
+                                "required": ["method"]
+                            }
+                        },
+                        "required": ["kind"]
+                    }
                 },
                 "required": ["id", "description", "v_ds_max", "transfer", "v_gs_on", "r_ds_on_25", "r_ds_on_tc", "capacitances", "r_g_int", "source"]
             }
@@ -164,10 +195,10 @@ pub(super) fn edge_schema(simulate: &Value) -> Value {
             "t_edge": { "type": "number", "description": "Time of the edge in s; the closest edge is taken. Omit to list the last edges" },
             "element": { "type": "string", "description": "Name of the MOSFET whose edge is meant; default any" },
             "t_before": { "type": "number", "exclusiveMinimum": 0, "description": "Window before the edge in s", "default": 150e-9 },
-            "t_after": { "type": "number", "exclusiveMinimum": 0, "description": "Window after the edge in s", "default": 400e-9 },
+            "t_after": { "type": "number", "exclusiveMinimum": 0, "description": "Window after the edge and t_dead in s", "default": 400e-9 },
             "t_dead": { "type": "number", "minimum": 0, "description": "Extra delay of every turn-on in s, for a bridge drawn without dead time", "default": 0 },
             "t_j": { "type": "number", "description": "Junction temperature of all devices in °C", "default": 25 },
-            "l_stray": { "type": "number", "minimum": 0, "description": "Stray inductance in the drain lead of every MOSFET in H: half of the commutation loop of a half bridge", "default": 0 },
+            "l_stray": { "type": "number", "minimum": 0, "description": "Stray inductance in the drain lead of every MOSFET in H: half of the commutation loop of a half bridge, all of it for a MOSFET with a drawn diode", "default": 0 },
             "drive": drive_schema(),
             "device": device_schema("Every MOSFET that devices does not name"),
             "devices": {
@@ -208,13 +239,43 @@ impl From<Drive> for GateDrive {
     }
 }
 
+/// Error for a key of `v` that `schema` does not have.
+fn known_keys(path: &str, v: &Value, schema: &Value) -> Result<(), String> {
+    match v {
+        Value::Object(o) => {
+            let known = &schema["properties"];
+            for (k, v) in o {
+                let s = known.get(k).ok_or_else(|| {
+                    let names: Vec<_> = known
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(k, _)| k.as_str())
+                        .collect();
+                    format!("{path}: unknown key \"{k}\"; known: {}", names.join(", "))
+                })?;
+                known_keys(&format!("{path}.{k}"), v, s)?;
+            }
+            Ok(())
+        }
+        Value::Array(a) => a
+            .iter()
+            .try_for_each(|v| known_keys(path, v, &schema["items"])),
+        _ => Ok(()),
+    }
+}
+
 /// A device argument: the id of a built-in example or the record itself.
 fn device(name: &str, v: &Value) -> Result<DetailedMosfet, String> {
     match v {
         Value::String(id) => find_detailed_mosfet(id).ok_or_else(|| {
             format!("{name}: no built-in detailed MOSFET \"{id}\"; give its datasheet values")
         }),
-        Value::Object(_) => DetailedMosfet::deserialize(v).map_err(|e| format!("{name}: {e}")),
+        Value::Object(_) => {
+            // A misspelt key would silently give a device without, e.g., a body diode.
+            known_keys(name, v, &device_schema("")["anyOf"][1])?;
+            DetailedMosfet::deserialize(v).map_err(|e| format!("{name}: {e}"))
+        }
         _ => Err(format!("{name} must be an id or an object")),
     }
 }
@@ -276,11 +337,25 @@ struct PulseArgs {
     points: Option<usize>,
 }
 
+/// The note for the invented devices among `used`; `None` without one.
+fn example_note<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Option<String> {
+    let ids: Vec<_> = used
+        .filter(|d| d.source.is_example())
+        .map(|d| d.id.as_str())
+        .collect();
+    (!ids.is_empty()).then(|| {
+        format!(
+            "{}: generic example with invented values, not a real part",
+            ids.join(", ")
+        )
+    })
+}
+
 fn room() -> f64 {
     25.0
 }
 
-/// `double_pulse_test`: `{turn_on, turn_off, e_rec, freewheel, table, notes, waveforms, units}`.
+/// `double_pulse_test`: `{turn_on, turn_off, e_rec, loss, freewheel, table, notes, waveforms, units}`.
 pub(super) fn double_pulse_test(args: &Value) -> Result<Value, String> {
     let a = PulseArgs::deserialize(args).map_err(|e| e.to_string())?;
     let points = points_of(a.points)?;
@@ -316,35 +391,26 @@ pub(super) fn double_pulse_test(args: &Value) -> Result<Value, String> {
         let r = run(i).map_err(|e| format!("{e} (at {i} A)"))?;
         table.push(json!({
             "i": i, "e_on": r.on.energy, "e_off": r.off.energy, "e_rec": r.e_rec,
-            "loop_loss": r.on.loop_loss + r.off.loop_loss,
+            "loop_loss": r.on.loop_loss + r.off.loop_loss, "loss": r.loss(),
         }));
     }
     let mut notes = vec![
         "calculated from the datasheet values and stray inductances given, not measured".to_owned(),
     ];
-    if setup.device.source.is_example() {
-        notes.push("the device is a generic example with invented values, not a real part".into());
-    }
-    let other = setup.freewheel.as_ref().unwrap_or(&setup.device);
-    for (name, peak, max) in [
-        ("tested", r.off.v_ds_peak, setup.device.v_ds_max),
-        ("freewheeling", r.freewheel_v_peak, other.v_ds_max),
-    ] {
-        if peak > max {
-            notes.push(format!(
-                "{name} device: the peak voltage of {peak:.0} V is above the rating of {max:.0} V"
-            ));
-        }
-    }
+    notes.extend(example_note(
+        [&setup.device].into_iter().chain(&setup.freewheel),
+    ));
+    notes.extend(setup.notes(&r).map_err(|e| e.to_string())?);
     let mut out = json!({
         "device": setup.device.id,
         "turn_on": figures(&r.on),
         "turn_off": figures(&r.off),
         "e_rec": r.e_rec,
+        "loss": r.loss(),
         "freewheel": { "v_ds_peak": r.freewheel_v_peak, "v_gs_peak": r.freewheel_v_gs_peak },
         "notes": notes,
         "units": {
-            "energy, loop_loss, heat, e_on, e_off, e_rec": "J", "dv_dt": "V/s", "di_dt": "A/s",
+            "energy, loop_loss, heat, e_on, e_off, e_rec, loss": "J", "dv_dt": "V/s", "di_dt": "A/s",
             "v_ds_peak, v_gs_peak, v_ds, v_gs": "V", "i_d_peak, i_d, i": "A", "t": "s, 0 = gate command",
         },
     });
@@ -414,6 +480,9 @@ pub(super) fn switching_edge(args: &Value) -> Result<Value, String> {
     let Some(t) = a.t_edge else {
         let of = |e: &&GateEdge| a.element.as_ref().is_none_or(|n| e.element == *n);
         let mine: Vec<_> = edges.iter().filter(of).collect();
+        if mine.is_empty() {
+            return Err(NO_EDGE.into());
+        }
         let last = &mine[mine.len().saturating_sub(MAX_EDGES)..];
         return Ok(json!({
             "edges": last.iter().map(|e| edge_json(e)).collect::<Vec<_>>(),
@@ -422,8 +491,7 @@ pub(super) fn switching_edge(args: &Value) -> Result<Value, String> {
             "units": { "t": "s", "current": "A" },
         }));
     };
-    let edge = nearest_edge(&edges, t, a.element.as_deref())
-        .ok_or("the run has no edge of a MOSFET with this name")?;
+    let edge = nearest_edge(&edges, t, a.element.as_deref()).ok_or(NO_EDGE)?;
     let d = DetailSettings {
         t_edge: edge.t,
         t_before: a.t_before.unwrap_or(150e-9),
@@ -447,9 +515,11 @@ pub(super) fn switching_edge(args: &Value) -> Result<Value, String> {
     let v =
         look_closer(circuit, ideal, &d, &mut |_| Control::Continue).map_err(|e| e.to_string())?;
     let mut notes = v.notes;
-    if d.device.source.is_example() {
-        notes.push("the device is a generic example with invented values, not a real part".into());
-    }
+    notes.extend(example_note(
+        [&d.device]
+            .into_iter()
+            .chain(d.devices.iter().map(|c| &c.device)),
+    ));
     let mut out = json!({
         "edge": edge_json(edge),
         "window": { "t_start": v.window.t_start, "t_stop": v.window.t_stop },

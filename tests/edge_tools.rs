@@ -62,14 +62,16 @@ fn double_pulse_is_that_of_the_io_crate() {
     assert_eq!(v.len(), 5);
     assert!(v[0].as_f64().unwrap() > 790.0 && v[4].as_f64().unwrap() < 50.0);
     assert!(r["notes"].to_string().contains("invented values"));
-    let over = want.freewheel_v_peak > 1200.0;
-    assert_eq!(
-        r["notes"]
-            .to_string()
-            .contains("freewheeling device: the peak"),
-        over
-    );
-    assert!(!r["notes"].to_string().contains("tested device: the peak"));
+    assert_eq!(r["loss"], json!(want.loss()));
+    assert_eq!(r["table"][1]["loss"], r["loss"]);
+    assert_eq!(r["notes"].as_array().unwrap().len(), 2, "{}", r["notes"]);
+    let long = call(
+        "double_pulse_test",
+        with(pulse(), json!({ "l_loop": 100e-9 })),
+    )
+    .unwrap();
+    let notes = long["notes"].to_string();
+    assert!(notes.contains("other MOSFET: the peak voltage") && notes.contains("parasitic"));
 }
 
 #[test]
@@ -81,6 +83,30 @@ fn double_pulse_takes_datasheet_values_and_names_errors() {
         call("double_pulse_test", pulse()).unwrap()["turn_on"]
     );
     assert!(same.get("waveforms").is_none() && same.get("table").is_none());
+    // A misspelt key is an error, not a device without a body diode.
+    let mut wrong = d.clone();
+    let body = wrong.as_object_mut().unwrap().remove("body").unwrap();
+    wrong["body_diode"] = body.clone();
+    let e =
+        |d: &Value| call("double_pulse_test", with(pulse(), json!({ "device": d }))).unwrap_err();
+    assert!(e(&wrong).contains("unknown key \"body_diode\""));
+    let mut wrong = d.clone();
+    wrong["body"]["Recovery"] = json!({});
+    assert!(e(&wrong).contains("device.body: unknown key"));
+    // A part from a datasheet, as the schema describes it.
+    let mut part = d.clone();
+    part["id"] = json!("PART-1");
+    part["source"] = json!({
+        "kind": "datasheet", "title": "PART-1", "manufacturer": "M", "revision": "1", "page": "3",
+        "extracted_by": { "method": "ai_import", "reviewer": "Ada" },
+    });
+    let r = call(
+        "double_pulse_test",
+        with(pulse(), json!({ "device": part })),
+    )
+    .unwrap();
+    assert_eq!(r["turn_on"], same["turn_on"]);
+    assert!(!r["notes"].to_string().contains("invented"));
     d["r_g_int"] = json!(-1);
     let e = |more: Value| call("double_pulse_test", with(pulse(), more)).unwrap_err();
     assert!(e(json!({ "device": d })).contains("r_g_int"));
@@ -113,6 +139,12 @@ fn an_edge_is_listed_and_calculated() {
         edge["t"].as_f64().unwrap(),
         edge["element"].as_str().unwrap(),
     );
+    assert!(call(
+        "switching_edge",
+        with(run.clone(), json!({ "element": "R9" }))
+    )
+    .unwrap_err()
+    .contains("no edge"));
     let look = json!({
         "t_edge": t + 1e-9, "element": name, "device": DEVICE, "drive": drive(),
         "l_stray": 5e-9, "t_dead": 60e-9, "points": 20,
