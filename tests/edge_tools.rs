@@ -116,6 +116,31 @@ fn double_pulse_takes_datasheet_values_and_names_errors() {
     let notes = r["notes"].to_string();
     assert!(notes.contains("G3R40MT12K: ") && notes.contains("175 °C"));
     assert!(!notes.contains("invented"));
+    // Two real parts: a note for each; the same part twice: one note.
+    let notes = |more: Value| -> Vec<String> {
+        let r = call("double_pulse_test", with(pulse(), more)).unwrap();
+        let notes = r["notes"].as_array().unwrap().iter();
+        notes
+            .map(|n| n.as_str().unwrap().to_owned())
+            .filter(|n| n.starts_with("G3") || n.starts_with("example-"))
+            .collect()
+    };
+    let n = notes(json!({ "device": "G3F25MT06K", "freewheel": "G3R40MT12K" }));
+    assert_eq!(n.len(), 2, "{n:?}");
+    assert!(n[0].starts_with("G3F25MT06K: ") && n[0].contains("8 Ω"));
+    assert!(n[1].starts_with("G3R40MT12K: ") && n[1].contains("175 °C"));
+    let n = notes(json!({ "device": "G3R40MT12K", "freewheel": "G3R40MT12K" }));
+    assert_eq!(n.len(), 1, "{n:?}");
+    let n = notes(json!({ "device": "G3R40MT12K", "freewheel": DEVICE }));
+    assert!(n.len() == 2 && n[1].contains("invented"), "{n:?}");
+    // The caller's own values under the name of a built-in part.
+    let mut own = serde_json::to_value(find_detailed_mosfet("G3R40MT12K").unwrap()).unwrap();
+    own["r_g_int"] = json!(2);
+    let n = notes(json!({ "device": own }));
+    assert_eq!(
+        n,
+        ["G3R40MT12K: values given here, not those of the built-in part"]
+    );
     d["r_g_int"] = json!(-1);
     let e = |more: Value| call("double_pulse_test", with(pulse(), more)).unwrap_err();
     assert!(e(json!({ "device": d })).contains("r_g_int"));
@@ -173,6 +198,15 @@ fn an_edge_is_listed_and_calculated() {
         w[0].as_f64().unwrap() > 40.0 && w[19].as_f64().unwrap() < 5.0,
         "{w}"
     );
+
+    // The limits of a real part that stands in for one MOSFET of the schematic.
+    let real = json!({ "devices": [{ "element": name, "device": "G3F25MT06K" }] });
+    let r = call(
+        "switching_edge",
+        with(run.clone(), with(look.clone(), real)),
+    )
+    .unwrap();
+    assert!(r["notes"].to_string().contains("G3F25MT06K: "), "{r}");
 
     let e = |more: Value| {
         call(

@@ -27,9 +27,9 @@ pub(super) const DOUBLE_PULSE_DESCRIPTION: &str =
      turn-on. The model has no avalanche and no limit of the gate voltage. Pass the notes on. \
      `device` is the id of a \
      built-in part or an object with datasheet values: two points of the transfer \
-     characteristic, capacitances, internal gate resistance, R_DS(on), body diode, package. Ask \
-     the user for values of a real part, or take them from its datasheet with page; never invent \
-     them. The result is only as good as l_loop, which comes from the layout. `currents` adds the \
+     characteristic, capacitances, internal gate resistance, R_DS(on), body diode, package. For a \
+     real part that is not built in, ask the user for the values or take them from its datasheet \
+     with page; never invent them. The result is only as good as l_loop, which comes from the layout. `currents` adds the \
      energies over the load current. `points` adds the waveforms. Units: V, A, Ω, F, H, C, s, °C.";
 
 pub(super) const EDGE_DESCRIPTION: &str =
@@ -337,8 +337,9 @@ struct PulseArgs {
     points: Option<usize>,
 }
 
-/// What a reader must know about the devices among `used`: invented values of an example, and the
-/// description of a real built-in part, which says where its record does not hold.
+/// What a reader must know about the devices among `used`: invented values of an example, the
+/// description of a real built-in part, which says where its record does not hold, and that a
+/// device of the caller with the name of a built-in part has other values.
 fn device_notes<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Vec<String> {
     let mut notes = vec![];
     for d in used {
@@ -347,10 +348,15 @@ fn device_notes<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Vec<Strin
                 "{}: generic example with invented values, not a real part",
                 d.id
             )
-        } else if find_detailed_mosfet(&d.id).as_ref() == Some(d) {
-            format!("{}: {}", d.id, d.description)
         } else {
-            continue;
+            match find_detailed_mosfet(&d.id) {
+                Some(builtin) if builtin == *d => format!("{}: {}", d.id, d.description),
+                Some(_) => format!(
+                    "{}: values given here, not those of the built-in part",
+                    d.id
+                ),
+                None => continue,
+            }
         };
         if !notes.contains(&note) {
             notes.push(note);
