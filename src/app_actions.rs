@@ -30,11 +30,12 @@ pub const MAX_PLOT_SIGNALS: usize = 8;
 
 /// The views of the app that [`AppAction::OpenView`] can open. The names are stored on devices
 /// and are part of the action's schema, so they are never renamed.
-pub const APP_VIEWS: [&str; 14] = [
+pub const APP_VIEWS: [&str; 15] = [
     "project",
     "results",
     "schematic",
     "plot",
+    "switching",
     "field",
     "magnetics",
     "mission",

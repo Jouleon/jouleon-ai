@@ -78,7 +78,7 @@ struct CompactTool {
 /// simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas of 6 000+
 /// characters), the other field tools (capacitance, current flow, R_ac sweep, field map,
 /// convergence, `field2d_thermal`, `field2d_transient`), `import_plecs_model` (the app imports
-/// such files itself), `foster_to_cauer`,
+/// such files itself), `double_pulse_test`, `switching_edge` (long device records), `foster_to_cauer`,
 /// `shared_heatsink_temperatures`, `validate_project`, `buck_thermal` and `b6_thermal`.
 pub const COMPACT_TOOLS: &[&str] = &[
     "list_components",

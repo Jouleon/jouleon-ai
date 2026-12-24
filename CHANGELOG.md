@@ -4,6 +4,20 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.9.0] - 2026-12-24
+
+### Added
+
+- Tool `double_pulse_test`: E_on, E_off, E_rec, slopes, peaks and loss of a MOSFET in a half bridge
+  with a real device model, from datasheet values or a built-in example.
+- Tool `switching_edge`: lists the edges of a schematic run and calculates one of them again with
+  real MOSFETs. Both tools are not in the compact set.
+- The assistant can open the app view of the switching edge.
+
+### Changed
+
+- Requires `jouleon-core` 3.5.0, `jouleon-library` 3.2.0 and `jouleon-io` 4.3.0.
+
 ## [3.8.0] - 2026-12-24
 
 ### Added

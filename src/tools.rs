@@ -22,6 +22,7 @@ pub(crate) mod controller;
 mod custom2d;
 mod datasheet;
 mod design;
+mod edge;
 mod fem_input;
 mod field2d;
 mod magnetics;
@@ -110,6 +111,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "schematic_simulate",
             description: schematic::SIMULATE_DESCRIPTION,
             input_schema: schematic::simulate_schema(&transient),
+        },
+        ToolSpec {
+            name: "switching_edge",
+            description: edge::EDGE_DESCRIPTION,
+            input_schema: edge::edge_schema(&schematic::simulate_schema(&transient)),
         },
         ToolSpec {
             name: "simulate_mission",
@@ -1042,6 +1048,11 @@ fn base_specs() -> Vec<ToolSpec> {
             description: plecs::DESCRIPTION,
             input_schema: plecs::input_schema(),
         },
+        ToolSpec {
+            name: "double_pulse_test",
+            description: edge::DOUBLE_PULSE_DESCRIPTION,
+            input_schema: edge::double_pulse_schema(),
+        },
     ]
 }
 
@@ -1325,6 +1336,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "field2d_transient" => transient2d::field2d_transient(args),
         "propose_component" => datasheet::propose_component(args),
         "import_plecs_model" => plecs::import_plecs_model(args),
+        "double_pulse_test" => edge::double_pulse_test(args),
+        "switching_edge" => edge::switching_edge(args),
         "load_profile_simulate" => mission::load_profile_simulate(args),
         "magnetics_design" => design::magnetics_design(args),
         "optimize_design" => optimizer::optimize_design(args),
