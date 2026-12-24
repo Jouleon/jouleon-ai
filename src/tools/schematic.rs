@@ -7,10 +7,12 @@
 
 use jouleon_core::circuit::{Circuit, Control, ElementKind, NodeId};
 use jouleon_io::schematic::{Diagnostic, Schematic, SchematicNetlist};
-use jouleon_io::{simulate_controlled, CircuitController, ControllerSeries, ControllerTrace};
+use jouleon_io::{
+    controller_steps, simulate_controlled, CircuitController, ControllerSeries, ControllerTrace,
+};
 use serde_json::{json, Value};
 
-use super::circuit;
+use super::{circuit, controller::steps_json};
 
 /// Description of `schematic_to_netlist`.
 pub(super) const NETLIST_DESCRIPTION: &str = "Schematic (file format of the Jouleon schematic \
@@ -35,8 +37,11 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
      measures, switching events, final_state, step counts, warnings) plus nodes and the \
      schematic warnings. With controller the duty cycles come from a digital controller, a Rhai \
      script called once per sampling period (closed loop); the result then has controller: \
-     {samples, t_s, inputs, outputs, signals}, each signal with unit, first, last, min, max \
-     and values at t_s (at most 1000 evenly spaced samples). Units: V, A, Ω, H, F, s, Hz.";
+     {samples, t_s, inputs, outputs, signals, steps}, each signal with unit, first, last, min, \
+     max and values at t_s (at most 1000 evenly spaced samples); steps: after the start and each \
+     load or source step the overshoot, undershoot (in unit), t_settling_s (into ±1 % of the set \
+     point, null = not reached), final_error and final_ripple of an input with a set point \
+     (parameter v_ref for v_out). Units: V, A, Ω, H, F, s, Hz.";
 
 /// Schema of the `schematic` argument.
 fn schematic_schema() -> Value {
@@ -104,9 +109,15 @@ fn controller_schema() -> Value {
 /// Largest number of samples per controller series in a result (count).
 const MAX_CONTROLLER_VALUES: usize = 1000;
 
-/// The controller's samples for a result: `values` thinned out evenly to `limit` samples (0:
-/// left out), and first, last, smallest and largest value of all samples.
-pub(crate) fn controller_json(c: &ControllerTrace, limit: usize) -> Value {
+/// The controller's samples of a run of `schematic` for a result: `values` thinned out evenly to
+/// `limit` samples (0: left out), first, last, smallest and largest value of all samples, and the
+/// answers to the steps in the circuit.
+pub(crate) fn controller_json(
+    schematic: &Schematic,
+    controller: &CircuitController,
+    c: &ControllerTrace,
+    limit: usize,
+) -> Value {
     let every = c.times.len().div_ceil(limit.max(1)).max(1);
     let thin = |x: &[f64]| -> Vec<f64> { x.iter().step_by(every).copied().collect() };
     let group = |series: &[ControllerSeries]| -> Value {
@@ -134,6 +145,7 @@ pub(crate) fn controller_json(c: &ControllerTrace, limit: usize) -> Value {
         "inputs": group(&c.inputs),
         "outputs": group(&c.outputs),
         "signals": group(&c.signals),
+        "steps": steps_json(&controller_steps(schematic, controller, c)),
     });
     if limit > 0 {
         out["t_s"] = json!(thin(&c.times));
@@ -261,7 +273,7 @@ pub(super) fn schematic_simulate(args: &Value) -> Result<Value, String> {
                 let (r, trace) =
                     simulate_controlled(&s, &n, &c, opts, x0, &mut |_| Control::Continue)
                         .map_err(|e| e.to_string())?;
-                Ok((r, controller_json(&trace, MAX_CONTROLLER_VALUES)))
+                Ok((r, controller_json(&s, &c, &trace, MAX_CONTROLLER_VALUES)))
             }),
         )?,
     };

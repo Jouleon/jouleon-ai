@@ -18,6 +18,7 @@ use jouleon_core::topology::{
 use serde_json::{json, Value};
 
 mod circuit;
+mod controller;
 mod custom2d;
 mod datasheet;
 mod design;
@@ -143,6 +144,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "converter_filter_design",
             description: passives::FILTER_DESCRIPTION,
             input_schema: passives::filter_schema(),
+        },
+        ToolSpec {
+            name: "controller_design",
+            description: controller::DESCRIPTION,
+            input_schema: controller::schema(),
         },
     ]);
     specs
@@ -1318,6 +1324,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "measurement_chain" => measurement::measurement_chain(args),
         "lc_from_parameters" => passives::lc_from_parameters(args),
         "converter_filter_design" => passives::converter_filter_design(args),
+        "controller_design" => controller::controller_design(args),
         "workspace_changes_since_tag" => workspace::changes_since_tag(args),
         other => Err(format!("unknown tool: {other}")),
     }

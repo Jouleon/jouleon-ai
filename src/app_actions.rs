@@ -16,8 +16,8 @@ use std::sync::Mutex;
 
 use jouleon_io::{
     apply_edits, changed_parameters, editable_parameters, new_circuit_project, new_project,
-    AppliedEdit, Edit, EditOutcome, EditValue, ProjectDocument, SimulationMode, Study,
-    TemplateTopology, MAX_EDITS,
+    AppliedEdit, CircuitAnalysis, Edit, EditOutcome, EditValue, ProjectDocument, SimulationMode,
+    Study, TemplateTopology, MAX_EDITS,
 };
 use jouleon_library::Library;
 use serde::Deserialize;
@@ -153,7 +153,9 @@ pub fn app_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "app_calculate",
             description: "Calculate the project open in the app and show the results. Returns \
-                          losses (W), efficiency and junction temperatures (°C) per device.",
+                          losses (W), efficiency and junction temperatures (°C) per device. With \
+                          a controller also controller.steps: overshoot, undershoot and \
+                          t_settling_s after the start and each load step.",
             input_schema: object(json!({}), json!([])),
         },
         ToolSpec {
@@ -210,7 +212,8 @@ pub fn app_specs() -> Vec<ToolSpec> {
                           = pi, pid, on, off or none; then controller.script (Rhai, \
                           fn control(m, p)), controller.inputs, controller.outputs, \
                           controller.t_sample, controller.t_offset and \
-                          controller.t_delay in s, controller.<name> for its numbers.",
+                          controller.t_delay in s, controller.<name> for its numbers. Gains: \
+                          pass changes of controller_design.",
             input_schema: object(
                 json!({ "changes": change("The changes") }),
                 json!(["changes"]),
@@ -540,8 +543,20 @@ pub fn run_result(doc: &ProjectDocument) -> Result<Value, String> {
             "devices": r.devices.iter().map(|d| device(&d.name, d.total(), d.t_j, d.t_j_max)).collect::<Vec<_>>(),
             "warnings": warnings(&r.warnings),
         });
-        if let Some(c) = &r.run.controller {
-            out["controller"] = crate::tools::controller_json(c, 0);
+        if let (
+            Some(trace),
+            Study::Circuit {
+                schematic,
+                analysis:
+                    CircuitAnalysis {
+                        controller: Some(controller),
+                        ..
+                    },
+                ..
+            },
+        ) = (&r.run.controller, &doc.project.study)
+        {
+            out["controller"] = crate::tools::controller_json(schematic, controller, trace, 0);
         }
         return Ok(out);
     }

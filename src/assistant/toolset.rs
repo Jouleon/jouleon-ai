@@ -42,8 +42,8 @@ struct CompactTool {
 }
 
 /// The compact set, chosen to answer the example prompts of both prompt files with the
-/// smallest schemas (#287; description and schema text together below 26 500 bytes, 24 000
-/// before the L/C tools of 3.2.0):
+/// smallest schemas (#287; description and schema text together below 27 800 bytes, 26 500
+/// before the controller design of 3.7.0):
 ///
 /// - `list_components`, `get_component`: the component library (never invent datasheet
 ///   values).
@@ -68,6 +68,8 @@ struct CompactTool {
 ///   or A_L and C of a plate capacitor; L and C_out of a buck, boost or flyback from ripple
 ///   targets. The wire, coax, microstrip and DC-bias models and the push-pull and full-bridge
 ///   filters are in the full set only.
+/// - `controller_design` (3.7.0): gains of a PI or PID controller for the own circuit that is open
+///   in the app; without the check of given gains and the crossover limit.
 ///
 /// Left out ([`ToolSet::Full`] only): the schematic tools (a small model cannot author a
 /// schematic object), `simulate_mission`, `rainflow`, `lifetime_estimate`,
@@ -93,6 +95,7 @@ pub const COMPACT_TOOLS: &[&str] = &[
     "magnetics_design",
     "lc_from_parameters",
     "converter_filter_design",
+    "controller_design",
 ];
 
 /// Tools offered to a model with a small context window ([`super::Assistant::fit_context`]): the
@@ -470,6 +473,34 @@ const COMPACT: &[CompactTool] = &[
             ("n", "Turns ratio, dimensionless (flyback)"),
         ],
     },
+    CompactTool {
+        name: "controller_design",
+        description: "Gains and stability margins of a PI or PID voltage controller for a buck \
+                      or boost. Pass its changes unchanged to app_change_project. Units: V, A, \
+                      H, F, Ω, Hz, s.",
+        drop: &[
+            "gain_margin",
+            "f_c_max",
+            "kp",
+            "ki",
+            "kd",
+            "t_f",
+            "t_sample",
+            "t_delay",
+        ],
+        drop_enum: &[],
+        require: &[],
+        describe: &[
+            ("topology", "Converter"),
+            ("law", "pid is faster"),
+            ("v_out", "Set point in V"),
+            ("i_out", "Largest load in A"),
+            ("i_out_min", "Smallest load in A, default i_out"),
+            ("r_l", "Winding plus switch resistance in Ω"),
+            ("r_esr", "ESR of the capacitor in Ω"),
+            ("phase_margin_deg", "Smallest phase margin in °"),
+        ],
+    },
 ];
 
 impl ToolSet {
@@ -634,7 +665,7 @@ mod tests {
     #[test]
     fn compact_set_with_app_actions_keeps_the_size_limit() {
         let specs = ToolSet::Compact.specs_with_app();
-        assert!(size(&specs) < 26_500, "{}", size(&specs));
+        assert!(size(&specs) < 27_800, "{}", size(&specs));
         for name in REPLACED_BY_APP {
             assert!(ToolSet::Compact.contains(name), "{name}");
             assert!(!specs.iter().any(|s| s.name == name), "{name}");
@@ -734,7 +765,10 @@ mod tests {
         // Nano) add about 2 300 bytes, pruned to the core / A_L / plate models and the buck,
         // boost and flyback filters. About 7 500 tokens, leaving more than 4 500 of the local
         // backend's 12 288-token context for the conversation.
-        assert!(size(&compact) < 26_500, "{}", size(&compact));
+        // 27 800 since 3.7.0: controller_design adds about 850 bytes and the assistant cannot
+        // design a controller without it (it must not calculate itself); about 7 800 tokens,
+        // leaving more than 4 000.
+        assert!(size(&compact) < 27_800, "{}", size(&compact));
         // Templates that need a dropped property are not offered.
         let rl = compact
             .iter()

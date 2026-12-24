@@ -245,6 +245,9 @@ pub fn key_dimension(key: &str) -> Option<&'static str> {
         ("c_out_f", "F"),
         ("eps_eff", "1"),
         ("ripple_ratio", "1"),
+        // Margins of controller_design (3.7.0).
+        ("gain_margin", "1"),
+        ("m_s", "1"),
         ("iterations", "1"),
         // Names whose last part only looks like a unit suffix (magnetics and transformer
         // designer, IGBT energy scaling), v2.12.0 review findings 3 and 5.
