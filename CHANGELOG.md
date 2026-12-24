@@ -4,6 +4,19 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.8.0] - 2026-12-24
+
+### Added
+
+- Tool `import_plecs_model`: reads a PLECS thermal model of a MOSFET (local file or its XML text)
+  and gives E_on, E_off, R_DS(on), the body diode and R_th,jc at an operating point, the loss
+  tables and a library record. The record says that no person has checked it; nothing is saved.
+  Not in the compact set.
+
+### Changed
+
+- Requires `jouleon-core` 3.4.0 and `jouleon-io` 4.2.0.
+
 ## [3.7.0] - 2026-12-24
 
 ### Added
