@@ -98,6 +98,7 @@ fn a_design_keeps_the_asked_margins() {
     close(&assumed["r_l_ohm"], 5e-3, 0.0);
     close(&assumed["r_esr_ohm"], 2e-3, 0.0);
     assert_eq!(r["changes"][2]["value"], r["gains"]["kp"]);
+    assert!(r["applied"].as_str().unwrap().starts_with("no"));
     let r = call(
         "controller_design",
         &with(

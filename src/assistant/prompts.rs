@@ -308,15 +308,17 @@ ihn in Jouleon nach Bestätigung übernimmt; behaupte nie, du hättest das Proje
 /// the tool `controller_design`.
 pub const CONTROLLER_PROMPT_EN: &str = "\
 - A controller for the open own circuit: controller_design with the values of the circuit below \
-(v_in, L, C, resistances, f_sw) and the output voltage and load current; ask for what is \
-missing. Then app_change_project with the changes it returned, then judge controller.steps of \
-the result; v_out in controller.inputs has to measure the output net.";
+(v_in, L, C, resistances, f_sw) and the output voltage and load current (10 to 20 A: \
+i_out_min = 10, i_out = 20); ask for what is missing. The design changes nothing yet: then \
+always call app_change_project with the changes it returned. Then judge controller.steps of the \
+result; v_out in controller.inputs has to measure the output net.";
 
 /// German rule for a controller.
 pub const CONTROLLER_PROMPT_DE: &str = "\
 - Ein Regler für die offene eigene Schaltung: controller_design mit den Werten der Schaltung \
-unten (v_in, L, C, Widerstände, f_sw) und mit Ausgangsspannung und Laststrom; frage nach, was \
-fehlt. Dann app_change_project mit den changes daraus, dann controller.steps im Ergebnis \
+unten (v_in, L, C, Widerstände, f_sw) und mit Ausgangsspannung und Laststrom (10 bis 20 A: \
+i_out_min = 10, i_out = 20); frage nach, was fehlt. Die Auslegung ändert noch nichts: rufe dann \
+immer app_change_project mit den changes daraus auf. Danach controller.steps im Ergebnis \
 beurteilen; v_out in controller.inputs muss das Ausgangsnetz messen.";
 
 /// English rules for the app actions.

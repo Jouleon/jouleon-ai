@@ -23,7 +23,7 @@ pub(super) const DESCRIPTION: &str =
      signals; \
      check the result by a simulation with a load step. Returns duty, law, gains {kp in 1/V, ki \
      in 1/(V·s), kd in s/V, t_f_s}, assumed (t_sample_s, t_delay_s, r_l_ohm and r_esr_ohm it \
-     used), full_load and min_load (each i_out_a, stable, \
+     used), applied (a design changes no project), full_load and min_load (each i_out_a, stable, \
      f_crossover_hz, phase_margin_deg, gain_margin as a factor, m_s = maximum sensitivity, \
      deviation_v_per_a = largest output deviation per ampere of a load step, t_recovery_s until \
      the deviation is below 10 % of its largest value; null = none, or the loop is unstable), \
@@ -264,6 +264,9 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
         );
     }
     Ok(json!({
+        // A small model took the design for the change of the project (Qwen2.5 7B, 2026-12-24).
+        "applied": "no: this is only a design, no project has changed. To put the controller into \
+                    the circuit open in the app, call app_change_project with these changes now",
         "duty": duty,
         "law": template.key(),
         "gains": { "kp": gains.kp, "ki": gains.ki, "kd": gains.kd, "t_f_s": gains.t_f },
