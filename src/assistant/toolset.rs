@@ -482,14 +482,18 @@ const COMPACT: &[CompactTool] = &[
                       Ω, Hz.",
         drop: &["f_c_max", "kp", "ki", "kd", "t_f", "t_sample", "t_delay"],
         drop_enum: &[],
-        require: &[],
+        // Left out for "10 to 20 A": the margins at the smallest load are the critical ones.
+        require: &["i_out_min"],
         describe: &[
             ("topology", "Converter"),
             ("law", "pid is faster"),
             ("v_out", "Set point in V"),
             ("i_out", "Largest load in A"),
-            ("i_out_min", "Smallest load in A, e.g. 10 of 10 to 20 A"),
-            ("r_l", "Winding plus switch in Ω"),
+            (
+                "i_out_min",
+                "Smallest load in A; i_out if the load is fixed",
+            ),
+            ("r_l", "Winding plus switch in Ω, not the load"),
             ("r_esr", "Capacitor ESR in Ω"),
             ("phase_margin_deg", "Phase margin in °"),
             ("gain_margin", "Gain margin, factor, not dB"),

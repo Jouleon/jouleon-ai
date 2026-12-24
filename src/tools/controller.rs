@@ -46,7 +46,7 @@ pub(super) fn schema() -> Value {
             "i_out_min": n("Smallest load current in A, >= 0; the margins hold there too (less load damps less); default: i_out"),
             "l": n("Inductance in H"),
             "c_out": n("Output capacitance in F"),
-            "r_l": { "type": "number", "description": "Resistance in series with the inductor in Ω: winding plus r_ds_on of a switch", "default": 0 },
+            "r_l": { "type": "number", "description": "Resistance in series with the inductor in Ω: winding plus r_ds_on of a switch, not the load", "default": 0 },
             "r_esr": { "type": "number", "description": "Series resistance of the output capacitor in Ω", "default": 0 },
             "f_sw": n("Switching frequency in Hz"),
             "t_sample": n("Sampling period in s, a whole number of PWM periods; default 1/f_sw"),
@@ -166,6 +166,16 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
     );
     plant.r_l = opt(args, "r_l")?.unwrap_or(0.0);
     plant.r_esr = opt(args, "r_esr")?.unwrap_or(0.0);
+    // The load resistance v_out/i_out drops v_out: Qwen2.5 7B passed that of the open circuit
+    // (2026-12-24) and got gains for a converter that does not exist.
+    if plant.r_l * plant.i_out > 0.5 * plant.v_out && plant.v_out > 0.0 {
+        return Err(format!(
+            "r_l = {} Ω drops more than half of the output voltage at i_out: r_l is the \
+             resistance in series with the inductor (winding plus switch), not the load \
+             resistance; leave r_l out if it is not known",
+            plant.r_l
+        ));
+    }
     let (t_sample, t_delay) = (opt(args, "t_sample")?, opt(args, "t_delay")?);
     plant.t_sample = t_sample.unwrap_or(plant.t_sample);
     plant.t_delay = t_delay.unwrap_or(plant.t_sample);

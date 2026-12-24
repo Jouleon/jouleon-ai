@@ -317,6 +317,16 @@ fn a_design_that_is_only_talked_about_is_asked_for_once() {
     assert_eq!(r.2, 0);
 }
 
+/// The load resistance is no winding resistance: 12 V at 10 A or 20 A.
+#[test]
+fn the_load_resistance_as_r_l_is_an_error() {
+    for r_l in [0.6, 1.2] {
+        let e = call("controller_design", &with(buck(), json!({ "r_l": r_l }))).unwrap_err();
+        assert!(e.contains("not the load resistance"), "{e}");
+    }
+    call("controller_design", &with(buck(), json!({ "r_l": 0.03 }))).unwrap();
+}
+
 /// A design for the open circuit keeps the times of its controller, unless they are given.
 #[test]
 fn a_design_keeps_the_times_of_the_open_controller() {

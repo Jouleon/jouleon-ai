@@ -13,7 +13,8 @@ All notable changes to `jouleon-ai` are listed here. The format follows
   with phase margin, gain margin and the predicted answer to a load step; or these figures for
   given gains. Its `changes` go unchanged into `app_change_project`. Also in the
   compact set, there without the check of given gains and the times. For the own circuit that is
-  open it takes the sampling period and the delay of its controller when they are omitted.
+  open it takes the sampling period and the delay of its controller when they are omitted. A load
+  resistance given as the winding resistance `r_l` is an error.
 - Results of a run with a controller (`schematic_simulate`, `app_calculate`,
   `app_change_project`) have `steps`: overshoot, undershoot, settling time and remaining error
   after the start and after each load or source step.
