@@ -325,11 +325,16 @@ pub(super) fn double_pulse_test(args: &Value) -> Result<Value, String> {
     if setup.device.source.is_example() {
         notes.push("the device is a generic example with invented values, not a real part".into());
     }
-    if r.off.v_ds_peak > setup.device.v_ds_max {
-        notes.push(format!(
-            "the peak voltage of {:.0} V is above the rating of {:.0} V",
-            r.off.v_ds_peak, setup.device.v_ds_max
-        ));
+    let other = setup.freewheel.as_ref().unwrap_or(&setup.device);
+    for (name, peak, max) in [
+        ("tested", r.off.v_ds_peak, setup.device.v_ds_max),
+        ("freewheeling", r.freewheel_v_peak, other.v_ds_max),
+    ] {
+        if peak > max {
+            notes.push(format!(
+                "{name} device: the peak voltage of {peak:.0} V is above the rating of {max:.0} V"
+            ));
+        }
     }
     let mut out = json!({
         "device": setup.device.id,

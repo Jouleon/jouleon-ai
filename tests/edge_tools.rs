@@ -62,6 +62,14 @@ fn double_pulse_is_that_of_the_io_crate() {
     assert_eq!(v.len(), 5);
     assert!(v[0].as_f64().unwrap() > 790.0 && v[4].as_f64().unwrap() < 50.0);
     assert!(r["notes"].to_string().contains("invented values"));
+    let over = want.freewheel_v_peak > 1200.0;
+    assert_eq!(
+        r["notes"]
+            .to_string()
+            .contains("freewheeling device: the peak"),
+        over
+    );
+    assert!(!r["notes"].to_string().contains("tested device: the peak"));
 }
 
 #[test]
