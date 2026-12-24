@@ -107,10 +107,19 @@ fn double_pulse_takes_datasheet_values_and_names_errors() {
     .unwrap();
     assert_eq!(r["turn_on"], same["turn_on"]);
     assert!(!r["notes"].to_string().contains("invented"));
+    // A real built-in part: its description names the limits of the record.
+    let r = call(
+        "double_pulse_test",
+        with(pulse(), json!({ "device": "G3R40MT12K" })),
+    )
+    .unwrap();
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("G3R40MT12K: ") && notes.contains("175 °C"));
+    assert!(!notes.contains("invented"));
     d["r_g_int"] = json!(-1);
     let e = |more: Value| call("double_pulse_test", with(pulse(), more)).unwrap_err();
     assert!(e(json!({ "device": d })).contains("r_g_int"));
-    assert!(e(json!({ "device": "G3R40MT12K" })).contains("datasheet values"));
+    assert!(e(json!({ "device": "NO-SUCH-PART" })).contains("datasheet values"));
     assert!(e(json!({ "device": 4 })).contains("device"));
     assert!(e(json!({ "l_loop": 0 })).contains("l_loop"));
     assert!(e(json!({ "points": 201 })).contains("200"));

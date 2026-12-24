@@ -26,7 +26,7 @@ pub(super) const DOUBLE_PULSE_DESCRIPTION: &str =
      turn_off, not e_off. freewheel.v_gs_peak (V) above the threshold voltage means a parasitic \
      turn-on. The model has no avalanche and no limit of the gate voltage. Pass the notes on. \
      `device` is the id of a \
-     built-in example or an object with datasheet values: two points of the transfer \
+     built-in part or an object with datasheet values: two points of the transfer \
      characteristic, capacitances, internal gate resistance, R_DS(on), body diode, package. Ask \
      the user for values of a real part, or take them from its datasheet with page; never invent \
      them. The result is only as good as l_loop, which comes from the layout. `currents` adds the \
@@ -61,9 +61,9 @@ fn device_schema(what: &str) -> Value {
         .map(|d| d.id)
         .collect();
     json!({
-        "description": format!("{what}: id of a built-in example ({}) or an object with datasheet values", ids.join(", ")),
+        "description": format!("{what}: id of a built-in part ({}) or an object with datasheet values", ids.join(", ")),
         "anyOf": [
-            { "type": "string", "description": "Id of a built-in example" },
+            { "type": "string", "description": "Id of a built-in part" },
             {
                 "type": "object",
                 "properties": {
@@ -265,7 +265,7 @@ fn known_keys(path: &str, v: &Value, schema: &Value) -> Result<(), String> {
     }
 }
 
-/// A device argument: the id of a built-in example or the record itself.
+/// A device argument: the id of a built-in part or the record itself.
 fn device(name: &str, v: &Value) -> Result<DetailedMosfet, String> {
     match v {
         Value::String(id) => find_detailed_mosfet(id).ok_or_else(|| {
@@ -337,18 +337,26 @@ struct PulseArgs {
     points: Option<usize>,
 }
 
-/// The note for the invented devices among `used`; `None` without one.
-fn example_note<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Option<String> {
-    let ids: Vec<_> = used
-        .filter(|d| d.source.is_example())
-        .map(|d| d.id.as_str())
-        .collect();
-    (!ids.is_empty()).then(|| {
-        format!(
-            "{}: generic example with invented values, not a real part",
-            ids.join(", ")
-        )
-    })
+/// What a reader must know about the devices among `used`: invented values of an example, and the
+/// description of a real built-in part, which says where its record does not hold.
+fn device_notes<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Vec<String> {
+    let mut notes = vec![];
+    for d in used {
+        let note = if d.source.is_example() {
+            format!(
+                "{}: generic example with invented values, not a real part",
+                d.id
+            )
+        } else if find_detailed_mosfet(&d.id).as_ref() == Some(d) {
+            format!("{}: {}", d.id, d.description)
+        } else {
+            continue;
+        };
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
 }
 
 fn room() -> f64 {
@@ -397,7 +405,7 @@ pub(super) fn double_pulse_test(args: &Value) -> Result<Value, String> {
     let mut notes = vec![
         "calculated from the datasheet values and stray inductances given, not measured".to_owned(),
     ];
-    notes.extend(example_note(
+    notes.extend(device_notes(
         [&setup.device].into_iter().chain(&setup.freewheel),
     ));
     notes.extend(setup.notes(&r).map_err(|e| e.to_string())?);
@@ -515,7 +523,7 @@ pub(super) fn switching_edge(args: &Value) -> Result<Value, String> {
     let v =
         look_closer(circuit, ideal, &d, &mut |_| Control::Continue).map_err(|e| e.to_string())?;
     let mut notes = v.notes;
-    notes.extend(example_note(
+    notes.extend(device_notes(
         [&d.device]
             .into_iter()
             .chain(d.devices.iter().map(|c| &c.device)),
