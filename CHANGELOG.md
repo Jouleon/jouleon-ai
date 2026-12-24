@@ -4,6 +4,17 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.0] - 2026-12-24
+
+### Added
+
+- The MOSFETs G3R40MT12K and G3F25MT06K of jouleon-library 3.3.0 in all tools with library parts.
+  `double_pulse_test` and `switching_edge` name the limits of such a record in their notes.
+
+### Changed
+
+- Requires `jouleon-library` 3.3.0 and `jouleon-io` 4.3.1.
+
 ## [3.9.0] - 2026-12-24
 
 ### Added
