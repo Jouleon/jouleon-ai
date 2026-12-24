@@ -250,7 +250,9 @@ fn a_design_that_is_only_talked_about_is_asked_for_once() {
         let mut retries = 0;
         let answer = a
             .run_turn("Design a PID controller for the circuit", &mut |e| {
-                retries += usize::from(matches!(e, AssistantEvent::Retry { .. }));
+                retries += usize::from(
+                    matches!(e, AssistantEvent::Retry { reason } if reason.contains("controller design")),
+                );
                 true
             })
             .unwrap();
@@ -298,6 +300,7 @@ fn a_design_that_is_only_talked_about_is_asked_for_once() {
         true,
     );
     assert_eq!(r.1, ["controller_design", "app_change_project"]);
+    assert_eq!(r.2, 0);
     // Another converter, a template project, a check of given gains, a cloud model.
     let other = with(args.clone(), json!({ "l": 10e-6 }));
     let other = || ScriptedTurn::call("controller_design", other.clone());
