@@ -25,10 +25,11 @@ const TYPES: &[&str] = &[
 
 /// SI unit atoms accepted in descriptions (AGENTS.md rule 4). Compound units combine atoms with
 /// `/`, `·` or `*` and optional exponents (`²`, `³`, `^n`), e.g. `K/W`, `J/K`, `S/m`, `W/m²`.
-/// `°C` is for absolute temperatures, `K` for temperature differences.
+/// `°C` is for absolute temperatures, `K` for temperature differences, `°` for a phase margin
+/// (3.7.0; the unit of every textbook and datasheet, accepted for use with the SI).
 const UNIT_ATOMS: &[&str] = &[
     "V", "A", "W", "Ω", "H", "F", "J", "s", "Hz", "K", "°C", "S", "m", "kg", "C", "T", "Wb", "N",
-    "Pa",
+    "Pa", "°",
 ];
 
 /// Words that mark a number as dimensionless. `1` is the SI notation for a dimensionless

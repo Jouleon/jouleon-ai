@@ -1,0 +1,495 @@
+{
+  "format_version": 14,
+  "name": "Controlled buck 48 V to 12 V, load step 10 A to 20 A",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "low_side",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "circuit",
+    "schematic": {
+      "title": "Buck converter with digital voltage control",
+      "symbols": [
+        {
+          "name": "V_in",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 48.0
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "HS",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.004,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 200000.0,
+              "duty": 0.25,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 12,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "high_side"
+        },
+        {
+          "name": "LS",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.004,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 200000.0,
+              "duty": 0.25,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": true
+            }
+          },
+          "position": {
+            "x": 12,
+            "y": 14
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "low_side"
+        },
+        {
+          "name": "L",
+          "kind": "inductor",
+          "params": {
+            "l": 4.7e-6,
+            "i0": 10.0
+          },
+          "position": {
+            "x": 16,
+            "y": 10
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "C",
+          "kind": "capacitor",
+          "params": {
+            "c": 0.0002,
+            "v0": 12.0
+          },
+          "position": {
+            "x": 24,
+            "y": 14
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R_load",
+          "kind": "resistor",
+          "params": {
+            "r": 1.2
+          },
+          "position": {
+            "x": 30,
+            "y": 14
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R_step",
+          "kind": "resistor",
+          "params": {
+            "r": 1.2
+          },
+          "position": {
+            "x": 36,
+            "y": 12
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "S_step",
+          "kind": "switch",
+          "params": {
+            "r_on": 0.001,
+            "r_off": 1000000.0,
+            "gate": {
+              "f_sw": 250.0,
+              "duty": 0.5,
+              "phase": 0.5,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 36,
+            "y": 18
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 0,
+            "y": 20
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "in"
+          },
+          "position": {
+            "x": 6,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "sw"
+          },
+          "position": {
+            "x": 12,
+            "y": 10
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "out"
+          },
+          "position": {
+            "x": 24,
+            "y": 10
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 6
+            },
+            {
+              "x": 0,
+              "y": 2
+            },
+            {
+              "x": 12,
+              "y": 2
+            },
+            {
+              "x": 12,
+              "y": 4
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 12,
+              "y": 8
+            },
+            {
+              "x": 12,
+              "y": 12
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 12,
+              "y": 10
+            },
+            {
+              "x": 14,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 18,
+              "y": 10
+            },
+            {
+              "x": 36,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": 10
+            },
+            {
+              "x": 24,
+              "y": 12
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 30,
+              "y": 10
+            },
+            {
+              "x": 30,
+              "y": 12
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 36,
+              "y": 14
+            },
+            {
+              "x": 36,
+              "y": 16
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 10
+            },
+            {
+              "x": 0,
+              "y": 20
+            },
+            {
+              "x": 36,
+              "y": 20
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 12,
+              "y": 16
+            },
+            {
+              "x": 12,
+              "y": 20
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": 16
+            },
+            {
+              "x": 24,
+              "y": 20
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 30,
+              "y": 16
+            },
+            {
+              "x": 30,
+              "y": 20
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 12,
+          "y": 10
+        },
+        {
+          "x": 24,
+          "y": 10
+        },
+        {
+          "x": 30,
+          "y": 10
+        },
+        {
+          "x": 12,
+          "y": 20
+        },
+        {
+          "x": 24,
+          "y": 20
+        },
+        {
+          "x": 30,
+          "y": 20
+        }
+      ]
+    },
+    "analysis": {
+      "mode": "transient",
+      "t_stop": 0.004,
+      "h_max": 2.5e-7,
+      "dc_start": false,
+      "controller": {
+        "enabled": true,
+        "t_offset": 0.0,
+        "inputs": [
+          {
+            "name": "v_out",
+            "signal": "v(out)"
+          },
+          {
+            "name": "i_l",
+            "signal": "i(L)"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "duty",
+            "gates": [
+              "HS",
+              "LS"
+            ],
+            "initial": 0.25
+          }
+        ],
+        "parameters": [
+          {
+            "name": "v_ref",
+            "value": 12.0
+          },
+          {
+            "name": "kp",
+            "value": 0.02
+          },
+          {
+            "name": "ki",
+            "value": 200.0
+          },
+          {
+            "name": "kd",
+            "value": 1e-6
+          },
+          {
+            "name": "t_f",
+            "value": 2e-6
+          },
+          {
+            "name": "d_max",
+            "value": 0.9
+          },
+          {
+            "name": "d_start",
+            "value": 0.25
+          }
+        ],
+        "script": [
+          "// Digital PID controller of the output voltage with a filtered derivative.",
+          "//",
+          "// control() runs once per sample (default: once per PWM period).",
+          "//   m     measured values: m.v_out in V, m.i_l in A, m.t in s",
+          "//   p     parameters from the table, and p.t_s, the sampling period in s",
+          "//   this  the controller's memory from sample to sample",
+          "// It returns the duty cycle (0 to 1). Every other number in the result can be plotted.",
+          "",
+          "fn init(p) {",
+          "    // The run starts at the operating point (12 V, 10 A), so the integral part does, too.",
+          "    #{ integral: p.d_start, slope: 0.0, v_last: () }",
+          "}",
+          "",
+          "fn control(m, p) {",
+          "    let e = p.v_ref - m.v_out;",
+          "",
+          "    // Derivative of the measured voltage (not of the error, so a new set point gives no kick),",
+          "    // through a first-order low pass with the time constant t_f.",
+          "    if this.v_last == () {",
+          "        this.v_last = m.v_out;",
+          "    }",
+          "    let slope = (m.v_out - this.v_last) / p.t_s;",
+          "    this.slope += (slope - this.slope) * p.t_s / (p.t_f + p.t_s);",
+          "    this.v_last = m.v_out;",
+          "",
+          "    // Integral part, limited to the range of the duty cycle (anti-windup).",
+          "    this.integral = clamp(this.integral + p.ki * p.t_s * e, 0.0, p.d_max);",
+          "",
+          "    #{",
+          "        duty: clamp(this.integral + p.kp * e - p.kd * this.slope, 0.0, p.d_max),",
+          "        error: e",
+          "    }",
+          "}",
+          ""
+        ]
+      }
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

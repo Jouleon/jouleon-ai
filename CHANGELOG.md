@@ -4,6 +4,31 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.7.0] - 2026-12-24
+
+### Added
+
+- Tool `controller_design`: gains of a digital PI or PID voltage controller for a buck or boost
+  converter from V_in, V_out, load, L, C, resistances, f_sw, sampling period and computation delay,
+  with phase margin, gain margin and the predicted answer to a load step; or these figures for
+  given gains. Its `changes` go unchanged into `app_change_project`. Also in the
+  compact set, there without the check of given gains and the times. For the own circuit that is
+  open it takes the sampling period and the delay of its controller when they are omitted. A load
+  resistance given as the winding resistance `r_l` is an error.
+- Results of a run with a controller (`schematic_simulate`, `app_calculate`,
+  `app_change_project`) have `steps`: overshoot, undershoot, settling time and remaining error
+  after the start and after each load or source step.
+- The summary of the open project in the system prompt has the element values of an own circuit and
+  the settings of its controller (not the script), so that the assistant can design for them.
+- When a model is about to answer with a controller design that it did not put into the open
+  circuit, the assistant loop asks it once to call `app_change_project` (which still needs the
+  user's consent).
+
+### Changed
+
+- Pin jouleon-io 4.1.0, jouleon-core 3.3.0, jouleon-fem2d 3.0.3, jouleon-library 3.1.3 and
+  jouleon-vcs 3.0.7.
+
 ## [3.6.0] - 2026-12-23
 
 ### Added

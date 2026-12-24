@@ -62,13 +62,20 @@
 //!   the model fetches the record with `get_component` instead of answering from the list. A
 //!   model that lists first and then calls another tool with the id is not interrupted.
 //!   Reporting no suitable tool in the forced turn lets it answer from what it has.
+//! - If the model is about to answer after a successful, stable `controller_design` of this message
+//!   for the own circuit that is open in the app (it has the inductance of the design), without a later call of `app_change_project`, the answer is
+//!   discarded once ([`AssistantEvent::Retry`]), a hint ([`Language::apply_design_hint`]: the design is
+//!   not in the circuit yet; call `app_change_project` if I asked for it) is added and the next turn
+//!   must be a tool call or [`crate::NO_TOOL`], which lets it answer from the design alone. The change
+//!   itself still needs the user's consent. Qwen2.5 7B told the user to call the tool (2026-12-24).
 //! - **Budget of the re-asks:** each re-ask above (invented tool result, named tool,
-//!   `list_components` follow-up, failed call) fires at most once per user message and
-//!   discards exactly one model turn, so together they add at most four model turns per
-//!   message. The last three need [`AssistantConfig::require_first_tool_call`]; with it a
+//!   `list_components` follow-up, failed call, design not applied) fires at most once per user
+//!   message and discards one model turn, so together they add at most five model turns per
+//!   message, plus one for each forced turn that the model answers with [`crate::NO_TOOL`] after
+//!   it has called tools. The last four need [`AssistantConfig::require_first_tool_call`]; with it a
 //!   backend that enforces [`GenerateOptions::require_tool_call`] never returns text in the
 //!   forced first turn, so the invented-result re-ask cannot fire and a local model gets at
-//!   most three extra turns per message. Repair turns ([`MAX_REPAIRS`]) replace an answer
+//!   most four extra turns per message. Repair turns ([`MAX_REPAIRS`]) replace an answer
 //!   instead of discarding one. Every turn, discarded or not, counts against
 //!   [`AssistantConfig::max_steps`], which bounds the total.
 //! - With [`AssistantConfig::engineering_units`] the model sees tool results with SI prefixes
@@ -486,6 +493,16 @@ impl Assistant {
         self.archive.clear();
     }
 
+    /// Whether an own circuit is open in the app that the assistant operates.
+    fn has_open_circuit(&self) -> bool {
+        self.host.is_some()
+            && self
+                .context
+                .project
+                .as_ref()
+                .is_some_and(|p| p["study"]["type"] == "circuit")
+    }
+
     /// The system prompt: the one of the language, plus the project summary when a project
     /// is open.
     fn system_prompt(&self) -> String {
@@ -493,6 +510,10 @@ impl Assistant {
         if self.host.is_some() {
             prompt.push_str("\n\n");
             prompt.push_str(self.config.language.app_prompt());
+            if self.has_open_circuit() && self.specs.iter().any(|s| s.name == "controller_design") {
+                prompt.push('\n');
+                prompt.push_str(self.config.language.controller_prompt());
+            }
         }
         if let Some(summary) =
             context::summary(&self.context, self.config.language, self.host.is_some())
@@ -599,6 +620,7 @@ impl Assistant {
         let mut repairs = 0;
         let mut follow_ups = 0;
         let mut failed_call_reasks = 0;
+        let mut design_reasked = false;
         for step in 1..=self.config.max_steps.max(1) {
             if self.cancel.is_cancelled() {
                 return Err(AssistantError::Cancelled);
@@ -740,6 +762,31 @@ impl Assistant {
                     require_tool = true;
                     continue;
                 }
+            }
+            // The model is about to answer with a controller design that it did not put into the
+            // open circuit. The forced turn admits NO_TOOL for a user who only asked for gains.
+            if turn.tool_calls.is_empty()
+                && !design_reasked
+                && self.config.require_first_tool_call
+                && self.host.is_some()
+                && self
+                    .context
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| design_not_applied(&records, &self.specs, p))
+            {
+                design_reasked = true;
+                if !observer(AssistantEvent::Retry {
+                    reason: "answer with a controller design that is not in the circuit".into(),
+                }) {
+                    return Err(AssistantError::Cancelled);
+                }
+                self.messages.push(ChatMessage::text(
+                    Role::User,
+                    self.config.language.apply_design_hint(),
+                ));
+                require_tool = true;
+                continue;
             }
             self.messages.push(ChatMessage {
                 role: Role::Assistant,
@@ -899,6 +946,25 @@ pub fn unrepaired_failure(
             .any(|later| later.name == r.name && later.result.is_ok());
         (offered && !repaired).then(|| (r.name.clone(), error.clone()))
     })
+}
+
+/// Whether the last successful `controller_design` in `records` is a stable design for the own
+/// circuit of `project` and has no later call of `app_change_project`, which has to be one of the
+/// offered `specs`. The check of given gains is no design.
+fn design_not_applied(records: &[ToolCallRecord], specs: &[ToolSpec], project: &Value) -> bool {
+    let Some((i, design, result)) = records.iter().enumerate().rev().find_map(|(i, r)| {
+        let result = r.result.as_ref().ok()?;
+        (r.name == "controller_design").then_some((i, r, result))
+    }) else {
+        return false;
+    };
+    specs.iter().any(|s| s.name == "app_change_project")
+        && !records[i..].iter().any(|r| r.name == "app_change_project")
+        && design.arguments.get("kp").is_none_or(Value::is_null)
+        && ["full_load", "min_load"]
+            .iter()
+            .all(|load| result[load]["stable"] == true)
+        && tools::controller::is_for_circuit(&design.arguments, project)
 }
 
 /// The first component id of a successful `list_components` result in `records` that occurs in

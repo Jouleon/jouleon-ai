@@ -54,6 +54,14 @@ impl Language {
         }
     }
 
+    /// The rule for designing a controller of an own circuit that is open in the app.
+    pub fn controller_prompt(self) -> &'static str {
+        match self {
+            Language::English => CONTROLLER_PROMPT_EN,
+            Language::German => CONTROLLER_PROMPT_DE,
+        }
+    }
+
     /// Answer when the model reports that no tool fits a message that required a tool call
     /// ([`crate::NO_TOOL`]). `reason` is the model's own short reason; it is quoted, not trusted.
     pub fn no_tool_answer(self, reason: &str) -> String {
@@ -111,6 +119,26 @@ impl Language {
                  aufgelistet. Rufe jetzt get_component mit id \"{id}\" auf und antworte mit den \
                  Werten aus seinem Datensatz."
             ),
+        }
+    }
+
+    /// Message to the model when it was about to answer with the result of `controller_design`
+    /// without putting it into the open circuit: call `app_change_project`, or answer if the user
+    /// only wanted the gains.
+    pub fn apply_design_hint(self) -> &'static str {
+        match self {
+            Language::English => {
+                "Jouleon: the designed controller is not in the open circuit yet, and only you can \
+                 call app_change_project. If I asked for the controller in the circuit, call it now \
+                 with the changes from the result of controller_design, unchanged. If I only asked \
+                 for the gains, report that no tool fits."
+            }
+            Language::German => {
+                "Jouleon: Der ausgelegte Regler ist noch nicht in der offenen Schaltung, und nur du \
+                 kannst app_change_project aufrufen. Wenn ich den Regler in der Schaltung haben \
+                 wollte, rufe es jetzt mit den changes aus dem Ergebnis von controller_design auf, \
+                 unverändert. Wenn ich nur die Verstärkungen wollte, melde, dass kein Tool passt."
+            }
         }
     }
 
@@ -295,6 +323,23 @@ lc_from_parameters, converter_filter_design. Optimieren eines Parameters wie f_s
 Ergebnis ist nur ein Vorschlag: sage, dass das Projekt nicht geändert wurde und der Benutzer \
 ihn in Jouleon nach Bestätigung übernimmt; behaupte nie, du hättest das Projekt geändert.
 9. Antworte kurz und auf Deutsch.";
+
+/// English rule for a controller, added when an own circuit is open in the app and the model has
+/// the tool `controller_design`.
+pub const CONTROLLER_PROMPT_EN: &str = "\
+- A controller for the open own circuit: controller_design with the values of the circuit below \
+(v_in, L, C, resistances, f_sw) and the output voltage and load current (10 to 20 A: \
+i_out_min = 10, i_out = 20); ask for what is missing. The design changes nothing yet: then \
+call app_change_project with the changes it returned, unless the user only wants the gains. Then judge controller.steps of the \
+result; v_out in controller.inputs has to measure the output net.";
+
+/// German rule for a controller.
+pub const CONTROLLER_PROMPT_DE: &str = "\
+- Ein Regler für die offene eigene Schaltung: controller_design mit den Werten der Schaltung \
+unten (v_in, L, C, Widerstände, f_sw) und mit Ausgangsspannung und Laststrom (10 bis 20 A: \
+i_out_min = 10, i_out = 20); frage nach, was fehlt. Die Auslegung ändert noch nichts: rufe dann \
+app_change_project mit den changes daraus auf, außer der Nutzer will nur die Verstärkungen. Danach controller.steps im Ergebnis \
+beurteilen; v_out in controller.inputs muss das Ausgangsnetz messen.";
 
 /// English rules for the app actions.
 pub const APP_PROMPT_EN: &str = "\

@@ -18,6 +18,9 @@ pub const PROJECT_SUMMARY_MAX_CHARS: usize = 1_200;
 /// Largest length of one value or list in the summary, in characters.
 const ITEM_MAX_CHARS: usize = 300;
 
+/// Largest length of the list of the values of an own circuit, in characters.
+const CIRCUIT_MAX_CHARS: usize = 700;
+
 /// Tools that take the open project when their `project` argument is omitted.
 pub const PROJECT_TOOLS: [&str; 5] = [
     "validate_project",
@@ -90,6 +93,33 @@ fn members(v: &Value) -> String {
         .join(", ")
 }
 
+/// The element values of an own circuit with the keys and units of `app_change_project`, and the
+/// connections, timing and numbers of its controller. Left out: what is at its neutral value
+/// (0), the blocking resistance of switches, and long texts. `None` for a template project.
+fn circuit_values(p: &Value) -> Option<String> {
+    if p["study"]["type"] != "circuit" {
+        return None;
+    }
+    let doc = jouleon_io::ProjectDocument::from_json(&p.to_string()).ok()?;
+    let items: Vec<String> = jouleon_io::editable_parameters(&doc.project)
+        .into_iter()
+        .filter(|q| q.key.contains('.') && !q.key.ends_with(".r_off"))
+        .filter_map(|q| {
+            let value = match q.value? {
+                jouleon_io::EditValue::Number(0.0) => return None,
+                jouleon_io::EditValue::Number(x) => serde_json::Number::from_f64(x)?.to_string(),
+                jouleon_io::EditValue::Text(s) if q.key == "controller.script" => {
+                    format!("{} lines", s.lines().count())
+                }
+                jouleon_io::EditValue::Text(s) => clip(&s, 60),
+            };
+            let unit = if q.unit == "1" { "" } else { q.unit };
+            Some(format!("{} = {value} {unit}", q.key).trim_end().to_string())
+        })
+        .collect();
+    (!items.is_empty()).then(|| clip(&items.join(", "), CIRCUIT_MAX_CHARS))
+}
+
 /// Beginning of [`project_summary`] in English and German.
 const SUMMARY_START_EN: &str = "Open project in Jouleon: ";
 const SUMMARY_START_DE: &str = "In Jouleon geöffnetes Projekt: ";
@@ -110,8 +140,8 @@ pub fn split_project_summary(system: &str) -> (&str, &str) {
 
 /// The summary of the open project for the system prompt, at most
 /// [`PROJECT_SUMMARY_MAX_CHARS`] characters: name and format version, study type and its
-/// scalar settings (operating point as written, SI units), parts with their library ids,
-/// thermal setup, embedded components, and how to evaluate it.
+/// scalar settings (operating point as written, SI units), the element values of an own circuit,
+/// parts with their library ids, thermal setup, embedded components, and how to evaluate it.
 pub fn project_summary(ctx: &ToolContext, language: Language) -> Option<String> {
     summary(ctx, language, false)
 }
@@ -141,6 +171,9 @@ pub(super) fn summary(ctx: &ToolContext, language: Language, app: bool) -> Optio
             s.push_str(&format!("; operating_point: {}", members(op)));
         }
         lines.push(format!("study: {}", clip(&s, ITEM_MAX_CHARS)));
+    }
+    if let Some(values) = circuit_values(p) {
+        lines.push(format!("circuit: {values}"));
     }
     if let Some(parts) = p.get("parts").and_then(Value::as_array) {
         let list: Vec<String> = parts
