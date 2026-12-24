@@ -15,16 +15,21 @@ pub(super) const DESCRIPTION: &str =
      boost converter: the gains for the controller templates pi and pid of an own circuit \
      (duty = integral + kp·e - kd·slope, e = v_ref - v_out). Uses the exact discrete-time \
      small-signal model of the switched converter with sampling and computation delay, keeps \
-     phase margin, gain margin and largest crossover frequency at i_out and at i_out_min, and \
+     phase margin, gain margin, a maximum sensitivity of 2 and a largest crossover frequency at \
+     i_out and at i_out_min, and \
      takes the gains with the fastest, least ringing recovery from a load step. With kp and ki \
      (and kd, t_f) given it designs nothing and returns the figures of these gains. Assumes \
-     continuous conduction or a synchronous rectifier, a resistive load and small signals; \
+     continuous conduction or a synchronous rectifier, a resistive load, a small ripple and small \
+     signals; \
      check the result by a simulation with a load step. Returns duty, law, gains {kp in 1/V, ki \
-     in 1/(V·s), kd in s/V, t_f_s}, full_load and min_load (each i_out_a, stable, \
+     in 1/(V·s), kd in s/V, t_f_s}, assumed (t_sample_s, t_delay_s, r_l_ohm and r_esr_ohm it \
+     used), full_load and min_load (each i_out_a, stable, \
      f_crossover_hz, phase_margin_deg, gain_margin as a factor, m_s = maximum sensitivity, \
      deviation_v_per_a = largest output deviation per ampere of a load step, t_recovery_s until \
-     the deviation is below 10 % of its largest value; null = none), changes (pass them \
-     unchanged to app_change_project to put the controller into the open own circuit) and \
+     the deviation is below 10 % of its largest value; null = none, or the loop is unstable), \
+     changes (pass them unchanged to app_change_project to put the gains into the controller of \
+     the open own circuit, or a new controller into it; then check that v_out in \
+     controller.inputs measures the output net) and \
      warnings. Units: V, A, H, F, Ω, Hz, s.";
 
 /// Input schema of `controller_design`.
@@ -58,6 +63,9 @@ pub(super) fn schema() -> Value {
     })
 }
 
+/// Arguments that only a design uses, not the check of given gains.
+const DESIGN_ONLY: [&str; 3] = ["phase_margin_deg", "gain_margin", "f_c_max"];
+
 /// An optional number; a value that is not a number is an error.
 fn opt(args: &Value, key: &str) -> Result<Option<f64>, String> {
     match args.get(key) {
@@ -69,7 +77,14 @@ fn opt(args: &Value, key: &str) -> Result<Option<f64>, String> {
     }
 }
 
+/// The figures of a loop; the margins of an unstable one mean nothing, so they are `null`.
 fn figures_json(f: &LoopFigures) -> Value {
+    if !f.stable {
+        return json!({
+            "i_out_a": f.i_out, "stable": false, "f_crossover_hz": null, "phase_margin_deg": null,
+            "gain_margin": null, "m_s": null, "deviation_v_per_a": null, "t_recovery_s": null,
+        });
+    }
     json!({
         "i_out_a": f.i_out,
         "stable": f.stable,
@@ -128,13 +143,16 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
         }
     }
     let given = (opt(args, "kp")?, opt(args, "ki")?, opt(args, "kd")?);
+    let is_given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+    let asked = match text("law", Some(""))?.as_str() {
+        "" => None,
+        "pi" => Some(ControlLaw::Pi),
+        "pid" => Some(ControlLaw::Pid),
+        other => return Err(format!("unknown law: {other} (one of pi, pid)")),
+    };
     let (law, gains, full_load, min_load) = match given {
         (None, None, None) => {
-            let law = match text("law", Some("pid"))?.as_str() {
-                "pi" => ControlLaw::Pi,
-                "pid" => ControlLaw::Pid,
-                other => return Err(format!("unknown law: {other} (one of pi, pid)")),
-            };
+            let law = asked.unwrap_or(ControlLaw::Pid);
             let ControlDesign {
                 gains,
                 full_load,
@@ -153,6 +171,22 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
             } else {
                 ControlLaw::Pi
             };
+            if asked.is_some_and(|a| a != law) {
+                return Err(match law {
+                    ControlLaw::Pi => "law = pid needs kd > 0 with the given kp and ki",
+                    ControlLaw::Pid => "law = pi has no derivative part: leave out kd or use pid",
+                }
+                .into());
+            }
+            if let Some(key) = DESIGN_ONLY.iter().find(|k| is_given(k)) {
+                return Err(format!(
+                    "{key} is for a design and has no effect on given gains: leave out {key} to \
+                     get their figures, or leave out kp, ki and kd to design new ones"
+                ));
+            }
+            if law == ControlLaw::Pi && is_given("t_f") {
+                return Err("t_f is the filter of the derivative part: it needs kd > 0".into());
+            }
             let t_f = if kd > 0.0 { target.t_f } else { 0.0 };
             let gains = ControlGains { kp, ki, kd, t_f };
             (
@@ -171,7 +205,7 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
     };
     let duty = plant.duty().map_err(err)?;
     let mut changes = vec![
-        json!({ "parameter": "controller", "value": template.key() }),
+        json!({ "parameter": "controller", "value": template.tune_key() }),
         json!({ "parameter": "controller.v_ref", "value": plant.v_out }),
         json!({ "parameter": "controller.kp", "value": gains.kp }),
         json!({ "parameter": "controller.ki", "value": gains.ki }),
@@ -180,14 +214,31 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
         changes.push(json!({ "parameter": "controller.kd", "value": gains.kd }));
         changes.push(json!({ "parameter": "controller.t_f", "value": gains.t_f }));
     }
-    if let Some(t) = t_sample {
-        changes.push(json!({ "parameter": "controller.t_sample", "value": t }));
-    }
-    if let Some(t) = t_delay {
-        changes.push(json!({ "parameter": "controller.t_delay", "value": t }));
-    }
+    // Always: the gains only hold for these times, and a controller in the project may have others.
+    changes.push(json!({ "parameter": "controller.t_sample", "value": plant.t_sample }));
+    changes.push(json!({ "parameter": "controller.t_delay", "value": plant.t_delay }));
 
     let mut warnings = Vec::new();
+    let stable = full_load.stable && min_load.stable;
+    if !stable {
+        let loads: Vec<String> = [&full_load, &min_load]
+            .iter()
+            .filter(|f| !f.stable)
+            .map(|f| format!("{} A", f.i_out))
+            .collect();
+        let mut loads = loads;
+        loads.dedup();
+        warnings.push(format!(
+            "with these gains the loop is unstable at a load of {}: do not use them",
+            loads.join(" and ")
+        ));
+    }
+    if !is_given("r_l") && !is_given("r_esr") {
+        warnings.push(
+            "r_l and r_esr were not given and count as 0 Ω; the real resistances add damping"
+                .into(),
+        );
+    }
     let ccm = plant.i_out_ccm().map_err(err)?;
     if target.i_out_min < ccm {
         warnings.push(format!(
@@ -206,7 +257,7 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
              set controller.d_max"
         ));
     }
-    if !plant.analyse(&gains, 0.0).map_err(err)?.stable {
+    if stable && target.i_out_min > 0.0 && !plant.analyse(&gains, 0.0).map_err(err)?.stable {
         warnings.push(
             "without load this loop oscillates; give i_out_min = 0 if the converter runs there"
                 .into(),
@@ -216,6 +267,12 @@ pub(super) fn controller_design(args: &Value) -> Result<Value, String> {
         "duty": duty,
         "law": template.key(),
         "gains": { "kp": gains.kp, "ki": gains.ki, "kd": gains.kd, "t_f_s": gains.t_f },
+        "assumed": {
+            "t_sample_s": plant.t_sample,
+            "t_delay_s": plant.t_delay,
+            "r_l_ohm": plant.r_l,
+            "r_esr_ohm": plant.r_esr,
+        },
         "full_load": figures_json(&full_load),
         "min_load": figures_json(&min_load),
         "changes": changes,

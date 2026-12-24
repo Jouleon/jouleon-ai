@@ -15,6 +15,8 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 - Results of a run with a controller (`schematic_simulate`, `app_calculate`,
   `app_change_project`) have `steps`: overshoot, undershoot, settling time and remaining error
   after the start and after each load or source step.
+- The summary of the open project in the system prompt has the element values of an own circuit and
+  the settings of its controller (not the script), so that the assistant can design for them.
 
 ### Changed
 

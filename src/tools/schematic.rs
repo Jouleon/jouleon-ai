@@ -41,7 +41,8 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
      max and values at t_s (at most 1000 evenly spaced samples); steps: after the start and each \
      load or source step the overshoot, undershoot (in unit), t_settling_s (into ±1 % of the set \
      point, null = not reached), final_error and final_ripple of an input with a set point \
-     (parameter v_ref for v_out). Units: V, A, Ω, H, F, s, Hz.";
+     (parameter v_ref for v_out; without one steps is empty). A start from 0 V counts as an \
+     undershoot of the whole set point. Units: V, A, Ω, H, F, s, Hz.";
 
 /// Schema of the `schematic` argument.
 fn schematic_schema() -> Value {

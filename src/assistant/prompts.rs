@@ -307,15 +307,17 @@ ihn in Jouleon nach Bestätigung übernimmt; behaupte nie, du hättest das Proje
 /// English rule for a controller, added when an own circuit is open in the app and the model has
 /// the tool `controller_design`.
 pub const CONTROLLER_PROMPT_EN: &str = "\
-- A controller for the open own circuit: controller_design with its values (v_in, L, C, load, \
-resistances, f_sw), then app_change_project with the changes it returned, then judge \
-controller.steps of the result.";
+- A controller for the open own circuit: controller_design with the values of the circuit below \
+(v_in, L, C, resistances, f_sw) and the output voltage and load current; ask for what is \
+missing. Then app_change_project with the changes it returned, then judge controller.steps of \
+the result; v_out in controller.inputs has to measure the output net.";
 
 /// German rule for a controller.
 pub const CONTROLLER_PROMPT_DE: &str = "\
-- Ein Regler für die offene eigene Schaltung: controller_design mit ihren Werten (v_in, L, C, \
-Last, Widerstände, f_sw), dann app_change_project mit den changes daraus, dann controller.steps \
-im Ergebnis beurteilen.";
+- Ein Regler für die offene eigene Schaltung: controller_design mit den Werten der Schaltung \
+unten (v_in, L, C, Widerstände, f_sw) und mit Ausgangsspannung und Laststrom; frage nach, was \
+fehlt. Dann app_change_project mit den changes daraus, dann controller.steps im Ergebnis \
+beurteilen; v_out in controller.inputs muss das Ausgangsnetz messen.";
 
 /// English rules for the app actions.
 pub const APP_PROMPT_EN: &str = "\

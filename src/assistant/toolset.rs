@@ -69,7 +69,7 @@ struct CompactTool {
 ///   targets. The wire, coax, microstrip and DC-bias models and the push-pull and full-bridge
 ///   filters are in the full set only.
 /// - `controller_design` (3.7.0): gains of a PI or PID controller for the own circuit that is open
-///   in the app; without the check of given gains and the crossover limit.
+///   in the app; without the check of given gains, the crossover limit and the derivative filter.
 ///
 /// Left out ([`ToolSet::Full`] only): the schematic tools (a small model cannot author a
 /// schematic object), `simulate_mission`, `rainflow`, `lifetime_estimate`,
@@ -475,19 +475,10 @@ const COMPACT: &[CompactTool] = &[
     },
     CompactTool {
         name: "controller_design",
-        description: "Gains and stability margins of a PI or PID voltage controller for a buck \
-                      or boost. Pass its changes unchanged to app_change_project. Units: V, A, \
-                      H, F, Ω, Hz, s.",
-        drop: &[
-            "gain_margin",
-            "f_c_max",
-            "kp",
-            "ki",
-            "kd",
-            "t_f",
-            "t_sample",
-            "t_delay",
-        ],
+        description: "Gains and margins of a PI or PID voltage controller for a buck or boost \
+                      (CCM). Pass its changes unchanged to app_change_project. Units: V, A, H, \
+                      F, Ω, Hz, s.",
+        drop: &["f_c_max", "kp", "ki", "kd", "t_f"],
         drop_enum: &[],
         require: &[],
         describe: &[
@@ -495,10 +486,13 @@ const COMPACT: &[CompactTool] = &[
             ("law", "pid is faster"),
             ("v_out", "Set point in V"),
             ("i_out", "Largest load in A"),
-            ("i_out_min", "Smallest load in A, default i_out"),
-            ("r_l", "Winding plus switch resistance in Ω"),
-            ("r_esr", "ESR of the capacitor in Ω"),
-            ("phase_margin_deg", "Smallest phase margin in °"),
+            ("i_out_min", "Smallest load in A"),
+            ("r_l", "Winding plus switch in Ω"),
+            ("r_esr", "Capacitor ESR in Ω"),
+            ("phase_margin_deg", "Phase margin in °"),
+            ("gain_margin", "Gain margin, factor, not dB"),
+            ("t_sample", "Sampling period in s, default 1/f_sw"),
+            ("t_delay", "Delay in s"),
         ],
     },
 ];

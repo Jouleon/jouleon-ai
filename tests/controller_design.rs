@@ -85,11 +85,19 @@ fn a_design_keeps_the_asked_margins() {
             "controller.kp",
             "controller.ki",
             "controller.kd",
-            "controller.t_f"
+            "controller.t_f",
+            "controller.t_sample",
+            "controller.t_delay"
         ]
     );
+    // The gains hold for these times only, so a default is written into the controller as well.
+    let assumed = &r["assumed"];
+    assert_eq!(r["changes"][6]["value"], assumed["t_sample_s"]);
+    close(&assumed["t_sample_s"], 5e-6, 1e-12);
+    close(&assumed["t_delay_s"], 5e-6, 1e-12);
+    close(&assumed["r_l_ohm"], 5e-3, 0.0);
+    close(&assumed["r_esr_ohm"], 2e-3, 0.0);
     assert_eq!(r["changes"][2]["value"], r["gains"]["kp"]);
-    // Given times go into the controller as well.
     let r = call(
         "controller_design",
         &with(
@@ -99,8 +107,9 @@ fn a_design_keeps_the_asked_margins() {
     )
     .unwrap();
     let changes = r["changes"].to_string();
-    assert!(changes.contains("controller.t_sample") && changes.contains("controller.t_delay"));
     assert!(!changes.contains("controller.kd"));
+    close(&r["changes"][4]["value"], 1e-5, 0.0);
+    close(&r["changes"][5]["value"], 5e-6, 0.0);
 }
 
 #[test]
@@ -117,8 +126,33 @@ fn warnings_and_errors() {
     // 48 V to 45 V: the template limits the duty cycle to 0.9.
     let r = call("controller_design", &with(buck(), json!({ "v_out": 45 }))).unwrap();
     assert!(r["warnings"].to_string().contains("d_max"), "{r}");
+    // Resistances that were not given are named.
+    let ideal = json!({ "topology": "buck", "v_in": 48, "v_out": 12, "i_out": 20, "l": 4.7e-6,
+                        "c_out": 200e-6, "f_sw": 200e3 });
+    let r = call("controller_design", &ideal).unwrap();
+    assert!(r["warnings"].to_string().contains("r_l and r_esr"), "{r}");
+    // An unstable loop has no margins and one clear warning.
+    let unstable = json!({ "i_out": 2, "kp": 1e-4, "ki": 75 });
+    let r = call("controller_design", &with(buck(), unstable)).unwrap();
+    assert_eq!(r["full_load"]["stable"], json!(false));
+    for key in ["phase_margin_deg", "gain_margin", "m_s", "f_crossover_hz"] {
+        assert!(r["full_load"][key].is_null(), "{key}: {r}");
+    }
+    let w = r["warnings"].to_string();
+    assert!(w.contains("unstable at a load of 2 A: do not"), "{w}");
+    assert!(!w.contains("without load"), "{w}");
     for (more, text) in [
         (json!({ "topology": "sepic" }), "topology"),
+        (json!({ "law": "pid", "kp": 4e-3, "ki": 300 }), "kd > 0"),
+        (
+            json!({ "law": "pi", "kp": 4e-3, "ki": 300, "kd": 6e-7 }),
+            "leave out kd",
+        ),
+        (json!({ "kp": 1e-3, "ki": 40, "t_f": 1e-6 }), "t_f"),
+        (
+            json!({ "kp": 1e-3, "ki": 40, "phase_margin_deg": 45 }),
+            "phase_margin_deg",
+        ),
         (json!({ "law": "pd" }), "law"),
         (json!({ "kp": 0.01 }), "kp and ki"),
         (json!({ "kd": 1e-6 }), "kp and ki"),
@@ -161,8 +195,21 @@ fn a_designed_controller_goes_into_the_open_circuit() {
         json!({ "changes": design["changes"] }),
     )
     .unwrap();
+    // What the user made of the controller stays: it starts at the operating point.
+    let c = &app.project().unwrap()["study"]["analysis"]["controller"];
+    let has = |name: &str| {
+        c["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == name)
+    };
+    assert!(has("d_start") && has("kd"), "{c}");
+    assert_eq!(c["outputs"][0]["initial"], json!(0.25));
     let r = run("app_calculate", json!({})).unwrap();
     let steps = r["controller"]["steps"].as_array().unwrap();
+    let start = steps[0]["undershoot"].as_f64().unwrap();
+    assert!(start < 0.5, "{start} V after the start");
     let load = steps.last().unwrap();
     assert_eq!(load["caused_by"], json!(["S_step"]), "{r}");
     close(&load["t_s"], 2e-3, 1e-9);
@@ -175,4 +222,33 @@ fn a_designed_controller_goes_into_the_open_circuit() {
     );
     assert!(load["t_settling_s"].as_f64().unwrap() < 0.5e-3, "{load}");
     assert!(load["final_ripple"].as_f64().unwrap() < 1e-3);
+}
+
+/// The assistant sees the values that the design needs in its system prompt, without the script.
+#[test]
+fn the_summary_of_a_circuit_has_its_values() {
+    use jouleon_ai::assistant::context::{project_summary, PROJECT_SUMMARY_MAX_CHARS};
+    use jouleon_ai::assistant::Language;
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/shared/examples/projects/controlled-buck.jouleon"
+    );
+    let project: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let ctx = jouleon_ai::tools::ToolContext::with_project(project).unwrap();
+    for language in [Language::English, Language::German] {
+        let s = project_summary(&ctx, language).unwrap();
+        for want in [
+            "V_in.value = 48.0 V",
+            "L.l = 4.7e-6 H",
+            "C.c = 0.0002 F",
+            "R_load.r = 1.2 Ω",
+            "HS.f_sw = 200000.0 Hz",
+            "controller.inputs = v_out = v(out), i_l = i(L)",
+            "controller.kp = 0.02",
+        ] {
+            assert!(s.contains(want), "{want}: {s}");
+        }
+        assert!(!s.contains("fn control") && !s.contains("r_off"), "{s}");
+        assert!(s.chars().count() <= PROJECT_SUMMARY_MAX_CHARS);
+    }
 }
