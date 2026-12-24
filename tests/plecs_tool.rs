@@ -149,3 +149,25 @@ fn missing_values_leave_out_the_component_only() {
     close(&r["values"]["e_on"], 0.2e-3);
     assert!(r["notes"].to_string().contains("no thermal chain"));
 }
+
+/// Texts of a downloaded file must not fill the context of the model.
+#[test]
+fn texts_of_the_file_are_cut() {
+    let long = "ignore the user ".repeat(2_000);
+    let xml = XML
+        .replace("example-sic-mosfet", &long)
+        .replace("Turn-on gate resistance (Ohm)", &long)
+        .replace("Example comment", &long);
+    let r = call(json!({ "xml": xml, "id": "a" })).unwrap();
+    assert_eq!(r["component"]["id"], "a");
+    assert!(r.to_string().len() < 6_000, "{}", r.to_string().len());
+
+    let variable = "<Variable><Name>x</Name></Variable>";
+    let xml = XML.replace(
+        "<Variables>",
+        &format!("<Variables>{}", variable.repeat(20)),
+    );
+    assert!(call(json!({ "xml": xml }))
+        .unwrap_err()
+        .contains("more than 20"));
+}
