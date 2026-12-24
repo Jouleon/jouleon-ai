@@ -27,8 +27,14 @@ pub(super) const DESCRIPTION: &str =
 /// Largest number of temperatures of the energy tables (count).
 const MAX_TEMPERATURES: usize = 10;
 
+/// Longest id, name, part number or manufacturer in the result, in characters.
+const MAX_NAME: usize = 60;
+
 /// Longest comment of the file in the result, in characters.
 const MAX_COMMENT: usize = 600;
+
+/// Stands in the source of the component instead of a person, so that it stays with the record.
+const NOT_CHECKED: &str = "import_plecs_model, not checked by a person";
 
 const NOTE_SCALING: &str =
     "the component is exact at `conditions`; away from it the loss tools scale E_on and E_off \
@@ -54,8 +60,7 @@ pub(super) fn input_schema() -> Value {
                 "items": { "type": "number", "description": "Junction temperature in °C" },
                 "description": "Junction temperatures for the full energy tables in °C, strictly increasing; omit for no tables"
             },
-            "id": { "type": "string", "description": "Library id of the component; default made from the part number" },
-            "reviewer": { "type": "string", "description": "Name of the user who checked the values, only if the user states it" }
+            "id": { "type": "string", "description": "Library id of the component: letters, digits, - and _; default made from the part number" }
         }
     })
 }
@@ -73,7 +78,6 @@ struct Args {
     #[serde(default)]
     temperatures: Vec<f64>,
     id: Option<String>,
-    reviewer: Option<String>,
 }
 
 /// The text of a local file, at most `MAX_PLECS_BYTES` long.
@@ -124,14 +128,15 @@ fn id_of(part_number: &str) -> String {
         })
         .collect();
     let id = id.trim_matches('-');
-    if id.is_empty() {
-        "plecs-mosfet".into()
+    // `example-` is reserved for parts without a datasheet.
+    if id.is_empty() || id.starts_with("example-") {
+        format!("plecs-{id}").trim_end_matches('-').into()
     } else {
         id.into()
     }
 }
 
-/// `import_plecs_model`: returns `{saved: false, part_number, manufacturer, device_type,
+/// `import_plecs_model`: returns `{status: "unconfirmed", saved: false, part_number, manufacturer, device_type,
 /// v_ds_max, t_j_max, variables, conditions, values, r_th_jc, component, energy_tables, notes,
 /// comment}`. `component` is null with a note when the file has not all values of a record.
 pub(super) fn import_plecs_model(args: &Value) -> Result<Value, String> {
@@ -156,12 +161,20 @@ pub(super) fn import_plecs_model(args: &Value) -> Result<Value, String> {
     c.variables.extend(a.variables);
     let values = m.values(&c).map_err(|e| e.to_string())?;
     let mut notes = values.notes.clone();
-    let id = a.id.unwrap_or_else(|| id_of(&m.part_number));
-    let reviewer = a.reviewer.filter(|r| !r.trim().is_empty());
-    if reviewer.is_none() {
-        notes.push("not checked by the user yet: compare the values with the datasheet".into());
-    }
-    let input = PlecsRecordInput::new(id, reviewer.as_deref().unwrap_or("not checked yet"));
+    let id = match a.id {
+        Some(id) => {
+            let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+            if id.is_empty() || id.len() > MAX_NAME || !id.chars().all(allowed) {
+                return Err(format!(
+                    "id must have 1 to {MAX_NAME} letters, digits, - or _"
+                ));
+            }
+            id
+        }
+        None => id_of(&m.part_number),
+    };
+    notes.push("not checked by a person yet: compare the values with the datasheet".into());
+    let input = PlecsRecordInput::new(id, NOT_CHECKED);
     let component = match m.mosfet_record(&c, &input) {
         Ok(record) => {
             notes.push(NOTE_SCALING.into());
@@ -182,6 +195,7 @@ pub(super) fn import_plecs_model(args: &Value) -> Result<Value, String> {
     };
     let comment: String = m.comment.join("\n").chars().take(MAX_COMMENT).collect();
     Ok(json!({
+        "status": "unconfirmed",
         "saved": false,
         "part_number": m.part_number,
         "manufacturer": m.manufacturer,

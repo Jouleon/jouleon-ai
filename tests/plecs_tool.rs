@@ -25,7 +25,7 @@ fn close(got: &Value, want: f64) {
 fn values_and_component_at_the_operating_point() {
     let r = call(json!({
         "file": FILE, "i": 50.0, "v": 800.0, "t_j": 125.0, "variables": { "Rgon": 10.0 },
-        "id": "my-part", "reviewer": "Ada"
+        "id": "my-part"
     }))
     .unwrap();
     assert_eq!(r["saved"], false);
@@ -40,7 +40,10 @@ fn values_and_component_at_the_operating_point() {
     assert_eq!(c["id"], "my-part");
     close(&c["electrical"]["e_on_ref"], 0.33e-3);
     assert_eq!(c["electrical"]["v_ref"], 800.0);
-    assert_eq!(c["source"]["extracted_by"]["by"], "Ada");
+    // The record itself says that nobody checked it.
+    let by = c["source"]["extracted_by"]["by"].as_str().unwrap();
+    assert!(by.contains("not checked"), "{by}");
+    assert_eq!(r["status"], "unconfirmed");
     assert_eq!(r["energy_tables"], Value::Null);
 }
 
@@ -52,7 +55,12 @@ fn defaults_and_text_of_the_file() {
     assert_eq!(r["conditions"]["variables"]["Rgon"], 4.0);
     close(&r["values"]["e_off"], 0.08e-3);
     let notes = r["notes"].to_string();
-    assert!(notes.contains("not checked by the user"), "{notes}");
+    assert!(notes.contains("not checked by a person"), "{notes}");
+    // An `example-` id is reserved for parts without a datasheet.
+    assert_eq!(r["component"]["id"], "plecs-example-sic-mosfet");
+    let real = XML.replace("example-sic-mosfet", "AB3R40 / 12K");
+    let r = call(json!({ "xml": real })).unwrap();
+    assert_eq!(r["component"]["id"], "ab3r40---12k");
     assert_eq!(r["comment"], "Example comment");
 }
 
@@ -120,6 +128,8 @@ fn errors() {
             "no variable",
         ),
         (json!({ "xml": XML, "temperature": 25 }), "unknown field"),
+        (json!({ "xml": XML, "id": "a b" }), "id must have"),
+        (json!({ "xml": XML, "reviewer": "Ada" }), "unknown field"),
         (
             json!({ "xml": XML, "temperatures": vec![25.0; 11] }),
             "at most 10",
