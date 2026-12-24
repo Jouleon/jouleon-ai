@@ -235,6 +235,60 @@ fn the_tool_names_the_keys_of_every_template() {
 }
 
 #[test]
+fn the_assistant_can_write_a_controller() {
+    let mut app_project =
+        jouleon_io::new_circuit_project("RC\nV1 in 0 DC 1\nR1 in out 1k\nC1 out 0 1u\n", None)
+            .unwrap();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/shared/jouleon-io/data/schematic_buck.jsch.json"
+    );
+    let Study::Circuit { schematic, .. } = &mut app_project.project.study else {
+        panic!("own circuit");
+    };
+    *schematic =
+        jouleon_io::schematic::Schematic::from_json(&std::fs::read_to_string(path).unwrap())
+            .unwrap();
+    let app = HeadlessApp::new(Some(app_project));
+    let change = |changes: Value| run(&app, "app_change_project", json!({ "changes": changes }));
+    let set = |p: &str, v: Value| json!({ "parameter": p, "value": v });
+    let r = change(json!([
+        set("t_stop", json!(1e-4)),
+        set("h_max", json!(5e-7)),
+        set("controller", json!("pi")),
+        set("controller.v_ref", json!(5.0)),
+        set(
+            "controller.script",
+            json!("fn control(m, p) {\n  #{ duty: 0.4, e: p.v_ref - m.v_out }\n}")
+        ),
+    ]))
+    .unwrap();
+    assert!(r.to_string().contains("controller: none → on"), "{r}");
+    let r = run(&app, "app_calculate", json!({})).unwrap();
+    let c = &r["controller"];
+    assert_eq!(c["outputs"]["duty"]["last"], json!(0.4), "{r}");
+    // The first sample is the start value of the capacitor, 12 V: 5 V - 12 V.
+    assert_eq!(c["signals"]["e"]["first"], json!(-7.0), "{r}");
+    assert!(c["outputs"]["duty"].get("values").is_none());
+    // A mistake in the script comes back with its line.
+    let r = change(json!([set(
+        "controller.script",
+        json!("fn control(m, p) {\n  m.x\n}")
+    )]));
+    let text = match r {
+        Ok(v) if !v.to_string().contains("line 2") => {
+            run(&app, "app_calculate", json!({})).unwrap_err()
+        }
+        Ok(v) => v.to_string(),
+        Err(e) => e,
+    };
+    assert!(
+        text.contains("line 2") && text.contains("no value"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_netlist_is_opened_and_simulated() {
     let app = HeadlessApp::new(None);
     let net = "Divider\nV1 in 0 10\nR1 in out 1k\nR2 out 0 1k\n.tran 1u 1m\n.end\n";

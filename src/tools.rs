@@ -36,6 +36,8 @@ mod transformer;
 mod transient2d;
 mod workspace;
 
+pub(crate) use schematic::controller_json;
+
 /// Description of a tool with a JSON schema for its input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {

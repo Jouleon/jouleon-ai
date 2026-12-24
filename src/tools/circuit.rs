@@ -469,16 +469,26 @@ fn sample_times(args: &Value, t_stop: f64) -> Result<Vec<f64>, String> {
 /// conditions, probes sampled with [`SwitchingResult::interpolate`].
 pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {
     let net = netlist(args)?;
-    run_transient(&net, args, Vec::new())
+    run_transient(&net, args, Vec::new(), None)
 }
+
+/// Runs a circuit with given options and start state in place of the open-loop simulation;
+/// returns the waveforms and what to add to the result as `controller`.
+pub(super) type Simulate<'a> = &'a dyn Fn(
+    &Circuit,
+    &SwitchingOptions,
+    Option<&[f64]>,
+) -> Result<(SwitchingResult, Value), String>;
 
 /// `transient_simulate` of a ready circuit (node names from [`Circuit::nodes`]) with the
 /// options of `args` (everything but `circuit`); `node_probes` are voltage probes
-/// `(name, node)` to ground reported before the probes of `args` (schematic probe symbols).
+/// `(name, node)` to ground reported before the probes of `args` (schematic probe symbols),
+/// `simulate` runs the circuit with a controller.
 pub(super) fn transient_of_circuit(
     circuit: Circuit,
     args: &Value,
     node_probes: Vec<(String, NodeId)>,
+    simulate: Option<Simulate<'_>>,
 ) -> Result<Value, String> {
     circuit.validate().map_err(|e| core_error(e, &[]))?;
     let nodes = circuit
@@ -492,13 +502,14 @@ pub(super) fn transient_of_circuit(
         .into_iter()
         .map(|(name, n)| (name, ProbeKind::Voltage(n, NodeId::GROUND)))
         .collect();
-    run_transient(&net, args, probes)
+    run_transient(&net, args, probes, simulate)
 }
 
 fn run_transient(
     net: &Netlist,
     args: &Value,
     mut probes: Vec<(String, ProbeKind)>,
+    simulate: Option<Simulate<'_>>,
 ) -> Result<Value, String> {
     let dc_start = match args.get("initial_state").map(|v| v.as_str()) {
         None | Some(Some("element_ic")) => false,
@@ -575,10 +586,15 @@ fn run_transient(
     } else {
         None
     };
-    let res = net
-        .circuit
-        .switching_transient(&opts, x0.as_deref())
-        .map_err(|e| core_error(e, &[]))?;
+    let (res, controller) = match simulate {
+        Some(run) => run(&net.circuit, &opts, x0.as_deref()).map(|(r, c)| (r, Some(c)))?,
+        None => (
+            net.circuit
+                .switching_transient(&opts, x0.as_deref())
+                .map_err(|e| core_error(e, &[]))?,
+            None,
+        ),
+    };
 
     let values: Vec<Vec<f64>> = probes
         .iter()
@@ -672,6 +688,9 @@ fn run_transient(
     });
     if max_points > 0 {
         out["waveforms"] = Value::Object(waveforms);
+    }
+    if let Some(c) = controller {
+        out["controller"] = c;
     }
     Ok(out)
 }

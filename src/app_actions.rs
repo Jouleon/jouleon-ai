@@ -205,7 +205,12 @@ pub fn app_specs() -> Vec<ToolSpec> {
             name: "app_change_project",
             description: "Change values, parts or cooling of the project open in the app and \
                           calculate it. The user may have to confirm. Put all changes in one \
-                          call. Returns applied or discarded, old and new values, results.",
+                          call. Returns applied or discarded, old and new values, results. \
+                          An own circuit can have a digital controller: parameter controller \
+                          = pi, pid, on, off or none; then controller.script (Rhai, \
+                          fn control(m, p)), controller.inputs, controller.outputs, \
+                          controller.t_sample, controller.t_offset and \
+                          controller.t_delay in s, controller.<name> for its numbers.",
             input_schema: object(
                 json!({ "changes": change("The changes") }),
                 json!(["changes"]),
@@ -530,11 +535,15 @@ pub fn run_result(doc: &ProjectDocument) -> Result<Value, String> {
             jouleon_core::circuit::Control::Continue
         })
         .map_err(|e| e.to_string())?;
-        return Ok(json!({
+        let mut out = json!({
             "source_power_w": r.p_sources,
             "devices": r.devices.iter().map(|d| device(&d.name, d.total(), d.t_j, d.t_j_max)).collect::<Vec<_>>(),
             "warnings": warnings(&r.warnings),
-        }));
+        });
+        if let Some(c) = &r.run.controller {
+            out["controller"] = crate::tools::controller_json(c, 0);
+        }
+        return Ok(out);
     }
     let r = jouleon_io::evaluate_document(doc).map_err(|e| e.to_string())?;
     let mut out = json!({
