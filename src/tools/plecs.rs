@@ -47,6 +47,10 @@ const MAX_TEMPERATURES: usize = 10;
 /// Longest id, name, part number or manufacturer in the result, in characters.
 const MAX_NAME: usize = 60;
 
+/// Most points of one energy table in the result (count; 1 temperature of a usual file has some
+/// 50).
+const MAX_POINTS: usize = 3_000;
+
 /// Longest description of a variable in the result, in characters.
 const MAX_DESCRIPTION: usize = 120;
 
@@ -109,19 +113,26 @@ fn read(path: &str) -> Result<String, String> {
     use std::io::Read;
 
     use jouleon_io::plecs::MAX_PLECS_BYTES;
-    let path = std::path::Path::new(path.trim());
-    let xml = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
-    if !xml {
-        return Err(
-            "file must be a PLECS model with the extension .xml (unpack a .zip first)".into(),
-        );
+    let given = path.trim();
+    // A path to another computer would make Windows contact it.
+    if given.starts_with("\\\\") || given.starts_with("//") {
+        return Err("file must be on this computer, not a network path".into());
     }
-    let error = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+    let is_xml = |p: &std::path::Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"));
+    let not_xml = "file must be a PLECS model with the extension .xml (unpack a .zip first)";
+    let path = std::path::Path::new(given);
+    if !is_xml(path) {
+        return Err(not_xml.into());
+    }
+    let error = |e: std::io::Error| format!("cannot read {given}: {e}");
+    // A link must lead to an .xml file, too.
+    let path = &path.canonicalize().map_err(error)?;
+    if !is_xml(path) {
+        return Err(not_xml.into());
+    }
     // Not a pipe or device, which could block.
     if !std::fs::metadata(path).map_err(error)?.is_file() {
-        return Err(format!("{} is not a file", path.display()));
+        return Err(format!("{given} is not a file"));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -245,6 +256,11 @@ pub(super) fn import_plecs_model(args: &Value) -> Result<Value, String> {
         let (on, off) = m
             .energy_tables(&c.variables, &a.temperatures)
             .map_err(message)?;
+        if on.energies.len().max(off.energies.len()) > MAX_POINTS {
+            return Err(format!(
+                "the energy tables have more than {MAX_POINTS} points: give fewer temperatures"
+            ));
+        }
         json!({ "e_on": on, "e_off": off })
     };
     let comment = clip(&m.comment.join("\n"), MAX_COMMENT);

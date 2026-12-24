@@ -186,11 +186,51 @@ fn every_number_has_a_unit() {
     let r = call(json!({ "xml": XML, "temperatures": [25.0, 125.0] })).unwrap();
     for (k, v) in r.as_object().unwrap() {
         if k == "conditions" {
-            ["i", "v", "t_j"].map(|k| check(&v[k], k, &r["units"]));
+            for k in ["i", "v", "t_j"] {
+                check(&v[k], k, &r["units"]);
+            }
         } else if k != "variables" {
             check(v, k, &r["units"]);
         }
     }
     assert_eq!(r["units"]["r_th_jc"], "K/W");
     assert_eq!(r["units"]["energies"], "J");
+}
+
+#[test]
+fn only_local_xml_files_of_a_usual_size() {
+    let dir = std::env::temp_dir().join(format!("jouleon-ai-plecs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("folder.xml")).unwrap();
+    std::fs::write(dir.join("large.xml"), " ".repeat(3 << 20)).unwrap();
+    std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+    let error = |name: &str| call(json!({ "file": dir.join(name) })).unwrap_err();
+    assert!(error("folder.xml").contains("is not a file"));
+    assert!(error("large.xml").contains("larger than"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("secret.txt"), dir.join("link.xml")).unwrap();
+        assert!(error("link.xml").contains("extension .xml"));
+    }
+    for path in ["//host/share/a.xml", "\\\\host\\share\\a.xml"] {
+        let e = call(json!({ "file": path })).unwrap_err();
+        assert!(e.contains("network path"), "{e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn energy_tables_are_limited() {
+    let axis: String = (1..=400).map(|i| format!("{i} ")).collect();
+    let row = "0.1 ".repeat(400);
+    let xml = XML
+        .replacen("<CurrentAxis>0 50 100", &format!("<CurrentAxis>{axis}"), 1)
+        .replace("0 0.1 0.3", &row)
+        .replace("0 0.2 0.6", &row);
+    let at = |t: &[f64]| call(json!({ "xml": xml, "i": 50, "v": 800, "temperatures": t }));
+    assert!(at(&[25.0]).is_ok());
+    // 400 currents, 2 voltages, 4 temperatures.
+    let e = at(&[25.0, 50.0, 75.0, 100.0]).unwrap_err();
+    assert!(e.contains("more than 3000 points"), "{e}");
+    assert!(at(&[50.0, 25.0]).is_err());
 }
