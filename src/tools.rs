@@ -29,6 +29,7 @@ mod measurement;
 mod mission;
 mod optimizer;
 mod passives;
+mod plecs;
 mod probe;
 mod schematic;
 mod thermal2d;
@@ -1036,6 +1037,11 @@ fn base_specs() -> Vec<ToolSpec> {
             description: datasheet::DESCRIPTION,
             input_schema: datasheet::input_schema(),
         },
+        ToolSpec {
+            name: "import_plecs_model",
+            description: plecs::DESCRIPTION,
+            input_schema: plecs::input_schema(),
+        },
     ]
 }
 
@@ -1318,6 +1324,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "field2d_thermal" => thermal2d::field2d_thermal(args),
         "field2d_transient" => transient2d::field2d_transient(args),
         "propose_component" => datasheet::propose_component(args),
+        "import_plecs_model" => plecs::import_plecs_model(args),
         "load_profile_simulate" => mission::load_profile_simulate(args),
         "magnetics_design" => design::magnetics_design(args),
         "optimize_design" => optimizer::optimize_design(args),

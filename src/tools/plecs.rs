@@ -1,0 +1,207 @@
+//! `import_plecs_model`: the PLECS thermal description of a MOSFET, as manufacturers offer it →
+//! switching energies, R_DS(on) and thermal chain at an operating point, and a library record.
+//!
+//! Only mapping: [`jouleon_io::plecs`] reads the file and evaluates its tables and formulas. The
+//! model names a local file instead of copying its thousands of numbers into the arguments; the
+//! file is only read. Nothing is saved.
+
+use jouleon_io::plecs::{PlecsConditions, PlecsModel, PlecsRecordInput};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub(super) const DESCRIPTION: &str =
+    "Read the PLECS thermal model (.xml) of a MOSFET that a manufacturer offers for download and \
+     return E_on and E_off (J), R_DS(on) (Ω), body diode voltage (V) and R_th,jc (K/W) at an \
+     operating point, evaluated from the tables and formulas of the file. Give `file` (path on \
+     this computer, extension .xml; unpack a .zip first) or `xml` (the whole text, unchanged). \
+     Without i, v or t_j the tool chooses a point inside the data and returns it in `conditions`; \
+     the variables of the file (gate resistances and gate voltages) and their ranges are in \
+     `variables`. For a converter give its switched current, its voltage, the expected junction \
+     temperature and its gate resistances: `component` is a library record that is exact at that \
+     point and scales E_on and E_off linearly with current and voltage from it. Pass \
+     component.electrical as `device` to buck_thermal, or put the component into \
+     components.parts of a project and name its id there. Values outside the data of the file are an error, never \
+     extrapolated. `temperatures` adds the full E_on and E_off tables. Nothing is saved to the \
+     library: that is done in the app.";
+
+/// Largest number of temperatures of the energy tables (count).
+const MAX_TEMPERATURES: usize = 10;
+
+/// Longest comment of the file in the result, in characters.
+const MAX_COMMENT: usize = 600;
+
+const NOTE_SCALING: &str =
+    "the component is exact at `conditions`; away from it the loss tools scale E_on and E_off \
+     linearly with current and voltage";
+
+pub(super) fn input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "file": { "type": "string", "description": "Path of the .xml file on this computer; not available in the web demo" },
+            "xml": { "type": "string", "description": "Text of the file, whole and unchanged; alternative to file" },
+            "i": { "type": "number", "exclusiveMinimum": 0, "description": "Switched drain current in A; default near half of the largest current of the file" },
+            "v": { "type": "number", "exclusiveMinimum": 0, "description": "Switched drain-source voltage in V; default the largest of the file" },
+            "t_j": { "type": "number", "description": "Junction temperature in °C", "default": 25 },
+            "variables": {
+                "type": "object",
+                "description": "Values of the variables of the file by name, in the units the file states, e.g. {\"Rgon\": 5}; missing ones have the default of the file",
+                "additionalProperties": { "type": "number", "description": "Value [1], in the unit stated in the result under variables" }
+            },
+            "temperatures": {
+                "type": "array",
+                "maxItems": MAX_TEMPERATURES,
+                "items": { "type": "number", "description": "Junction temperature in °C" },
+                "description": "Junction temperatures for the full energy tables in °C, strictly increasing; omit for no tables"
+            },
+            "id": { "type": "string", "description": "Library id of the component; default made from the part number" },
+            "reviewer": { "type": "string", "description": "Name of the user who checked the values, only if the user states it" }
+        }
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    file: Option<String>,
+    xml: Option<String>,
+    i: Option<f64>,
+    v: Option<f64>,
+    t_j: Option<f64>,
+    #[serde(default)]
+    variables: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    temperatures: Vec<f64>,
+    id: Option<String>,
+    reviewer: Option<String>,
+}
+
+/// The text of a local file, at most `MAX_PLECS_BYTES` long.
+#[cfg(not(target_arch = "wasm32"))]
+fn read(path: &str) -> Result<String, String> {
+    use std::io::Read;
+
+    use jouleon_io::plecs::MAX_PLECS_BYTES;
+    let path = std::path::Path::new(path.trim());
+    let xml = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
+    if !xml {
+        return Err(
+            "file must be a PLECS model with the extension .xml (unpack a .zip first)".into(),
+        );
+    }
+    let error = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+    // Not a pipe or device, which could block.
+    if !std::fs::metadata(path).map_err(error)?.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(error)?
+        .take(MAX_PLECS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    // Descriptions may have another encoding; the numbers and names are ASCII.
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read(_: &str) -> Result<String, String> {
+    Err("the web demo cannot read files: give the text of the file as xml".into())
+}
+
+/// Lower-case id of a part number: letters, digits and `-`.
+fn id_of(part_number: &str) -> String {
+    let id: String = part_number
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let id = id.trim_matches('-');
+    if id.is_empty() {
+        "plecs-mosfet".into()
+    } else {
+        id.into()
+    }
+}
+
+/// `import_plecs_model`: returns `{saved: false, part_number, manufacturer, device_type,
+/// v_ds_max, t_j_max, variables, conditions, values, r_th_jc, component, energy_tables, notes,
+/// comment}`. `component` is null with a note when the file has not all values of a record.
+pub(super) fn import_plecs_model(args: &Value) -> Result<Value, String> {
+    let a: Args =
+        serde_json::from_value(args.clone()).map_err(|e| format!("invalid arguments: {e}"))?;
+    let xml = match (a.file, a.xml) {
+        (Some(f), None) => read(&f)?,
+        (None, Some(x)) => x,
+        _ => return Err("give either file or xml".into()),
+    };
+    if a.temperatures.len() > MAX_TEMPERATURES {
+        return Err(format!("at most {MAX_TEMPERATURES} temperatures"));
+    }
+    let m = PlecsModel::parse(&xml).map_err(|e| e.to_string())?;
+    let default = m.default_conditions();
+    let mut c = PlecsConditions::new(
+        a.i.unwrap_or(default.i),
+        a.v.unwrap_or(default.v),
+        a.t_j.unwrap_or(default.t_j),
+    );
+    c.variables = default.variables;
+    c.variables.extend(a.variables);
+    let values = m.values(&c).map_err(|e| e.to_string())?;
+    let mut notes = values.notes.clone();
+    let id = a.id.unwrap_or_else(|| id_of(&m.part_number));
+    let reviewer = a.reviewer.filter(|r| !r.trim().is_empty());
+    if reviewer.is_none() {
+        notes.push("not checked by the user yet: compare the values with the datasheet".into());
+    }
+    let input = PlecsRecordInput::new(id, reviewer.as_deref().unwrap_or("not checked yet"));
+    let component = match m.mosfet_record(&c, &input) {
+        Ok(record) => {
+            notes.push(NOTE_SCALING.into());
+            json!(record)
+        }
+        Err(e) => {
+            notes.push(format!("no component: {e}"));
+            Value::Null
+        }
+    };
+    let energy_tables = if a.temperatures.is_empty() {
+        Value::Null
+    } else {
+        let (on, off) = m
+            .energy_tables(&c.variables, &a.temperatures)
+            .map_err(|e| e.to_string())?;
+        json!({ "e_on": on, "e_off": off })
+    };
+    let comment: String = m.comment.join("\n").chars().take(MAX_COMMENT).collect();
+    Ok(json!({
+        "saved": false,
+        "part_number": m.part_number,
+        "manufacturer": m.manufacturer,
+        "device_type": m.device_type,
+        "v_ds_max": m.v_max,
+        "t_j_max": m.t_j_max,
+        "variables": m.variables,
+        "conditions": c,
+        "values": {
+            "e_on": values.e_on,
+            "e_off": values.e_off,
+            "v_on": values.v_on,
+            "r_ds_on": values.r_on,
+            "r_ds_on_25": values.r_on_25,
+            "v_diode": values.v_diode,
+        },
+        "r_th_jc": m.z_th_jc.as_ref().map(|z| z.r_th()),
+        "component": component,
+        "energy_tables": energy_tables,
+        "notes": notes,
+        "comment": comment,
+    }))
+}

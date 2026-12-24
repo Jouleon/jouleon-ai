@@ -1,0 +1,141 @@
+//! `import_plecs_model` on the example file of `jouleon-io` (round numbers, not a real part). The
+//! expected values are worked out by hand from the tables of that file.
+#![cfg(not(target_arch = "wasm32"))]
+
+use jouleon_ai::tools;
+use serde_json::{json, Value};
+
+const FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/shared/jouleon-io/data/plecs_example.xml"
+);
+const XML: &str = include_str!("shared/jouleon-io/data/plecs_example.xml");
+
+fn call(args: Value) -> Result<Value, String> {
+    tools::call("import_plecs_model", &args)
+}
+
+#[track_caller]
+fn close(got: &Value, want: f64) {
+    let got = got.as_f64().unwrap_or_else(|| panic!("{got} is no number"));
+    assert!((got / want - 1.0).abs() < 1e-9, "got {got}, want {want}");
+}
+
+#[test]
+fn values_and_component_at_the_operating_point() {
+    let r = call(json!({
+        "file": FILE, "i": 50.0, "v": 800.0, "t_j": 125.0, "variables": { "Rgon": 10.0 },
+        "id": "my-part", "reviewer": "Ada"
+    }))
+    .unwrap();
+    assert_eq!(r["saved"], false);
+    assert_eq!(r["part_number"], "example-sic-mosfet");
+    // 0.2 mJ · 1.8/1.2 (gate resistance) · 1.1 (temperature).
+    close(&r["values"]["e_on"], 0.33e-3);
+    // 2.2 V at 50 A and 25 °C, factor 1.4 at 125 °C.
+    close(&r["values"]["r_ds_on"], 0.0616);
+    close(&r["values"]["r_ds_on_25"], 0.044);
+    close(&r["r_th_jc"], 0.5);
+    let c = &r["component"];
+    assert_eq!(c["id"], "my-part");
+    close(&c["electrical"]["e_on_ref"], 0.33e-3);
+    assert_eq!(c["electrical"]["v_ref"], 800.0);
+    assert_eq!(c["source"]["extracted_by"]["by"], "Ada");
+    assert_eq!(r["energy_tables"], Value::Null);
+}
+
+#[test]
+fn defaults_and_text_of_the_file() {
+    let r = call(json!({ "xml": XML })).unwrap();
+    assert_eq!(r["conditions"]["i"], 50.0);
+    assert_eq!(r["conditions"]["v"], 800.0);
+    assert_eq!(r["conditions"]["variables"]["Rgon"], 4.0);
+    close(&r["values"]["e_off"], 0.08e-3);
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("not checked by the user"), "{notes}");
+    assert_eq!(r["comment"], "Example comment");
+}
+
+/// The component goes into `buck_thermal` and into a project as the description says.
+#[test]
+fn component_feeds_the_loss_tools() {
+    let r = call(json!({ "xml": XML, "i": 50.0, "v": 800.0, "id": "my-part" })).unwrap();
+    let path = json!({ "r_th_jc": 0.5, "r_th_case_sink": 0.2 });
+    let thermal = |device: &Value| {
+        tools::call(
+            "buck_thermal",
+            &json!({ "v_in": 800.0, "v_out": 400.0, "i_out": 50.0, "f_sw": 20e3,
+                     "r_th_sink_ambient": 0.1, "high_side_thermal": path,
+                     "low_side_thermal": path, "device": device }),
+        )
+        .unwrap()
+    };
+    let by_hand = json!({ "r_ds_on_25": 0.044, "r_ds_on_tc": 0.004, "e_on_ref": 0.2e-3,
+                          "e_off_ref": 0.08e-3, "i_ref": 50.0, "v_ref": 800.0 });
+    let t_j = |v: &Value| {
+        v["high_side"]["t_j_c"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{v}"))
+    };
+    let (got, want) = (thermal(&r["component"]["electrical"]), thermal(&by_hand));
+    assert!((t_j(&got) - t_j(&want)).abs() < 1e-6 && t_j(&want) > 30.0);
+
+    let project = json!({
+        "format_version": 14, "name": "Buck", "units": "si",
+        "components": { "parts": [r["component"]] },
+        "parts": [{ "id": "hs", "library_id": "my-part", "kind": "mosfet" },
+                  { "id": "ls", "library_id": "my-part", "kind": "mosfet" }],
+        "thermal": { "type": "per_device", "t_ambient": 40.0,
+                     "devices": [{ "part": "hs", "r_case_ambient": 0.3 },
+                                 { "part": "ls", "r_case_ambient": 0.3 }] },
+        "study": { "type": "buck",
+                   "operating_point": { "v_in": 800.0, "v_out": 400.0, "i_out": 50.0,
+                                        "i_ripple": 0.0, "f_sw": 20e3 },
+                   "high_side": "hs", "low_side": "ls" },
+        "simulation": { "mode": "analytic" }
+    });
+    tools::call("evaluate_project", &json!({ "project": project })).unwrap();
+}
+
+#[test]
+fn energy_tables_on_request() {
+    let r = call(json!({ "xml": XML, "temperatures": [25.0, 125.0] })).unwrap();
+    let t = &r["energy_tables"]["e_on"];
+    assert_eq!(t["currents"], json!([50.0, 100.0]));
+    assert_eq!(t["voltages"], json!([400.0, 800.0]));
+    assert_eq!(t["temperatures"], json!([25.0, 125.0]));
+}
+
+#[test]
+fn errors() {
+    for (args, text) in [
+        (json!({}), "either file or xml"),
+        (json!({ "file": FILE, "xml": XML }), "either file or xml"),
+        (json!({ "file": "/etc/hostname" }), "extension .xml"),
+        (json!({ "file": "/nowhere/part.xml" }), "cannot read"),
+        (json!({ "xml": "<a/>" }), "not a thermal description"),
+        (json!({ "xml": XML, "i": 500.0 }), "outside the data"),
+        (
+            json!({ "xml": XML, "variables": { "Rg": 1.0 } }),
+            "no variable",
+        ),
+        (json!({ "xml": XML, "temperature": 25 }), "unknown field"),
+        (
+            json!({ "xml": XML, "temperatures": vec![25.0; 11] }),
+            "at most 10",
+        ),
+    ] {
+        let e = call(args).unwrap_err();
+        assert!(e.contains(text), "\"{e}\" does not contain \"{text}\"");
+    }
+}
+
+/// A file without a thermal chain still gives its energies.
+#[test]
+fn missing_values_leave_out_the_component_only() {
+    let xml = XML.replace("RCElement", "Other");
+    let r = call(json!({ "xml": xml })).unwrap();
+    assert_eq!(r["component"], Value::Null);
+    close(&r["values"]["e_on"], 0.2e-3);
+    assert!(r["notes"].to_string().contains("no thermal chain"));
+}

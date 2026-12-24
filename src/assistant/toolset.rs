@@ -77,7 +77,8 @@ struct CompactTool {
 /// `transformer_design`, `measurement_chain`, the topology tools other than buck, half bridge and B6, circuit
 /// simulation (`transient_simulate`, `periodic_steady_state`: netlist schemas of 6 000+
 /// characters), the other field tools (capacitance, current flow, R_ac sweep, field map,
-/// convergence, `field2d_thermal`, `field2d_transient`), `foster_to_cauer`,
+/// convergence, `field2d_thermal`, `field2d_transient`), `import_plecs_model` (the app imports
+/// such files itself), `foster_to_cauer`,
 /// `shared_heatsink_temperatures`, `validate_project`, `buck_thermal` and `b6_thermal`.
 pub const COMPACT_TOOLS: &[&str] = &[
     "list_components",
