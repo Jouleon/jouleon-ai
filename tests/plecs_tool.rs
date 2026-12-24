@@ -35,7 +35,7 @@ fn values_and_component_at_the_operating_point() {
     // 2.2 V at 50 A and 25 °C, factor 1.4 at 125 °C.
     close(&r["values"]["r_ds_on"], 0.0616);
     close(&r["values"]["r_ds_on_25"], 0.044);
-    close(&r["r_th_jc"], 0.5);
+    close(&r["values"]["r_th_jc"], 0.5);
     let c = &r["component"];
     assert_eq!(c["id"], "my-part");
     close(&c["electrical"]["e_on_ref"], 0.33e-3);
@@ -170,4 +170,27 @@ fn texts_of_the_file_are_cut() {
     assert!(call(json!({ "xml": xml }))
         .unwrap_err()
         .contains("more than 20"));
+}
+
+/// Every number outside `variables` has a unit; the variables carry theirs in the description.
+#[test]
+fn every_number_has_a_unit() {
+    fn check(v: &Value, key: &str, units: &Value) {
+        match v {
+            Value::Object(o) => o.iter().for_each(|(k, v)| check(v, k, units)),
+            Value::Array(a) => a.iter().for_each(|v| check(v, key, units)),
+            Value::Number(_) => assert!(units[key].is_string(), "{key}"),
+            _ => {}
+        }
+    }
+    let r = call(json!({ "xml": XML, "temperatures": [25.0, 125.0] })).unwrap();
+    for (k, v) in r.as_object().unwrap() {
+        if k == "conditions" {
+            ["i", "v", "t_j"].map(|k| check(&v[k], k, &r["units"]));
+        } else if k != "variables" {
+            check(v, k, &r["units"]);
+        }
+    }
+    assert_eq!(r["units"]["r_th_jc"], "K/W");
+    assert_eq!(r["units"]["energies"], "J");
 }
