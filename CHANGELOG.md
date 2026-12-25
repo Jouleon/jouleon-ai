@@ -15,7 +15,8 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 - `magnetics_design`: excitation `boost` (the input inductor of a boost converter), and the project
   form for every topology with a filter inductor.
 - The real magnetic materials and cores of jouleon-library 3.4.0 in `magnetics_design` and
-  `magnetics_losses`. An unknown id returns the ids of the library.
+  `magnetics_losses`. In these tools (not in the project form) an unknown id returns the ids of
+  the library. `magnetics_design` returns the library's descriptions of core and material.
 
 ### Changed
 

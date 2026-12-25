@@ -51,10 +51,10 @@ pub(super) const DESCRIPTION: &str = "Magnetics designer for an inductor (gapped
      boost, full_bridge and push_pull; omit project to use the open \
      project; excitation = the triangular inductor current of the operating point, \
      ambient = thermal.t_ambient) or standalone (core and material: \
-     magnetic library ids, e.g. example-ee-core and example-ferrite; \
+     magnetic library ids, magnetics-*: real parts, -e- materials for E cores; \
      conductor; turns and gap for evaluate; fringing defaults to off for a toroid core and \
      on otherwise; excitation: buck or boost {v_in, v_out, i_out, f_sw, \
-     i_ripple or l}, triangle or sine; t_ambient). Returns for evaluate \
+     i_ripple or l}, triangle or sine; t_ambient). Returns library {core, material}: descriptions, tell the user the limits in them; for evaluate \
      result {reluctance {r_core, r_gap, fringing_factor, l, a_l}, layout {layers, \
      turns_per_layer, porosity, a_cu, r_dc_20, fill_cu, fill_outer}, i_peak, i_rms, b_peak, \
      b_dc, b_ac, b_sat, saturation_margin, p_v_core, p_core, p_winding, p_total, r_dc, \
@@ -405,6 +405,18 @@ fn standalone(
     Ok((design, excitation, t_ambient, fit))
 }
 
+/// `v` with the library's descriptions of the core and the material: they say where the data of a
+/// real part come from and where the calculation does not fit.
+fn with_library_notes(mut v: Value, core: Option<&str>, material: Option<&str>) -> Value {
+    let core = core.and_then(jouleon_library::find_magnetic_core);
+    let material = material.and_then(jouleon_library::find_magnetic_material);
+    v["library"] = json!({
+        "core": core.map(|c| c.description),
+        "material": material.map(|m| m.description),
+    });
+    v
+}
+
 /// The ids of the library's magnetic cores for an error text.
 fn core_ids() -> String {
     let ids: Vec<_> = jouleon_library::builtin_magnetic_cores()
@@ -478,6 +490,8 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
     }
     if args.get("core").is_some() {
         let (design, excitation, t_a, fit) = standalone(args, propose)?;
+        let id = |key: &str| args.get(key).and_then(Value::as_str);
+        let (core, material) = (id("core"), id("material"));
         if propose {
             let t_default = Some(t_a).filter(|t| t.is_finite());
             let tgt = target(args, t_default)?;
@@ -495,12 +509,12 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
                 },
             )
             .map_err(core_err)?;
-            return proposal_json(&p, max);
+            return Ok(with_library_notes(proposal_json(&p, max)?, core, material));
         }
         let r = design
             .evaluate_with_fit_range(&excitation, t_a, fit.as_ref())
             .map_err(core_err)?;
-        return evaluate_json(&r);
+        return Ok(with_library_notes(evaluate_json(&r)?, core, material));
     }
     if fit_arg.is_some() {
         return Err(
@@ -509,6 +523,14 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
         );
     }
     let doc = project_arg(args)?;
+    let inductor = doc.project.study.inductor();
+    let core = inductor
+        .and_then(|i| i.design.as_ref())
+        .map(|d| d.core.as_str());
+    let material = inductor.and_then(|i| match &i.core {
+        jouleon_io::CoreMaterial::Library { material } => Some(material.as_str()),
+        _ => None,
+    });
     if propose {
         let t_default = match &doc.project.thermal {
             jouleon_io::ThermalSetup::PerDevice { t_ambient, .. }
@@ -517,10 +539,10 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
         let tgt = target(args, Some(t_default))?;
         let p = jouleon_io::propose_magnetics_design_with_t_max(&doc, &tgt, t_max)
             .map_err(|e| e.to_string())?;
-        return proposal_json(&p, max);
+        return Ok(with_library_notes(proposal_json(&p, max)?, core, material));
     }
     let r = jouleon_io::evaluate_magnetics_design(&doc).map_err(|e| e.to_string())?;
-    evaluate_json(&r)
+    Ok(with_library_notes(evaluate_json(&r)?, core, material))
 }
 
 #[cfg(test)]
@@ -890,9 +912,27 @@ mod tests {
             a[key] = json!("?");
             let e = call("magnetics_design", &a).unwrap_err();
             assert!(e.contains(id) && e.contains("example-"), "{e}");
-            a[key] = json!(id);
-            call("magnetics_design", &a).unwrap();
         }
+    }
+
+    /// Powder toroid 0077894A7 (60µ, A_L = 75 nH ± 8 % in the catalogue) with 10 turns, 1 A.
+    #[test]
+    fn real_powder_core_has_the_catalogue_inductance() {
+        let mut a = standalone("evaluate");
+        a["core"] = json!("magnetics-toroid-27x15x11");
+        a["material"] = json!("magnetics-kool-mu-60");
+        a["gap"] = json!(0.0);
+        a["excitation"] =
+            json!({ "type": "triangle", "f": 100e3, "i_dc": 0.0, "delta_i": 1.0, "duty": 0.5 });
+        let r = call("magnetics_design", &a).unwrap();
+        let l = r["result"]["reluctance"]["l"].as_f64().unwrap();
+        assert!((l / 75e-7 - 1.0).abs() < 0.08, "{l}");
+        // The descriptions with the limits of the data reach the caller.
+        a["core"] = json!("magnetics-e-8020-powder");
+        let r = call("magnetics_design", &a).unwrap();
+        let note = r["library"]["core"].as_str().unwrap();
+        assert!(note.contains("too low"), "{note}");
+        assert!(r["library"]["material"].as_str().unwrap().contains("Kool"));
     }
 
     /// A boost of 24 V → 48 V, 8 A, 4 A ripple: I_L = 16 A, so 18 A peak and √(16² + 4²/12) A
