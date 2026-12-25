@@ -929,6 +929,7 @@ mod tests {
         assert!((l / 75e-7 - 1.0).abs() < 0.08, "{l}");
         // The descriptions with the limits of the data reach the caller.
         a["core"] = json!("magnetics-e-8020-powder");
+        a["material"] = json!("magnetics-kool-mu-e-60");
         let r = call("magnetics_design", &a).unwrap();
         let note = r["library"]["core"].as_str().unwrap();
         assert!(note.contains("too low"), "{note}");
