@@ -4,6 +4,21 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.0] - 2026-12-25
+
+### Added
+
+- `evaluate_project` returns `capacitor` (RMS current, ESR loss, output voltage ripple) of the
+  output capacitor and the inductor of the half bridge, boost, full bridge and push-pull
+  (jouleon/jouleon#398, jouleon/jouleon#399). The app actions return `capacitor_i_rms_a` and
+  `capacitor_loss_w`.
+- `magnetics_design`: excitation `boost` (the input inductor of a boost converter), and the project
+  form for every topology with a filter inductor.
+
+### Changed
+
+- Requires `jouleon-core` 3.6.0, `jouleon-library` 3.4.0 and `jouleon-io` 5.0.0 (project format 15).
+
 ## [3.10.1] - 2026-12-25
 
 ### Changed

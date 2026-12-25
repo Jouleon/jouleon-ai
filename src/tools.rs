@@ -744,13 +744,17 @@ fn base_specs() -> Vec<ToolSpec> {
                           heat-sink thermal setup. Returns per device (study order) conduction_w, \
                           switching_w, reverse_recovery_w in W, t_j_c in °C and t_j_max_c in °C (part \
                           rating, null if unknown), plus total_loss_w \
-                          in W, efficiency (dimensionless, semiconductors only; null where \
+                          in W, efficiency (dimensionless, with every loss in total_loss_w; null where \
                           undefined) and t_sink_c in °C (null for per-device thermal paths), \
-                          and for a buck with an inductor (format version 5) inductor \
+                          and for a study with an inductor (buck; since format version 15 also half bridge, boost, full bridge and push-pull) inductor \
                           {p_core_w, p_winding_w, p_winding_extrapolated_w, \
                           winding_extrapolated (F_R table clamped: show as a warning), \
                           t_winding_c, t_ref_c, iterations, warnings, warning_details} (null without an inductor; \
-                          total_loss_w includes it), and warnings (format version 6 and later: list of \
+                          total_loss_w includes it), capacitor {i_rms_a, p_esr_w, v_ripple_v} of the \
+                          output capacitor (RMS current in A; loss in W with simulation.esr in Ω, else 0, \
+                          included in total_loss_w; peak-to-peak output ripple in V, null without \
+                          simulation.c_out; the whole object null for a topology without an output capacitor), \
+                          and warnings (format version 6 and later: list of \
                           texts, e.g. junction temperature above T_j,max, inductor core saturated \
                           (peak flux density above B_sat) or outside its Steinmetz fit range, buck beyond \
                           the CCM boundary; the values are computed anyway) and \
@@ -1581,6 +1585,11 @@ fn project_result_json(r: &jouleon_io::ProjectResult) -> Value {
             ResultWarnings::from_losses(&l.warnings).insert_into(&mut ind);
             ind
         }),
+        "capacitor": r.capacitor.map(|c| json!({
+            "i_rms_a": c.i_rms,
+            "p_esr_w": c.p_esr,
+            "v_ripple_v": c.v_ripple,
+        })),
     });
     ResultWarnings::from_losses(&r.warnings).insert_into(&mut out);
     out

@@ -1,5 +1,5 @@
 {
-  "format_version": 14,
+  "format_version": 15,
   "name": "Controlled buck 48 V to 12 V, load step 10 A to 20 A",
   "units": "si",
   "parts": [

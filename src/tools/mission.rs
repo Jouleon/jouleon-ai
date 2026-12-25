@@ -44,7 +44,7 @@ pub(super) const DESCRIPTION: &str = "Simulation mode 4 of a Jouleon project (fo
      delta_t_j_max_k (largest rainflow range) and the largest cycles {range_k, mean_c, count}; \
      the channels, steps, duration_s and the time series {time_s, t_j_c[device][k], \
      losses_w[device][k], t_ambient_c[k]} min/max-decimated to about max_points points \
-     (points_total gives the full count). A buck inductor is an extra device \"inductor\" (last; \
+     (points_total gives the full count). The study's inductor is an extra device \"inductor\" (last; \
      one-node RC model with its r_th and c_th, its winding temperature in t_j_c). With \
      load_profile.rainflow_hysteresis (K) reversals smaller than the gate are filtered before \
      the rainflow count; with load_profile.lifetime (LESIT or Bayerer/CIPS 2008) every \

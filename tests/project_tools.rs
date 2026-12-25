@@ -103,6 +103,27 @@ fn evaluate_project_covers_buck_half_bridge_and_b6() {
     assert!(buck["t_sink_c"].is_null());
 }
 
+/// The output capacitor of a buck with an ESR: ΔI/√12 by hand, the loss in the total.
+#[test]
+fn evaluate_project_returns_the_output_capacitor() {
+    let text = include_str!("shared/jouleon-io/data/v5_buck_inductor_heatsink.jouleon");
+    let mut project = project_json(text);
+    let plain = tools::call("evaluate_project", &json!({ "project": project })).unwrap();
+    assert_eq!(plain["capacitor"]["p_esr_w"], json!(0.0));
+    project["format_version"] = json!(15);
+    project["simulation"] = json!({ "mode": "analytic", "esr": 0.01, "c_out": 1e-4 });
+    let out = tools::call("evaluate_project", &json!({ "project": project })).unwrap();
+    let ripple = project["study"]["operating_point"]["i_ripple"]
+        .as_f64()
+        .unwrap();
+    let (c, i_rms) = (&out["capacitor"], ripple / 12f64.sqrt());
+    assert!((c["i_rms_a"].as_f64().unwrap() / i_rms - 1.0).abs() < 1e-12);
+    assert!((c["p_esr_w"].as_f64().unwrap() / (0.01 * i_rms * i_rms) - 1.0).abs() < 1e-12);
+    assert!(c["v_ripple_v"].as_f64().unwrap() > 0.0);
+    let more = out["total_loss_w"].as_f64().unwrap() - plain["total_loss_w"].as_f64().unwrap();
+    assert!((more - 0.01 * i_rms * i_rms).abs() < 1e-9);
+}
+
 /// The inductor block of a version-5 buck is the `ProjectResult::inductor` of
 /// `jouleon_io::evaluate` key by key; projects without an inductor give `null`.
 #[test]
