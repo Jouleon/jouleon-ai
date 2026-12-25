@@ -4,6 +4,13 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.10.1] - 2026-12-25
+
+### Changed
+
+- Pin jouleon-io 4.3.2 and jouleon-vcs 3.0.11: the template schematics show the output capacitor
+  of the project. No code change.
+
 ## [3.10.0] - 2026-12-24
 
 ### Added

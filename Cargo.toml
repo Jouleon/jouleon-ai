@@ -8,7 +8,7 @@ resolver = "2"
 members = ["jouleon-llm"]
 
 [workspace.package]
-version = "3.10.0"
+version = "3.10.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jouleon/jouleon-ai"
@@ -22,11 +22,11 @@ rust-version = "1.95"
 jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.5.0", version = "3.5.0" }
 jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.3.0", version = "3.3.0" }
 jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.5", version = "3.0.5" }
-jouleon-io = { git = "https://github.com/jouleon/jouleon-io", tag = "v4.3.1", version = "4.3.1" }
-jouleon-surrogate = { git = "https://github.com/jouleon/jouleon-io", tag = "v4.3.1", version = "4.3.1" }
+jouleon-io = { git = "https://github.com/jouleon/jouleon-io", tag = "v4.3.2", version = "4.3.2" }
+jouleon-surrogate = { git = "https://github.com/jouleon/jouleon-io", tag = "v4.3.2", version = "4.3.2" }
 jouleon-ai = { path = ".", version = "3.8.0" }
 # Git workspaces, read only (tool `workspace_changes_since_tag`).
-jouleon-vcs = { git = "https://github.com/jouleon/jouleon-vcs", tag = "v3.0.10", version = "3.0.10", default-features = false }
+jouleon-vcs = { git = "https://github.com/jouleon/jouleon-vcs", tag = "v3.0.11", version = "3.0.11", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
