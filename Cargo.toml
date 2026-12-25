@@ -24,7 +24,7 @@ jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v
 jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.7", version = "3.0.7" }
 jouleon-io = { git = "https://github.com/jouleon/jouleon-io", tag = "v5.0.1", version = "5.0.1" }
 jouleon-surrogate = { git = "https://github.com/jouleon/jouleon-io", tag = "v5.0.1", version = "5.0.1" }
-jouleon-ai = { path = ".", version = "3.8.0" }
+jouleon-ai = { path = ".", version = "3.11.1" }
 # Git workspaces, read only (tool `workspace_changes_since_tag`).
 jouleon-vcs = { git = "https://github.com/jouleon/jouleon-vcs", tag = "v3.1.1", version = "3.1.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
