@@ -7,7 +7,7 @@ use jouleon_ai::tools;
 use jouleon_vcs::{Signature, Workspace};
 use serde_json::{json, Value};
 
-const BUCK: &str = r#"{"format_version": 14, "name": "Buck", "units": "si",
+const BUCK: &str = r#"{"format_version": 15, "name": "Buck", "units": "si",
  "parts": [{"id": "high_side", "library_id": "example-si-100v", "kind": "mosfet"},
            {"id": "low_side", "library_id": "example-si-100v", "kind": "mosfet"}],
  "thermal": {"type": "per_device", "t_ambient": 40.0,

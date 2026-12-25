@@ -350,7 +350,7 @@ const COMPACT: &[CompactTool] = &[
         name: "magnetics_design",
         description: "Inductor designer. propose: turns and air gap for target.l_target (H), \
                       a proposal only; evaluate: given turns. core, material: library ids; \
-                      conductor round {d, d_outer} in m; excitation buck or triangle. Units: H, \
+                      conductor round {d, d_outer} in m. Units: H, \
                       A, V, Hz, T, W, m, °C.",
         drop: &[
             "project",
@@ -394,8 +394,7 @@ const COMPACT: &[CompactTool] = &[
             ("conductor/type", "round {d, d_outer}"),
             (
                 "excitation/type",
-                "buck {v_in, v_out, i_out, f_sw, i_ripple or l} (the buck inductor current in \
-                 CCM); triangle {f, i_dc, delta_i, duty}",
+                "buck, boost {v_in, v_out, i_out, f_sw, i_ripple or l}; triangle {f, i_dc, delta_i, duty}",
             ),
         ],
     },

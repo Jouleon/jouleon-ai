@@ -3,7 +3,8 @@
 //!
 //! Two input forms, both only mapping:
 //!
-//! - **project**: the buck inductor of a Jouleon project with `study.inductor.design`
+//! - **project**: the filter inductor of a Jouleon project (buck, half bridge, boost, full
+//!   bridge, push-pull) with `study.inductor.design`
 //!   (`jouleon_io::evaluate_magnetics_design` / `jouleon_io::propose_magnetics_design`);
 //! - **standalone**: a library core and material, a conductor and an excitation, mapped to
 //!   `MagneticDesign` the same way `jouleon_io::magnetics_design_inputs` maps a project
@@ -17,6 +18,7 @@ use jouleon_core::losses::{
     DesignProposal, DesignTarget, DesignWarning, Excitation, FieldSolverOverrides, MagneticDesign,
     MagneticDesignResult, SteinmetzFitRange, WindingDesign, COPPER_RHO_20, COPPER_TC,
 };
+use jouleon_core::topology::{BoostOperatingPoint, BuckOperatingPoint};
 use serde_json::{json, Value};
 
 use super::mission::count;
@@ -44,14 +46,15 @@ pub(super) const DESCRIPTION: &str = "Magnetics designer for an inductor (gapped
      sorted by total loss (a proposal only; nothing is changed); limits.t_max (°C) rejects \
      candidates hotter than that. Validity warnings (B_peak above B_sat, DC bias, Steinmetz \
      fit range of the material, B_sat table, McLyman ΔT range) do not stop the calculation: \
-     show them to the user. Input forms: project (the buck \
-     inductor of a Jouleon project with study.inductor.design; omit project to use the open \
-     project; excitation = the buck operating point: triangle with I_dc = i_out, ripple \
-     i_ripple, D = v_out/v_in, ambient = thermal.t_ambient) or standalone (core and material: \
-     magnetic library ids, e.g. example-ee-core / example-toroid and example-ferrite; \
+     show them to the user. Input forms: project (the \
+     filter inductor of a Jouleon project with study.inductor.design, for buck, half_bridge, \
+     boost, full_bridge and push_pull; omit project to use the open \
+     project; excitation = the triangular inductor current of the operating point, \
+     ambient = thermal.t_ambient) or standalone (core and material: \
+     magnetic library ids, magnetics-*: real parts, -e- materials for E cores; \
      conductor; turns and gap for evaluate; fringing defaults to off for a toroid core and \
-     on otherwise; excitation: buck {v_in, v_out, i_out, f_sw, \
-     i_ripple or l}, triangle or sine; t_ambient). Returns for evaluate \
+     on otherwise; excitation: buck or boost {v_in, v_out, i_out, f_sw, \
+     i_ripple or l}, triangle or sine; t_ambient). Returns library {core, material}: descriptions, tell the user the limits in them; for evaluate \
      result {reluctance {r_core, r_gap, fringing_factor, l, a_l}, layout {layers, \
      turns_per_layer, porosity, a_cu, r_dc_20, fill_cu, fill_outer}, i_peak, i_rms, b_peak, \
      b_dc, b_ac, b_sat, saturation_margin, p_v_core, p_core, p_winding, p_total, r_dc, \
@@ -82,8 +85,8 @@ pub(super) fn input_schema() -> Value {
                 },
                 "required": ["l_target"]
             },
-            "core": { "type": "string", "description": "Standalone: magnetic core id of the library (example-ee-core, example-toroid)" },
-            "material": { "type": "string", "description": "Standalone: magnetic material id of the library (e.g. example-ferrite)" },
+            "core": { "type": "string", "description": "Standalone: magnetic core id of the library (an unknown id lists them)" },
+            "material": { "type": "string", "description": "Standalone: magnetic material id of the library (an unknown id lists them)" },
             "mu_r": { "type": "number", "description": "Standalone: relative permeability in 1, >= 1 (overrides the library value)" },
             "b_sat": { "type": "array", "description": "Standalone: saturation flux density table B_sat(T) (overrides the library table)", "items": { "type": "object", "properties": { "t": { "type": "number", "description": "Core temperature in °C" }, "b_sat": { "type": "number", "description": "Saturation flux density in T, > 0" } }, "required": ["t", "b_sat"] } },
             "conductor": {
@@ -153,13 +156,13 @@ pub(super) fn input_schema() -> Value {
                 "type": "object",
                 "description": "Standalone: winding current",
                 "properties": {
-                    "type": { "type": "string", "enum": ["buck", "triangle", "sine", "triangle_dcm"], "description": "buck {v_in, v_out, i_out, f_sw, i_ripple or l} (the buck inductor current in CCM, as a project's operating point); triangle {f, i_dc, delta_i, duty}; sine {f, i_dc, i_peak_ac}; triangle_dcm {f, i_peak, d_rise, d_fall} (discontinuous conduction: 0 → i_peak during d_rise·T, back to 0 during d_fall·T, then 0)" },
-                    "v_in": { "type": "number", "description": "buck: input voltage in V" },
-                    "v_out": { "type": "number", "description": "buck: output voltage in V" },
-                    "i_out": { "type": "number", "description": "buck: output (inductor DC) current in A" },
-                    "f_sw": { "type": "number", "description": "buck: switching frequency in Hz" },
-                    "i_ripple": { "type": "number", "description": "buck: peak-to-peak ripple in A (alternative: l)" },
-                    "l": { "type": "number", "description": "buck: inductance in H for the ripple (alternative: i_ripple)" },
+                    "type": { "type": "string", "enum": ["buck", "boost", "triangle", "sine", "triangle_dcm"], "description": "buck or boost {v_in, v_out, i_out, f_sw, i_ripple or l} (the inductor current in CCM, as a project's operating point); triangle {f, i_dc, delta_i, duty}; sine {f, i_dc, i_peak_ac}; triangle_dcm {f, i_peak, d_rise, d_fall} (discontinuous conduction: 0 → i_peak during d_rise·T, back to 0 during d_fall·T, then 0)" },
+                    "v_in": { "type": "number", "description": "buck, boost: input voltage in V" },
+                    "v_out": { "type": "number", "description": "buck, boost: output voltage in V" },
+                    "i_out": { "type": "number", "description": "buck, boost: output current in A (boost inductor: i_out·v_out/v_in)" },
+                    "f_sw": { "type": "number", "description": "buck, boost: switching frequency in Hz" },
+                    "i_ripple": { "type": "number", "description": "buck, boost: peak-to-peak ripple in A (alternative: l)" },
+                    "l": { "type": "number", "description": "buck, boost: inductance in H (alternative: i_ripple)" },
                     "f": { "type": "number", "description": "Frequency in Hz, > 0" },
                     "i_dc": { "type": "number", "description": "DC (mean) current in A" },
                     "delta_i": { "type": "number", "description": "triangle: peak-to-peak ripple in A, >= 0" },
@@ -303,8 +306,12 @@ fn standalone(
         .get("core")
         .and_then(Value::as_str)
         .ok_or("standalone form needs core (library core id)")?;
-    let lib_core = jouleon_library::find_magnetic_core(core_id)
-        .ok_or_else(|| format!("core: unknown magnetic core \"{core_id}\""))?;
+    let lib_core = jouleon_library::find_magnetic_core(core_id).ok_or_else(|| {
+        format!(
+            "core: unknown magnetic core \"{core_id}\"; library: {}",
+            core_ids()
+        )
+    })?;
     let core = lib_core
         .core_geometry()
         .map_err(|e| format!("library: {e}"))?;
@@ -312,8 +319,12 @@ fn standalone(
         .get("material")
         .and_then(Value::as_str)
         .ok_or("standalone form needs material (library material id)")?;
-    let m = jouleon_library::find_magnetic_material(mat_id)
-        .ok_or_else(|| format!("material: unknown magnetic material \"{mat_id}\""))?;
+    let m = jouleon_library::find_magnetic_material(mat_id).ok_or_else(|| {
+        format!(
+            "material: unknown magnetic material \"{mat_id}\"; library: {}",
+            material_ids()
+        )
+    })?;
     let b_sat: Vec<BsatPoint> = match args.get("b_sat") {
         Some(_) => from_arg(args, "b_sat")?,
         None if !m.b_sat.is_empty() => m.b_sat.clone(),
@@ -394,26 +405,63 @@ fn standalone(
     Ok((design, excitation, t_ambient, fit))
 }
 
-/// The standalone excitation: `triangle` / `sine` as the core's `Excitation`, or `buck`, the
-/// triangle of a buck operating point exactly as `jouleon_io::magnetics_design_inputs` maps a
-/// project (`BuckOperatingPoint::from_ripple_or_inductance`, I_dc = i_out, ΔI = its ripple,
-/// D = `BuckOperatingPoint::duty`).
+/// `v` with the library's descriptions of the core and the material: they say where the data of a
+/// real part come from and where the calculation does not fit.
+fn with_library_notes(mut v: Value, core: Option<&str>, material: Option<&str>) -> Value {
+    let core = core.and_then(jouleon_library::find_magnetic_core);
+    let material = material.and_then(jouleon_library::find_magnetic_material);
+    v["library"] = json!({
+        "core": core.map(|c| c.description),
+        "material": material.map(|m| m.description),
+    });
+    v
+}
+
+/// The ids of the library's magnetic cores for an error text.
+fn core_ids() -> String {
+    let ids: Vec<_> = jouleon_library::builtin_magnetic_cores()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    ids.join(", ")
+}
+
+/// The ids of the library's magnetic materials for an error text.
+pub(super) fn material_ids() -> String {
+    let ids: Vec<_> = jouleon_library::builtin_magnetic_materials()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    ids.join(", ")
+}
+
+/// The standalone excitation: `triangle` / `sine` as the core's `Excitation`, or `buck` /
+/// `boost`, the triangle of the operating point exactly as
+/// `jouleon_io::magnetics_design_inputs` maps a project (`from_ripple_or_inductance`; buck:
+/// I_dc = i_out, ΔI = its ripple, D = `BuckOperatingPoint::duty`; boost:
+/// `BoostOperatingPoint::inductor_waveform` in CCM).
 fn excitation(args: &Value) -> Result<Excitation, String> {
     let e = args.get("excitation").ok_or("missing object: excitation")?;
-    if e.get("type").and_then(Value::as_str) != Some("buck") {
-        return from_arg(args, "excitation");
-    }
+    let boost = match e.get("type").and_then(Value::as_str) {
+        Some("buck") => false,
+        Some("boost") => true,
+        _ => return from_arg(args, "excitation"),
+    };
     let n = |k: &str| num(e, k, None).map_err(|err| format!("excitation: {err}"));
     let opt = |k: &str| e.get(k).map(|_| n(k)).transpose();
-    let op = jouleon_core::topology::BuckOperatingPoint::from_ripple_or_inductance(
-        n("v_in")?,
-        n("v_out")?,
-        n("i_out")?,
-        n("f_sw")?,
-        opt("i_ripple")?,
-        opt("l")?,
-    )
-    .map_err(|e| format!("excitation: {e}"))?;
+    let core = |e: jouleon_core::Error| format!("excitation: {e}");
+    let (v_in, v_out, i_out) = (n("v_in")?, n("v_out")?, n("i_out")?);
+    let (f_sw, i_ripple, l) = (n("f_sw")?, opt("i_ripple")?, opt("l")?);
+    if boost {
+        return BoostOperatingPoint::from_ripple_or_inductance(
+            v_in, v_out, i_out, f_sw, i_ripple, l,
+        )
+        .and_then(|op| op.inductor_waveform(true))
+        .map(|w| w.excitation)
+        .map_err(core);
+    }
+    let op = BuckOperatingPoint::from_ripple_or_inductance(v_in, v_out, i_out, f_sw, i_ripple, l)
+        .map_err(core)?;
     Ok(Excitation::Triangle {
         f: op.f_sw,
         i_dc: op.i_out,
@@ -442,6 +490,8 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
     }
     if args.get("core").is_some() {
         let (design, excitation, t_a, fit) = standalone(args, propose)?;
+        let id = |key: &str| args.get(key).and_then(Value::as_str);
+        let (core, material) = (id("core"), id("material"));
         if propose {
             let t_default = Some(t_a).filter(|t| t.is_finite());
             let tgt = target(args, t_default)?;
@@ -459,12 +509,12 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
                 },
             )
             .map_err(core_err)?;
-            return proposal_json(&p, max);
+            return Ok(with_library_notes(proposal_json(&p, max)?, core, material));
         }
         let r = design
             .evaluate_with_fit_range(&excitation, t_a, fit.as_ref())
             .map_err(core_err)?;
-        return evaluate_json(&r);
+        return Ok(with_library_notes(evaluate_json(&r)?, core, material));
     }
     if fit_arg.is_some() {
         return Err(
@@ -473,6 +523,14 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
         );
     }
     let doc = project_arg(args)?;
+    let inductor = doc.project.study.inductor();
+    let core = inductor
+        .and_then(|i| i.design.as_ref())
+        .map(|d| d.core.as_str());
+    let material = inductor.and_then(|i| match &i.core {
+        jouleon_io::CoreMaterial::Library { material } => Some(material.as_str()),
+        _ => None,
+    });
     if propose {
         let t_default = match &doc.project.thermal {
             jouleon_io::ThermalSetup::PerDevice { t_ambient, .. }
@@ -481,10 +539,10 @@ pub(super) fn magnetics_design(args: &Value) -> Result<Value, String> {
         let tgt = target(args, Some(t_default))?;
         let p = jouleon_io::propose_magnetics_design_with_t_max(&doc, &tgt, t_max)
             .map_err(|e| e.to_string())?;
-        return proposal_json(&p, max);
+        return Ok(with_library_notes(proposal_json(&p, max)?, core, material));
     }
     let r = jouleon_io::evaluate_magnetics_design(&doc).map_err(|e| e.to_string())?;
-    evaluate_json(&r)
+    Ok(with_library_notes(evaluate_json(&r)?, core, material))
 }
 
 #[cfg(test)]
@@ -744,6 +802,24 @@ mod tests {
         assert_eq!(r["result"], p["result"]);
     }
 
+    /// The boost of 400 V → 850 V, 11.76 A, 5 A ripple, 100 kHz: I_L = I_out·V_out/V_in and
+    /// D = 1 − V_in/V_out, the same result as with that triangle.
+    #[test]
+    fn boost_excitation_is_the_input_inductor_current() {
+        let mut a = standalone("evaluate");
+        a["excitation"] = json!({ "type": "boost", "v_in": 400.0, "v_out": 850.0, "i_out": 11.76, "f_sw": 100e3, "i_ripple": 5.0 });
+        let r = call("magnetics_design", &a).unwrap();
+        a["excitation"] = json!({ "type": "triangle", "f": 100e3, "i_dc": 11.76 * 850.0 / 400.0, "delta_i": 5.0, "duty": 1.0 - 400.0 / 850.0 });
+        let t = call("magnetics_design", &a).unwrap();
+        for k in ["i_peak", "i_rms", "b_peak", "p_total"] {
+            let (x, y) = (
+                r["result"][k].as_f64().unwrap(),
+                t["result"][k].as_f64().unwrap(),
+            );
+            assert!((x - y).abs() <= 1e-9 * y, "{k}: {x} {y}");
+        }
+    }
+
     #[test]
     fn standalone_propose_passes_the_core_proposal_through() {
         let r = call("magnetics_design", &standalone("propose")).unwrap();
@@ -824,6 +900,67 @@ mod tests {
         assert_eq!(p["smallest_turns"], json!(want.smallest_turns));
         assert!(p["candidates"].as_array().unwrap().len() <= 2);
         assert_eq!(p["candidates_total"], json!(want.candidates.len()));
+    }
+
+    #[test]
+    fn unknown_library_ids_list_the_real_ones() {
+        for (key, id) in [
+            ("core", "magnetics-pq-50-50"),
+            ("material", "magnetics-kool-mu-60"),
+        ] {
+            let mut a = standalone("evaluate");
+            a[key] = json!("?");
+            let e = call("magnetics_design", &a).unwrap_err();
+            assert!(e.contains(id) && e.contains("example-"), "{e}");
+        }
+    }
+
+    /// Powder toroid 0077894A7 (60µ, A_L = 75 nH ± 8 % in the catalogue) with 10 turns, 1 A.
+    #[test]
+    fn real_powder_core_has_the_catalogue_inductance() {
+        let mut a = standalone("evaluate");
+        a["core"] = json!("magnetics-toroid-27x15x11");
+        a["material"] = json!("magnetics-kool-mu-60");
+        a["gap"] = json!(0.0);
+        a["excitation"] =
+            json!({ "type": "triangle", "f": 100e3, "i_dc": 0.0, "delta_i": 1.0, "duty": 0.5 });
+        let r = call("magnetics_design", &a).unwrap();
+        let l = r["result"]["reluctance"]["l"].as_f64().unwrap();
+        assert!((l / 75e-7 - 1.0).abs() < 0.08, "{l}");
+        // The descriptions with the limits of the data reach the caller.
+        a["core"] = json!("magnetics-e-8020-powder");
+        a["material"] = json!("magnetics-kool-mu-e-60");
+        let r = call("magnetics_design", &a).unwrap();
+        let note = r["library"]["core"].as_str().unwrap();
+        assert!(note.contains("too low"), "{note}");
+        assert!(r["library"]["material"].as_str().unwrap().contains("Kool"));
+    }
+
+    /// A boost of 24 V → 48 V, 8 A, 4 A ripple: I_L = 16 A, so 18 A peak and √(16² + 4²/12) A
+    /// RMS in the design; and the inductor counts in the project's balance.
+    #[test]
+    fn inductor_of_a_boost_project() {
+        let mut project = example("buck-inductor-design.jouleon");
+        project["study"]["type"] = json!("boost");
+        project["study"]["operating_point"] =
+            json!({ "v_in": 24.0, "v_out": 48.0, "i_out": 8.0, "i_ripple": 4.0, "f_sw": 200e3 });
+        project["study"]
+            .as_object_mut()
+            .unwrap()
+            .remove("schematic");
+        let r = call("magnetics_design", &json!({ "project": project })).unwrap();
+        let num = |v: &Value| v.as_f64().unwrap();
+        assert!((num(&r["result"]["i_peak"]) - 18.0).abs() < 1e-9);
+        assert!((num(&r["result"]["i_rms"]) - (256.0 + 16.0 / 12.0_f64).sqrt()).abs() < 1e-9);
+
+        let with = call("evaluate_project", &json!({ "project": project })).unwrap();
+        project["study"].as_object_mut().unwrap().remove("inductor");
+        let without = call("evaluate_project", &json!({ "project": project })).unwrap();
+        assert!(without["inductor"].is_null());
+        let l = num(&with["inductor"]["p_core_w"]) + num(&with["inductor"]["p_winding_w"]);
+        assert!(l > 0.0);
+        let more = num(&with["total_loss_w"]) - num(&without["total_loss_w"]);
+        assert!((more - l).abs() < 1e-9, "{more} {l}");
     }
 
     #[test]

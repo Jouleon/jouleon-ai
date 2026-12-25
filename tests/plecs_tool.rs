@@ -89,7 +89,7 @@ fn component_feeds_the_loss_tools() {
     assert!((t_j(&got) - t_j(&want)).abs() < 1e-6 && t_j(&want) > 30.0);
 
     let project = json!({
-        "format_version": 14, "name": "Buck", "units": "si",
+        "format_version": 15, "name": "Buck", "units": "si",
         "components": { "parts": [r["component"]] },
         "parts": [{ "id": "hs", "library_id": "my-part", "kind": "mosfet" },
                   { "id": "ls", "library_id": "my-part", "kind": "mosfet" }],

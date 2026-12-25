@@ -571,6 +571,12 @@ pub fn run_result(doc: &ProjectDocument) -> Result<Value, String> {
         out["inductor_loss_w"] = json!(l.total());
         out["t_winding_c"] = json!(l.t_winding);
     }
+    if let Some(c) = &r.capacitor {
+        out["capacitor_i_rms_a"] = json!(c.i_rms);
+        if c.p_esr > 0.0 {
+            out["capacitor_loss_w"] = json!(c.p_esr);
+        }
+    }
     if let Some(t) = r.t_sink {
         out["t_sink_c"] = json!(t);
     }
