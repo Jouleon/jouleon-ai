@@ -2592,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-ai"
-version = "3.10.0"
+version = "3.10.1"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -2625,8 +2625,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-io"
-version = "4.3.1"
-source = "git+https://github.com/jouleon/jouleon-io?tag=v4.3.1#34f96eb194a329d5a2837812d93363d9c1c77710"
+version = "4.3.2"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v4.3.2#0185a232521e88239aa69e8664e12fbf57ea2fe6"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-llm"
-version = "3.10.0"
+version = "3.10.1"
 dependencies = [
  "jouleon-ai",
  "llama-cpp-2",
@@ -2665,8 +2665,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-surrogate"
-version = "4.3.1"
-source = "git+https://github.com/jouleon/jouleon-io?tag=v4.3.1#34f96eb194a329d5a2837812d93363d9c1c77710"
+version = "4.3.2"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v4.3.2#0185a232521e88239aa69e8664e12fbf57ea2fe6"
 dependencies = [
  "burn",
  "jouleon-core",
@@ -2675,8 +2675,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-vcs"
-version = "3.0.10"
-source = "git+https://github.com/jouleon/jouleon-vcs?tag=v3.0.10#c85a3a33495485c2103eba7117b728f6cefb9e95"
+version = "3.0.11"
+source = "git+https://github.com/jouleon/jouleon-vcs?tag=v3.0.11#747ac9e1ee5934e61081f638e997bd0b7b1befa0"
 dependencies = [
  "gix",
  "gix-pack",
