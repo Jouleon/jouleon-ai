@@ -258,8 +258,12 @@ fn core_material(c: &Value) -> Result<(SteinmetzParams, Option<SteinmetzFitRange
         ),
         (None, Some(m)) => {
             let id = m.as_str().ok_or("material must be a library id (string)")?;
-            let mat = jouleon_library::find_magnetic_material(id)
-                .ok_or_else(|| format!("unknown magnetic material: {id}"))?;
+            let mat = jouleon_library::find_magnetic_material(id).ok_or_else(|| {
+                format!(
+                    "unknown magnetic material: {id}; library: {}",
+                    super::design::material_ids()
+                )
+            })?;
             let lib = |e: jouleon_library::LibraryError| format!("library: {e}");
             (
                 mat.steinmetz_params().map_err(lib)?,

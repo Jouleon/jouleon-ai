@@ -51,7 +51,7 @@ pub(super) const DESCRIPTION: &str = "Magnetics designer for an inductor (gapped
      boost, full_bridge and push_pull; omit project to use the open \
      project; excitation = the triangular inductor current of the operating point, \
      ambient = thermal.t_ambient) or standalone (core and material: \
-     magnetic library ids, e.g. example-ee-core / example-toroid and example-ferrite; \
+     magnetic library ids, e.g. example-ee-core and example-ferrite; \
      conductor; turns and gap for evaluate; fringing defaults to off for a toroid core and \
      on otherwise; excitation: buck or boost {v_in, v_out, i_out, f_sw, \
      i_ripple or l}, triangle or sine; t_ambient). Returns for evaluate \
@@ -85,8 +85,8 @@ pub(super) fn input_schema() -> Value {
                 },
                 "required": ["l_target"]
             },
-            "core": { "type": "string", "description": "Standalone: magnetic core id of the library (example-ee-core, example-toroid)" },
-            "material": { "type": "string", "description": "Standalone: magnetic material id of the library (e.g. example-ferrite)" },
+            "core": { "type": "string", "description": "Standalone: magnetic core id of the library (an unknown id lists them)" },
+            "material": { "type": "string", "description": "Standalone: magnetic material id of the library (an unknown id lists them)" },
             "mu_r": { "type": "number", "description": "Standalone: relative permeability in 1, >= 1 (overrides the library value)" },
             "b_sat": { "type": "array", "description": "Standalone: saturation flux density table B_sat(T) (overrides the library table)", "items": { "type": "object", "properties": { "t": { "type": "number", "description": "Core temperature in °C" }, "b_sat": { "type": "number", "description": "Saturation flux density in T, > 0" } }, "required": ["t", "b_sat"] } },
             "conductor": {
@@ -306,8 +306,12 @@ fn standalone(
         .get("core")
         .and_then(Value::as_str)
         .ok_or("standalone form needs core (library core id)")?;
-    let lib_core = jouleon_library::find_magnetic_core(core_id)
-        .ok_or_else(|| format!("core: unknown magnetic core \"{core_id}\""))?;
+    let lib_core = jouleon_library::find_magnetic_core(core_id).ok_or_else(|| {
+        format!(
+            "core: unknown magnetic core \"{core_id}\"; library: {}",
+            core_ids()
+        )
+    })?;
     let core = lib_core
         .core_geometry()
         .map_err(|e| format!("library: {e}"))?;
@@ -315,8 +319,12 @@ fn standalone(
         .get("material")
         .and_then(Value::as_str)
         .ok_or("standalone form needs material (library material id)")?;
-    let m = jouleon_library::find_magnetic_material(mat_id)
-        .ok_or_else(|| format!("material: unknown magnetic material \"{mat_id}\""))?;
+    let m = jouleon_library::find_magnetic_material(mat_id).ok_or_else(|| {
+        format!(
+            "material: unknown magnetic material \"{mat_id}\"; library: {}",
+            material_ids()
+        )
+    })?;
     let b_sat: Vec<BsatPoint> = match args.get("b_sat") {
         Some(_) => from_arg(args, "b_sat")?,
         None if !m.b_sat.is_empty() => m.b_sat.clone(),
@@ -395,6 +403,24 @@ fn standalone(
         None => Some(m.core_fit_range().map_err(|e| format!("library: {e}"))?),
     };
     Ok((design, excitation, t_ambient, fit))
+}
+
+/// The ids of the library's magnetic cores for an error text.
+fn core_ids() -> String {
+    let ids: Vec<_> = jouleon_library::builtin_magnetic_cores()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    ids.join(", ")
+}
+
+/// The ids of the library's magnetic materials for an error text.
+pub(super) fn material_ids() -> String {
+    let ids: Vec<_> = jouleon_library::builtin_magnetic_materials()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    ids.join(", ")
 }
 
 /// The standalone excitation: `triangle` / `sine` as the core's `Excitation`, or `buck` /
@@ -852,6 +878,48 @@ mod tests {
         assert_eq!(p["smallest_turns"], json!(want.smallest_turns));
         assert!(p["candidates"].as_array().unwrap().len() <= 2);
         assert_eq!(p["candidates_total"], json!(want.candidates.len()));
+    }
+
+    #[test]
+    fn unknown_library_ids_list_the_real_ones() {
+        for (key, id) in [
+            ("core", "magnetics-pq-50-50"),
+            ("material", "magnetics-kool-mu-60"),
+        ] {
+            let mut a = standalone("evaluate");
+            a[key] = json!("?");
+            let e = call("magnetics_design", &a).unwrap_err();
+            assert!(e.contains(id) && e.contains("example-"), "{e}");
+            a[key] = json!(id);
+            call("magnetics_design", &a).unwrap();
+        }
+    }
+
+    /// A boost of 24 V → 48 V, 8 A, 4 A ripple: I_L = 16 A, so 18 A peak and √(16² + 4²/12) A
+    /// RMS in the design; and the inductor counts in the project's balance.
+    #[test]
+    fn inductor_of_a_boost_project() {
+        let mut project = example("buck-inductor-design.jouleon");
+        project["study"]["type"] = json!("boost");
+        project["study"]["operating_point"] =
+            json!({ "v_in": 24.0, "v_out": 48.0, "i_out": 8.0, "i_ripple": 4.0, "f_sw": 200e3 });
+        project["study"]
+            .as_object_mut()
+            .unwrap()
+            .remove("schematic");
+        let r = call("magnetics_design", &json!({ "project": project })).unwrap();
+        let num = |v: &Value| v.as_f64().unwrap();
+        assert!((num(&r["result"]["i_peak"]) - 18.0).abs() < 1e-9);
+        assert!((num(&r["result"]["i_rms"]) - (256.0 + 16.0 / 12.0_f64).sqrt()).abs() < 1e-9);
+
+        let with = call("evaluate_project", &json!({ "project": project })).unwrap();
+        project["study"].as_object_mut().unwrap().remove("inductor");
+        let without = call("evaluate_project", &json!({ "project": project })).unwrap();
+        assert!(without["inductor"].is_null());
+        let l = num(&with["inductor"]["p_core_w"]) + num(&with["inductor"]["p_winding_w"]);
+        assert!(l > 0.0);
+        let more = num(&with["total_loss_w"]) - num(&without["total_loss_w"]);
+        assert!((more - l).abs() < 1e-9, "{more} {l}");
     }
 
     #[test]
