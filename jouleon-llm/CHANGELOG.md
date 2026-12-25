@@ -4,6 +4,12 @@ All notable changes to `jouleon-llm` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.1](https://github.com/Jouleon/jouleon-ai/compare/jouleon-llm-v3.11.0...jouleon-llm-v3.11.1) - 2026-12-25
+
+### Other
+
+- updated the following local packages: jouleon-ai
+
 ## [3.2.1] - 2026-12-22
 
 ### Changed
