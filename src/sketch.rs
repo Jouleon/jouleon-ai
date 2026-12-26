@@ -93,7 +93,7 @@ pub fn read_sketch(
                 Some(r) => r.trim().to_string(),
                 None => turn.text.trim().to_string(),
             };
-            if text.starts_with(['{', '`']) {
+            if text.starts_with('{') || text.starts_with("```") {
                 // A call that was cut off or is no valid JSON.
                 problem = "the reply was no complete call".into();
                 messages.push(ChatMessage {

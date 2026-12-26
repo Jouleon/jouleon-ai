@@ -322,6 +322,19 @@ pub(crate) fn draft(args: &Value) -> Result<(SketchDraft, String), String> {
 /// questions, schematic, templates}`. Errors name the argument that cannot be used.
 pub(super) fn propose_schematic(args: &Value) -> Result<Value, String> {
     let (draft, title) = draft(args)?;
+    // It would connect that pin to the drawn ground, which nobody drew.
+    if let (Some(g), Some(s)) = (
+        &draft.ground,
+        draft
+            .parts
+            .iter()
+            .find(|p| p.kind == Some(SymbolKind::Ground)),
+    ) {
+        return Err(format!(
+            "ground: {}.{} cannot be the reference, the drawing has the ground symbol {}",
+            g.part, g.pin, s.name
+        ));
+    }
     let r = review(&draft, None);
     let schematic = r.to_schematic(title.trim());
     // The file text, as the schematic tools and the editor take it.

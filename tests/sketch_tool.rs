@@ -109,6 +109,12 @@ fn what_is_missing_becomes_a_question_and_nothing_is_filled_in() {
     a["ground"] = json!("V1.minus");
     let r = propose(&a);
     assert!(!codes(&r).contains(&"no_ground") && codes(&r).contains(&"ground_given"));
+
+    // With a drawn ground symbol it would join two nets that nobody connected.
+    let mut b = buck();
+    b["ground"] = json!("V1.plus");
+    let e = call("propose_schematic", &b).unwrap_err().to_string();
+    assert!(e.contains("GND1"), "{e}");
 }
 
 #[test]
