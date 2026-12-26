@@ -294,12 +294,7 @@ mod tests {
 
     #[test]
     fn a_picture_goes_to_its_own_function() {
-        let picture = Picture {
-            media_type: "image/png".into(),
-            data: vec![1, 2, 3],
-            width: 4,
-            height: 3,
-        };
+        let picture = Picture::new("image/png", vec![1, 2, 3], 4, 3);
         let generate = |_: &PromptRequest| -> Result<String, String> { panic!("no picture") };
         let read = |b: &mut PromptedBackend| {
             b.next_turn_with_picture(

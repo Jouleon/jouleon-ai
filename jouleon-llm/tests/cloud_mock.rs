@@ -297,16 +297,11 @@ fn connection_refused_is_a_network_error() {
     assert!(!err.to_string().contains(KEY));
 }
 
-/// The picture stands in front of the text of the first user message, in every turn of the
-/// conversation, so that the history stays the same.
+/// Also in a later turn the picture stands in front of the text of the first user message, so that
+/// the history stays the same.
 #[test]
 fn picture_is_part_of_the_first_user_message() {
-    let picture = Picture {
-        media_type: "image/png".into(),
-        data: b"\x89PNG\r\n".to_vec(),
-        width: 4,
-        height: 3,
-    };
+    let picture = Picture::new("image/png", b"\x89PNG\r\n".to_vec(), 4, 3);
     let reply = sse(&[
         json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "A buck."}}),
         json!({"type": "content_block_stop", "index": 0}),

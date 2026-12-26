@@ -173,6 +173,7 @@ impl std::error::Error for LlmError {}
 /// is not local: the caller needs the user's consent for this picture and removes data that does
 /// not belong to it (camera data, position).
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Picture {
     /// `image/png` or `image/jpeg`.
     pub media_type: String,
@@ -182,6 +183,18 @@ pub struct Picture {
     pub width: u32,
     /// Height, px.
     pub height: u32,
+}
+
+impl Picture {
+    /// A picture from the content of its file; `width` and `height` in px.
+    pub fn new(media_type: impl Into<String>, data: Vec<u8>, width: u32, height: u32) -> Self {
+        Self {
+            media_type: media_type.into(),
+            data,
+            width,
+            height,
+        }
+    }
 }
 
 impl std::fmt::Debug for Picture {

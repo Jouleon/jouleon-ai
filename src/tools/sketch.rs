@@ -7,7 +7,11 @@
 //! user and writes nothing.
 
 use jouleon_io::schematic::{pin_offsets, transformer_pin_offsets, SymbolKind};
-use jouleon_io::sketch::{review, DraftPart, PinRef, Rect, Side, SketchDraft};
+use jouleon_io::sketch::{
+    review, DraftPart, PinRef, Rect, Side, SketchDraft, MAX_ENTRIES, MAX_PARTS,
+};
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -31,6 +35,9 @@ pub(super) const DESCRIPTION: &str =
 /// Note returned with every result.
 const NOTE: &str = "read from a picture and not confirmed: the user compares parts, values and \
                     connections with the drawing; not saved";
+
+/// Largest side of a picture, px.
+const MAX_PICTURE: u32 = 100_000;
 
 /// Kind for a symbol without a counterpart in Jouleon.
 const UNKNOWN: &str = "unknown";
@@ -88,7 +95,7 @@ pub(super) fn input_schema() -> Value {
             "image_height": { "type": "integer", "minimum": 1, "description": "Height of that picture in px (a count of pixels)" },
             "parts": {
                 "type": "array",
-                "maxItems": jouleon_io::sketch::MAX_PARTS,
+                "maxItems": MAX_PARTS,
                 "description": "Every symbol of the circuit, also ground symbols (each one) and terminals or named wire ends (net_label)",
                 "items": {
                     "type": "object",
@@ -98,7 +105,7 @@ pub(super) fn input_schema() -> Value {
                         "box": area("Tight box around the symbol without its leads and without its writing: [left, top, right, bottom]"),
                         "first_pin": { "type": "string", "enum": ["top", "right", "bottom", "left"], "description": "Side of the box with the first pin: + of a source, anode of a diode, drain, collector, the tail of a current arrow, the output of an amplifier. Leave out if the drawing does not show it" },
                         "dots_reversed": { "type": "array", "items": { "type": "boolean" }, "description": "transformer with drawn dots only: per winding true if the dot is at the lower (or right) end" },
-                        "text": { "type": "string", "description": "Value or type exactly as written (4k7, 10 µF, 10:1, C3M0075120K), for net_label its name. Leave out if nothing is written" },
+                        "text": { "type": "string", "description": "Value or type exactly as written (4k7, 10 µF, 10:1, C3M0075120K), for net_label its name; after a question also the value the user told you. Leave out if nothing is written" },
                         "looks_like": { "type": "string", "description": "What an unknown symbol looks like, e.g. relay" },
                         "confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "How sure you are of kind and text, a ratio from 0 to 1" }
                     },
@@ -145,14 +152,27 @@ struct PartArg {
 struct Args {
     #[serde(default)]
     title: Option<String>,
-    image_width: u32,
-    image_height: u32,
-    parts: Vec<PartArg>,
+    image_width: f64,
+    image_height: f64,
+    parts: Vec<Value>,
     #[serde(default)]
     texts: Vec<[f32; 4]>,
     nets: Vec<Vec<String>>,
     #[serde(default)]
     ground: Option<String>,
+}
+
+/// `v` without entries that are null: models write them for what they leave out.
+fn without_null(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => m
+            .iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(k, v)| (k.clone(), without_null(v)))
+            .collect(),
+        Value::Array(a) => a.iter().map(without_null).collect(),
+        v => v.clone(),
+    }
 }
 
 fn rect(b: [f32; 4]) -> Rect {
@@ -204,14 +224,31 @@ fn pin_ref(text: &str, parts: &[DraftPart]) -> Result<Option<PinRef>, String> {
 ///
 /// Errors name the argument, so that a model can correct its call.
 pub(crate) fn draft(args: &Value) -> Result<(SketchDraft, String), String> {
-    let a: Args =
-        serde_json::from_value(args.clone()).map_err(|e| format!("invalid arguments: {e}"))?;
-    if a.image_width == 0 || a.image_height == 0 {
-        return Err("image_width and image_height must be at least 1 px".into());
+    let a: Args = serde_json::from_value(without_null(args))
+        .map_err(|e| format!("invalid arguments: {e}"))?;
+    let px = |name: &str, v: f64| {
+        let ok = (1.0..=f64::from(MAX_PICTURE)).contains(&v);
+        ok.then(|| v.round() as u32)
+            .ok_or_else(|| format!("{name} must be 1 to {MAX_PICTURE} px"))
+    };
+    let (width, height) = (
+        px("image_width", a.image_width)?,
+        px("image_height", a.image_height)?,
+    );
+    // Before the work, not after it.
+    let pins: usize = a.nets.iter().map(Vec::len).sum();
+    for (name, n, most) in [
+        ("parts", a.parts.len(), MAX_PARTS),
+        ("texts", a.texts.len(), MAX_ENTRIES),
+        ("nets", a.nets.len().max(pins), MAX_ENTRIES),
+    ] {
+        if n > most {
+            return Err(format!("{name}: {n} entries, at most {most} are possible"));
+        }
     }
     let mut d = SketchDraft::default();
-    (d.width, d.height) = (a.image_width, a.image_height);
-    let (w, h) = (a.image_width as f32, a.image_height as f32);
+    (d.width, d.height) = (width, height);
+    let (w, h) = (width as f32, height as f32);
     // A box may stick out a little; one that lies elsewhere means another scale.
     let inside = |b: &[f32; 4]| {
         b.iter().all(|v| v.is_finite())
@@ -222,11 +259,14 @@ pub(crate) fn draft(args: &Value) -> Result<(SketchDraft, String), String> {
             && b[2] <= 1.02 * w
             && b[3] <= 1.02 * h
     };
-    for p in a.parts {
+    for (i, p) in a.parts.into_iter().enumerate() {
+        let name = p["name"].as_str().unwrap_or("without a name").to_string();
+        let p: PartArg = serde_json::from_value(p)
+            .map_err(|e| format!("parts: entry {} ({name}): {e}", i + 1))?;
         if !inside(&p.area) {
             return Err(format!(
                 "parts: the box of {} must be [left, top, right, bottom] in px inside {} x {}",
-                p.name, a.image_width, a.image_height
+                p.name, width, height
             ));
         }
         let kind = if p.kind == UNKNOWN {
@@ -246,14 +286,24 @@ pub(crate) fn draft(args: &Value) -> Result<(SketchDraft, String), String> {
     if let Some(b) = a.texts.iter().find(|b| !inside(b)) {
         return Err(format!(
             "texts: {b:?} must be [left, top, right, bottom] in px inside {} x {}",
-            a.image_width, a.image_height
+            width, height
         ));
     }
     d.texts = a.texts.into_iter().map(rect).collect();
+    let mut seen = BTreeSet::new();
     for net in &a.nets {
         let mut pins = Vec::with_capacity(net.len());
         for p in net {
-            pins.extend(pin_ref(p, &d.parts)?);
+            if let Some(r) = pin_ref(p, &d.parts)? {
+                // Joining the two lists would be a correction nobody sees.
+                if !seen.insert(r.clone()) {
+                    return Err(format!(
+                        "nets: \"{p}\" is listed twice; a pin is on one net, and one list holds \
+                         all pins of a net"
+                    ));
+                }
+                pins.push(r);
+            }
         }
         if !pins.is_empty() {
             d.read_nets.push(pins);
@@ -303,7 +353,7 @@ pub(super) fn propose_schematic(args: &Value) -> Result<Value, String> {
             json!({ "name": n.name, "pins": pins })
         })
         .collect();
-    let issues: Vec<Value> = r
+    let mut issues: Vec<Value> = r
         .issues
         .iter()
         .map(|i| {
@@ -315,6 +365,14 @@ pub(super) fn propose_schematic(args: &Value) -> Result<Value, String> {
             })
         })
         .collect();
+    if let Some(g) = &draft.ground {
+        issues.push(json!({
+            "code": "ground_given",
+            "level": "info",
+            "message": format!("{}.{} is the reference because the call says so, not the drawing", g.part, g.pin),
+            "part": g.part,
+        }));
+    }
     Ok(json!({
         "status": "unconfirmed",
         "saved": false,

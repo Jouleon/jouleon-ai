@@ -105,9 +105,10 @@ fn what_is_missing_becomes_a_question_and_nothing_is_filled_in() {
     assert!(c.contains(&"value_unreadable"), "{c:?}");
     assert_eq!(r["parts"][3]["value_source"], "default");
 
-    // The user names the reference.
+    // The user names the reference; the result says where it comes from.
     a["ground"] = json!("V1.minus");
-    assert!(!codes(&propose(&a)).contains(&"no_ground"));
+    let r = propose(&a);
+    assert!(!codes(&r).contains(&"no_ground") && codes(&r).contains(&"ground_given"));
 }
 
 #[test]
@@ -158,7 +159,13 @@ fn a_call_that_does_not_fit_names_the_reason() {
     assert!(with("/parts/0/box", json!([80, 250, 1400, 330])).contains("box of V1"));
     assert!(with("/parts/0/box", json!([140, 250, 80, 330])).contains("box of V1"));
     assert!(with("/texts/0", json!([0, 0, 1, 9999])).contains("texts"));
-    assert!(with("/image_width", json!(0)).contains("at least 1 px"));
+    assert!(with("/image_width", json!(0)).contains("image_width must be 1 to"));
+    // The part and the argument are named.
+    let e = with("/parts/4/box", json!([1, 2, 3]));
+    assert!(e.contains("entry 5 (C1)") && e.contains("length 3"), "{e}");
+    // Two lists with the same pin contradict each other; they are not joined.
+    assert!(with("/nets/0/1", json!("D1.cathode")).contains("\"D1.cathode\" is listed twice"));
+    assert!(with("/nets/0", json!(vec!["V1.plus"; 5001])).contains("at most 5000"));
     let mut a = buck();
     a["accepted"] = json!(["unchecked:"]);
     assert!(error(&a).contains("accepted"), "decisions are the user's");
@@ -170,4 +177,26 @@ fn a_call_that_does_not_fit_names_the_reason() {
     a["parts"] = json!(vec![part; 301]);
     a["nets"] = json!([]);
     assert!(error(&a).contains("at most 300"), "{}", error(&a));
+}
+
+#[test]
+fn what_the_model_is_not_sure_of_is_an_issue() {
+    let mut a = buck();
+    a["parts"][1]["confidence"] = json!(0.4);
+    let r = propose(&a);
+    let issues = r["issues"].as_array().unwrap();
+    let unsure: Vec<_> = issues.iter().filter(|i| i["code"] == "unsure").collect();
+    assert_eq!(unsure.len(), 1);
+    assert_eq!(unsure[0]["part"], "Q1");
+}
+
+/// Models write null for what they leave out and sizes with a decimal point.
+#[test]
+fn null_is_left_out() {
+    let mut a = buck();
+    a["texts"] = json!(null);
+    a["title"] = json!(null);
+    a["parts"][0]["dots_reversed"] = json!(null);
+    a["image_width"] = json!(1000.0);
+    assert_eq!(propose(&a)["parts"], propose(&buck())["parts"]);
 }

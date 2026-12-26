@@ -9,10 +9,11 @@
 use jouleon_io::sketch::SketchDraft;
 
 use crate::tools::sketch as tool;
-use crate::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Picture, Role};
+use crate::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Picture, Role, NO_TOOL};
 
-/// Longest edge of the picture that is sent, px: within the size that every current vision model
-/// reads without scaling it down, so that the boxes come back in the pixels of the picture.
+/// Longest edge of the picture to send, px. The current cloud models read this size without scaling
+/// it down; an older one may scale and report boxes in its own pixels, which [`read_sketch`] takes
+/// if it reports the size with them.
 pub const MAX_PICTURE_EDGE: u32 = 1568;
 
 /// Turns the model gets, the first call and corrections of a call that cannot be used.
@@ -86,7 +87,25 @@ pub fn read_sketch(
                 on_progress()
             })?;
         let Some(call) = turn.tool_calls.iter().find(|c| c.name == tool::NAME) else {
-            let text = turn.text.trim();
+            // A backend without native tools has a reply of its own for "no tool fits".
+            let reason = turn.tool_calls.iter().find(|c| c.name == NO_TOOL);
+            let text = match reason.and_then(|c| c.arguments["reason"].as_str()) {
+                Some(r) => r.trim().to_string(),
+                None => turn.text.trim().to_string(),
+            };
+            if text.starts_with(['{', '`']) {
+                // A call that was cut off or is no valid JSON.
+                problem = "the reply was no complete call".into();
+                messages.push(ChatMessage {
+                    raw: turn.raw,
+                    ..ChatMessage::text(Role::Assistant, turn.text)
+                });
+                messages.push(ChatMessage::text(
+                    Role::User,
+                    format!("That was no complete call. Call {} again.", tool::NAME),
+                ));
+                continue;
+            }
             return Err(LlmError::Backend(if text.is_empty() {
                 "the model gave no answer".into()
             } else {
@@ -94,8 +113,10 @@ pub fn read_sketch(
             }));
         };
         problem = match tool::draft(&call.arguments) {
-            Ok((d, _)) if (d.width, d.height) != (picture.width, picture.height) => format!(
-                "image_width and image_height must be {} and {}, and the boxes in these pixels",
+            // Another size of the same picture is fine, the boxes refer to it.
+            Ok((d, _)) if !same_shape(&d, picture) => format!(
+                "the picture is {} px wide and {} px high; give all boxes in these pixels, not \
+                 only the size",
                 picture.width, picture.height
             ),
             Ok((d, _)) if d.parts.is_empty() => "parts is empty".into(),
@@ -128,6 +149,15 @@ pub fn read_sketch(
     Err(LlmError::Backend(format!(
         "the model did not describe the circuit in a usable way: {problem}"
     )))
+}
+
+/// True if the draft refers to the picture, perhaps in another size (1 % for the rounding).
+fn same_shape(d: &SketchDraft, p: &Picture) -> bool {
+    let (a, b) = (
+        f64::from(d.width) * f64::from(p.height),
+        f64::from(d.height) * f64::from(p.width),
+    );
+    (a - b).abs() <= 0.01 * a.max(b)
 }
 
 #[cfg(test)]
@@ -199,12 +229,7 @@ mod tests {
     }
 
     fn picture() -> Picture {
-        Picture {
-            media_type: "image/png".into(),
-            data: b"png".to_vec(),
-            width: 400,
-            height: 300,
-        }
+        Picture::new("image/png", b"png".to_vec(), 400, 300)
     }
 
     fn circuit(width: u32) -> Value {
@@ -243,7 +268,37 @@ mod tests {
         assert!(b.seen[3].content.contains("the pins of R1 are a, b"));
         assert_eq!(b.seen[3].tool_call_id.as_deref(), Some("t1"));
         assert_eq!(b.seen[2].raw, Some(json!([{ "type": "thinking" }])));
-        assert!(b.seen[5].content.contains("must be 400 and 300"));
+        assert!(b.seen[5].content.contains("400 px wide and 300 px high"));
+    }
+
+    #[test]
+    fn another_size_of_the_same_picture_is_taken() {
+        let mut half = circuit(200);
+        half["image_height"] = json!(150);
+        for p in half["parts"].as_array_mut().unwrap() {
+            for x in p["box"].as_array_mut().unwrap() {
+                *x = json!(x.as_f64().unwrap() / 2.0);
+            }
+        }
+        let d = read_sketch(&mut script(vec![call(half)]), &picture(), &mut || true).unwrap();
+        assert_eq!((d.width, d.height), (200, 150));
+        assert_eq!(d.parts[0].area.x1, 30.0);
+    }
+
+    /// Replies of a backend that writes its calls as text.
+    #[test]
+    fn a_broken_call_is_asked_again_and_no_tool_gives_its_reason() {
+        let cut = ModelTurn {
+            text: "{\"tool\": \"propose_schematic\", \"arg".into(),
+            ..ModelTurn::default()
+        };
+        let mut b = script(vec![cut, call(circuit(400))]);
+        assert!(read_sketch(&mut b, &picture(), &mut || true).is_ok());
+        assert!(b.seen[3].content.contains("no complete call"));
+        let mut none = call(json!({ "reason": "A cat." }));
+        none.tool_calls[0].name = NO_TOOL.into();
+        let e = read_sketch(&mut script(vec![none]), &picture(), &mut || true).unwrap_err();
+        assert!(e.to_string().contains("no circuit was read: A cat."));
     }
 
     #[test]
