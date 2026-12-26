@@ -1301,7 +1301,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2592,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-ai"
-version = "3.11.1"
+version = "3.12.0"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -2625,12 +2625,13 @@ dependencies = [
 
 [[package]]
 name = "jouleon-io"
-version = "5.0.1"
-source = "git+https://github.com/jouleon/jouleon-io?tag=v5.0.1#54b34c0219a07f67de83ff51ce17a4b4c448c595"
+version = "5.1.0"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v5.1.0#5489cfb77554aa52adbd867554d8af7867a113af"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
  "jouleon-library",
+ "jouleon-sketch",
  "jouleon-surrogate",
  "rhai",
  "roxmltree",
@@ -2651,8 +2652,9 @@ dependencies = [
 
 [[package]]
 name = "jouleon-llm"
-version = "3.11.1"
+version = "3.12.0"
 dependencies = [
+ "base64",
  "jouleon-ai",
  "llama-cpp-2",
  "rustls",
@@ -2664,9 +2666,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jouleon-sketch"
+version = "5.1.0"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v5.1.0#5489cfb77554aa52adbd867554d8af7867a113af"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "jouleon-surrogate"
-version = "5.0.1"
-source = "git+https://github.com/jouleon/jouleon-io?tag=v5.0.1#54b34c0219a07f67de83ff51ce17a4b4c448c595"
+version = "5.1.0"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v5.1.0#5489cfb77554aa52adbd867554d8af7867a113af"
 dependencies = [
  "burn",
  "jouleon-core",
@@ -2675,8 +2685,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-vcs"
-version = "3.1.1"
-source = "git+https://github.com/jouleon/jouleon-vcs?tag=v3.1.1#06ecee0167f23d63ffea9cac4b8a6cdab36e4f7c"
+version = "3.1.2"
+source = "git+https://github.com/jouleon/jouleon-vcs?tag=v3.1.2#70d9ce7a83360afbec58f5896fa7ecda42b61e70"
 dependencies = [
  "gix",
  "gix-pack",
@@ -3685,7 +3695,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4021,7 +4031,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4371,7 +4381,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
