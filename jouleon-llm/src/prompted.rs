@@ -15,7 +15,7 @@
 //! [`LlmBackend::is_local`] `false`.
 
 use jouleon_ai::tools::ToolSpec;
-use jouleon_ai::{ChatMessage, GenerateOptions, LlmBackend, LlmError, ModelTurn};
+use jouleon_ai::{ChatMessage, GenerateOptions, LlmBackend, LlmError, ModelTurn, Picture};
 
 use crate::protocol;
 
@@ -34,10 +34,14 @@ pub struct PromptRequest {
 /// Generates the reply text for one [`PromptRequest`]; `Err` carries a user-facing message.
 pub type GenerateFn = dyn FnMut(&PromptRequest) -> Result<String, String> + Send;
 
+/// Like [`GenerateFn`], with a picture that goes to the model in front of the prompt.
+pub type PictureFn = dyn FnMut(&PromptRequest, &Picture) -> Result<String, String> + Send;
+
 /// [`LlmBackend`] around a platform model reached through `generate`.
 pub struct PromptedBackend {
     name: String,
     generate: Box<GenerateFn>,
+    read_picture: Option<Box<PictureFn>>,
     local: bool,
 }
 
@@ -48,8 +52,16 @@ impl PromptedBackend {
         Self {
             name: name.into(),
             generate,
+            read_picture: None,
             local: true,
         }
+    }
+
+    /// The backend with `read_picture` for turns with a picture
+    /// ([`LlmBackend::next_turn_with_picture`]).
+    pub fn with_pictures(mut self, read_picture: Box<PictureFn>) -> Self {
+        self.read_picture = Some(read_picture);
+        self
     }
 
     /// Like [`PromptedBackend::new`], for a model that runs off the device (the user's Claude
@@ -137,16 +149,49 @@ impl LlmBackend for PromptedBackend {
     ) -> Result<ModelTurn, LlmError> {
         let request = render_prompt(messages, tools, options.max_tokens);
         let text = (self.generate)(&request).map_err(LlmError::Backend)?;
-        let turn = parse_reply(
-            &text,
-            protocol::tool_calls_so_far(messages) + 1,
-            options.require_tool_call,
-        )?;
-        if !turn.text.is_empty() && !on_token(&turn.text) {
-            return Err(LlmError::Cancelled);
-        }
-        Ok(turn)
+        finish(&text, messages, options, on_token)
     }
+
+    fn reads_pictures(&self) -> bool {
+        self.read_picture.is_some()
+    }
+
+    fn next_turn_with_picture(
+        &mut self,
+        picture: &Picture,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        options: &GenerateOptions,
+        on_token: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<ModelTurn, LlmError> {
+        let Some(read) = &mut self.read_picture else {
+            return Err(LlmError::Backend(format!(
+                "{} cannot read pictures",
+                self.name
+            )));
+        };
+        let request = render_prompt(messages, tools, options.max_tokens);
+        let text = read(&request, picture).map_err(LlmError::Backend)?;
+        finish(&text, messages, options, on_token)
+    }
+}
+
+/// The turn in the reply `text` to `messages`.
+fn finish(
+    text: &str,
+    messages: &[ChatMessage],
+    options: &GenerateOptions,
+    on_token: &mut dyn FnMut(&str) -> bool,
+) -> Result<ModelTurn, LlmError> {
+    let turn = parse_reply(
+        text,
+        protocol::tool_calls_so_far(messages) + 1,
+        options.require_tool_call,
+    )?;
+    if !turn.text.is_empty() && !on_token(&turn.text) {
+        return Err(LlmError::Cancelled);
+    }
+    Ok(turn)
 }
 
 #[cfg(test)]
@@ -245,6 +290,36 @@ mod tests {
             &mut |_| false,
         );
         assert!(matches!(cancelled, Err(LlmError::Cancelled)));
+    }
+
+    #[test]
+    fn a_picture_goes_to_its_own_function() {
+        let picture = Picture {
+            media_type: "image/png".into(),
+            data: vec![1, 2, 3],
+            width: 4,
+            height: 3,
+        };
+        let generate = |_: &PromptRequest| -> Result<String, String> { panic!("no picture") };
+        let read = |b: &mut PromptedBackend| {
+            b.next_turn_with_picture(
+                &picture,
+                &[msg(Role::User, "What is it?")],
+                &[],
+                &GenerateOptions::default(),
+                &mut |_| true,
+            )
+        };
+        let mut blind = PromptedBackend::remote("cloud: test", Box::new(generate));
+        assert!(!blind.reads_pictures());
+        assert!(read(&mut blind).is_err());
+        let mut sees = blind.with_pictures(Box::new(|r: &PromptRequest, p: &Picture| {
+            assert_eq!(p.data, [1, 2, 3]);
+            assert!(r.prompt.contains("What is it?"));
+            Ok("{\"answer\": \"a buck\"}".into())
+        }));
+        assert!(sees.reads_pictures());
+        assert_eq!(read(&mut sees).unwrap().text, "a buck");
     }
 
     #[test]

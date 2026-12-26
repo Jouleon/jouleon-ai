@@ -22,7 +22,7 @@ android-static-stdcxx = ["local", "llama-cpp-2/android-static-stdcxx"]
 vulkan = ["local", "llama-cpp-2/vulkan"]
 metal = ["local", "llama-cpp-2/metal"]
 # Opt-in cloud backend (Anthropic Messages API) over HTTPS.
-cloud = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs"]
+cloud = ["dep:base64", "dep:ureq", "dep:rustls", "dep:rustls-native-certs"]
 
 [dependencies]
 jouleon-ai = { workspace = true }
@@ -42,3 +42,5 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 rustls-native-certs = { version = "0.8", optional = true }
 # TLS (Apache-2.0 OR ISC OR MIT) with the ring crypto provider (Apache-2.0 AND ISC).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# Pictures in requests (MIT OR Apache-2.0); already in the dependency tree through ureq.
+base64 = { version = "0.23", optional = true }

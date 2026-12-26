@@ -9,6 +9,7 @@
 //!   `jouleon-llm` crate: a local one (llama.cpp, GGUF models) and an optional, opt-in cloud one.
 //! - [`assistant`]: the conversation loop that drives a backend, executes its tool calls and
 //!   checks the numbers of its answer (Phase 6, task P6-AI-01).
+//! - [`sketch`]: reads the photo of a hand-drawn circuit with a backend that sees pictures.
 
 // The nested JSON schemas of the circuit tools need more than the default 128.
 #![recursion_limit = "256"]
@@ -17,6 +18,7 @@ pub mod app_actions;
 pub mod assistant;
 pub mod commands;
 pub mod reference;
+pub mod sketch;
 pub mod tools;
 
 /// Display text of a core loss-model warning (re-export of `jouleon_io::loss_warning_message`).
@@ -167,6 +169,35 @@ impl std::fmt::Display for LlmError {
 
 impl std::error::Error for LlmError {}
 
+/// A picture for [`LlmBackend::next_turn_with_picture`]. It leaves the device with a backend that
+/// is not local: the caller needs the user's consent for this picture and removes data that does
+/// not belong to it (camera data, position).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// `image/png` or `image/jpeg`.
+    pub media_type: String,
+    /// The file content.
+    pub data: Vec<u8>,
+    /// Width, px.
+    pub width: u32,
+    /// Height, px.
+    pub height: u32,
+}
+
+impl std::fmt::Debug for Picture {
+    /// Without the content.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Picture({}, {} x {} px, {} bytes)",
+            self.media_type,
+            self.width,
+            self.height,
+            self.data.len()
+        )
+    }
+}
+
 /// A language model provider (local or cloud).
 ///
 /// Implementations live in `jouleon-llm`; tests use scripted backends. A backend only produces
@@ -194,5 +225,27 @@ pub trait LlmBackend: Send {
     /// count tokens (the default). The eval reports it to size the context window.
     fn last_prompt_tokens(&self) -> Option<usize> {
         None
+    }
+
+    /// True if [`LlmBackend::next_turn_with_picture`] works. Default: false.
+    fn reads_pictures(&self) -> bool {
+        false
+    }
+
+    /// Like [`LlmBackend::next_turn`] with a picture that belongs to the first [`Role::User`]
+    /// message; every turn of such a conversation passes the same picture. The default is an
+    /// error, see [`LlmBackend::reads_pictures`].
+    fn next_turn_with_picture(
+        &mut self,
+        _picture: &Picture,
+        _messages: &[ChatMessage],
+        _tools: &[tools::ToolSpec],
+        _options: &GenerateOptions,
+        _on_token: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<ModelTurn, LlmError> {
+        Err(LlmError::Backend(format!(
+            "{} cannot read pictures",
+            self.name()
+        )))
     }
 }

@@ -12,7 +12,8 @@
 //!   (`temperature`/`top_p` are rejected by current models, so [`GenerateOptions::temperature`]
 //!   is ignored),
 //! - server-side refusal fallback (`fallbacks: "default"`, beta header [`FALLBACK_BETA`]),
-//! - streaming (server-sent events), so `on_token` receives the visible text as it arrives.
+//! - streaming (server-sent events), so `on_token` receives the visible text as it arrives,
+//! - a [`Picture`] as a base64 image block in front of the text of the first user message.
 //!
 //! The assistant content array of every response (thinking blocks with signatures, text,
 //! tool_use, fallback markers) is returned in [`ModelTurn::raw`]; the caller stores it in
@@ -23,8 +24,11 @@
 //! The API key is sent only in the `x-api-key` header. It never appears in errors or in `Debug`
 //! output.
 
+use base64::Engine as _;
 use jouleon_ai::tools::ToolSpec;
-use jouleon_ai::{ChatMessage, GenerateOptions, LlmBackend, LlmError, ModelTurn, Role, ToolCall};
+use jouleon_ai::{
+    ChatMessage, GenerateOptions, LlmBackend, LlmError, ModelTurn, Picture, Role, ToolCall,
+};
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
@@ -208,6 +212,43 @@ impl CloudBackend {
         Value::Object(body)
     }
 
+    /// Sends `body` and reads the streamed reply.
+    fn send(
+        &self,
+        mut body: Value,
+        max_tokens: u32,
+        on_token: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<ModelTurn, LlmError> {
+        body["stream"] = json!(true);
+        let url = format!(
+            "{}/v1/messages",
+            self.options.base_url.trim_end_matches('/')
+        );
+        let response = self
+            .agent
+            .post(&url)
+            .header("x-api-key", self.options.api_key.trim())
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("anthropic-beta", FALLBACK_BETA)
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream")
+            .send(body.to_string())
+            .map_err(|e| LlmError::Network(self.redact(&e.to_string())))?;
+        let status = response.status().as_u16();
+        let mut reader = response.into_body().into_reader();
+        if status != 200 {
+            let mut text = String::new();
+            let _ = reader.by_ref().take(64 * 1024).read_to_string(&mut text);
+            return Err(http_error(status, &self.redact(&text)));
+        }
+        let result = read_stream(BufReader::new(reader), on_token)?;
+        finish(result, self.options.max_tokens.max(max_tokens)).map_err(|e| match e {
+            LlmError::Backend(m) => LlmError::Backend(self.redact(&m)),
+            LlmError::Network(m) => LlmError::Network(self.redact(&m)),
+            other => other,
+        })
+    }
+
     fn redact(&self, s: &str) -> String {
         let key = self.options.api_key.trim();
         if key.is_empty() {
@@ -326,36 +367,46 @@ impl LlmBackend for CloudBackend {
         options: &GenerateOptions,
         on_token: &mut dyn FnMut(&str) -> bool,
     ) -> Result<ModelTurn, LlmError> {
-        let mut body = self.request_body(messages, tools, options);
-        body["stream"] = json!(true);
-        let url = format!(
-            "{}/v1/messages",
-            self.options.base_url.trim_end_matches('/')
-        );
-        let response = self
-            .agent
-            .post(&url)
-            .header("x-api-key", self.options.api_key.trim())
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("anthropic-beta", FALLBACK_BETA)
-            .header("content-type", "application/json")
-            .header("accept", "text/event-stream")
-            .send(body.to_string())
-            .map_err(|e| LlmError::Network(self.redact(&e.to_string())))?;
-        let status = response.status().as_u16();
-        let mut reader = response.into_body().into_reader();
-        if status != 200 {
-            let mut text = String::new();
-            let _ = reader.by_ref().take(64 * 1024).read_to_string(&mut text);
-            return Err(http_error(status, &self.redact(&text)));
-        }
-        let result = read_stream(BufReader::new(reader), on_token)?;
-        finish(result, self.options.max_tokens.max(options.max_tokens)).map_err(|e| match e {
-            LlmError::Backend(m) => LlmError::Backend(self.redact(&m)),
-            LlmError::Network(m) => LlmError::Network(self.redact(&m)),
-            other => other,
-        })
+        let body = self.request_body(messages, tools, options);
+        self.send(body, options.max_tokens, on_token)
     }
+
+    fn reads_pictures(&self) -> bool {
+        true
+    }
+
+    fn next_turn_with_picture(
+        &mut self,
+        picture: &Picture,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        options: &GenerateOptions,
+        on_token: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<ModelTurn, LlmError> {
+        let mut body = self.request_body(messages, tools, options);
+        add_picture(&mut body, picture)?;
+        self.send(body, options.max_tokens, on_token)
+    }
+}
+
+/// Puts the picture in front of the text of the first user message.
+fn add_picture(body: &mut Value, picture: &Picture) -> Result<(), LlmError> {
+    let content = body["messages"]
+        .as_array_mut()
+        .and_then(|m| m.iter_mut().find(|m| m["role"] == "user"))
+        .map(|m| &mut m["content"])
+        .filter(|c| c.is_string())
+        .ok_or_else(|| LlmError::Backend("a picture needs a question".into()))?;
+    let text = content.take();
+    *content = json!([
+        { "type": "image", "source": {
+            "type": "base64",
+            "media_type": picture.media_type,
+            "data": base64::engine::general_purpose::STANDARD.encode(&picture.data),
+        } },
+        { "type": "text", "text": text },
+    ]);
+    Ok(())
 }
 
 /// Maps a non-200 response to an error with the API's message.
