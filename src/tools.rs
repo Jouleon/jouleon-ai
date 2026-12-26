@@ -33,6 +33,7 @@ mod passives;
 mod plecs;
 mod probe;
 mod schematic;
+pub(crate) mod sketch;
 mod thermal2d;
 mod topology;
 mod transformer;
@@ -1048,6 +1049,11 @@ fn base_specs() -> Vec<ToolSpec> {
             input_schema: datasheet::input_schema(),
         },
         ToolSpec {
+            name: sketch::NAME,
+            description: sketch::DESCRIPTION,
+            input_schema: sketch::input_schema(),
+        },
+        ToolSpec {
             name: "import_plecs_model",
             description: plecs::DESCRIPTION,
             input_schema: plecs::input_schema(),
@@ -1339,6 +1345,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "field2d_thermal" => thermal2d::field2d_thermal(args),
         "field2d_transient" => transient2d::field2d_transient(args),
         "propose_component" => datasheet::propose_component(args),
+        sketch::NAME => sketch::propose_schematic(args),
         "import_plecs_model" => plecs::import_plecs_model(args),
         "double_pulse_test" => edge::double_pulse_test(args),
         "switching_edge" => edge::switching_edge(args),

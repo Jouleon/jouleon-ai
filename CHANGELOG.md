@@ -4,6 +4,23 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.12.0] - 2026-12-26
+
+### Added
+
+- Tool `propose_schematic`: a circuit read from a picture (parts with boxes, writing, nets) becomes
+  an unconfirmed schematic with values in SI units, open questions and the converters it matches
+  (jouleon/jouleon#408, jouleon/jouleon#410). It saves nothing and fills in nothing.
+- `sketch::read_sketch`: reads the photo of a hand-drawn circuit with a backend that sees pictures.
+- `LlmBackend::reads_pictures`, `LlmBackend::next_turn_with_picture` (default: not supported) and
+  `Picture`; implemented by the cloud backend and, with `PromptedBackend::with_pictures`, by a
+  prompted one.
+
+### Changed
+
+- Requires `jouleon-io` 5.1.0 and `jouleon-vcs` 3.1.2. `jouleon-llm` with the feature `cloud` uses
+  `base64` (MIT OR Apache-2.0) to send a picture.
+
 ## [3.11.1] - 2026-12-25
 
 ### Changed

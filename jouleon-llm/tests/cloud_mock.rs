@@ -2,7 +2,7 @@
 #![cfg(feature = "cloud")]
 
 use jouleon_ai::tools::ToolSpec;
-use jouleon_ai::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Role};
+use jouleon_ai::{ChatMessage, GenerateOptions, LlmBackend, LlmError, Picture, Role};
 use jouleon_llm::cloud::{CloudBackend, CloudConsent, CloudOptions};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -295,4 +295,53 @@ fn connection_refused_is_a_network_error() {
         .unwrap_err();
     assert!(matches!(&err, LlmError::Network(_)), "{err:?}");
     assert!(!err.to_string().contains(KEY));
+}
+
+/// Also in a later turn the picture stands in front of the text of the first user message, so that
+/// the history stays the same.
+#[test]
+fn picture_is_part_of_the_first_user_message() {
+    let picture = Picture::new("image/png", b"\x89PNG\r\n".to_vec(), 4, 3);
+    let reply = sse(&[
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "A buck."}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let (url, rx) = serve_once("200 OK", "text/event-stream", reply);
+    let mut b = backend(url);
+    assert!(b.reads_pictures());
+    let mut call = ChatMessage::text(Role::Assistant, "Looking.");
+    call.raw = Some(json!([{ "type": "text", "text": "Looking." }]));
+    let messages = [
+        ChatMessage::text(Role::System, "You read drawings."),
+        ChatMessage::text(Role::User, "What is it?"),
+        call,
+        ChatMessage::text(Role::User, "And?"),
+    ];
+    let options = GenerateOptions {
+        max_tokens: 32_000,
+        ..GenerateOptions::default()
+    };
+    let turn = b
+        .next_turn_with_picture(&picture, &messages, &tools(), &options, &mut |_| true)
+        .unwrap();
+    assert_eq!(turn.text, "A buck.");
+    let body = rx.recv().unwrap().body;
+    assert_eq!(body["max_tokens"], 32_000);
+    assert_eq!(body["stream"], true);
+    // base64 of the six bytes, by hand: 89504E 470D0A -> iVBO Rw0K.
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([
+            { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0K" } },
+            { "type": "text", "text": "What is it?" }
+        ])
+    );
+    assert_eq!(body["messages"][2]["content"], "And?");
+    // Without a question there is nothing the picture belongs to.
+    let e = b
+        .next_turn_with_picture(&picture, &messages[..1], &[], &options, &mut |_| true)
+        .unwrap_err();
+    assert!(e.to_string().contains("a picture needs a question"));
 }
