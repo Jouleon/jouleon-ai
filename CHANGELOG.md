@@ -18,7 +18,8 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 
 ### Changed
 
-- Requires `jouleon-io` 5.1.0.
+- Requires `jouleon-io` 5.1.0 and `jouleon-vcs` 3.1.2. `jouleon-llm` with the feature `cloud` uses
+  `base64` (MIT OR Apache-2.0) to send a picture.
 
 ## [3.11.1] - 2026-12-25
 

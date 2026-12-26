@@ -322,7 +322,8 @@ pub(crate) fn draft(args: &Value) -> Result<(SketchDraft, String), String> {
 /// questions, schematic, templates}`. Errors name the argument that cannot be used.
 pub(super) fn propose_schematic(args: &Value) -> Result<Value, String> {
     let (draft, title) = draft(args)?;
-    // It would connect that pin to the drawn ground, which nobody drew.
+    // On another net it would connect that net to the drawn ground, which nobody drew; on the
+    // same net it says nothing new.
     if let (Some(g), Some(s)) = (
         &draft.ground,
         draft
