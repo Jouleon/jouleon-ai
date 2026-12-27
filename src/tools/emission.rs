@@ -27,7 +27,8 @@ pub(super) const DESCRIPTION: &str =
      ESL of the capacitors, winding capacitance of the inductors, capacitance of the \
      semiconductors to the heat sink (main path of the common mode). Ask the user for these values \
      or estimate them openly; never present invented values as data of a part. Without `drive` and \
-     `device` the switches are ideal: too high above some 10 MHz, and ESL does not act. The result \
+     `device` the switches are ideal and ESL does not act: from some MHz on the levels can be far too \
+     high or far too low, so use real edges for a filter or a margin there. The result \
      lists the smallest margins (limit - level, negative = above the limit), the highest lines of \
      the spectrum and notes on what is missing; pass the notes on. It is a calculation of one \
      periodic operating point, not a measurement: never say that a limit is met or a test passed. \
