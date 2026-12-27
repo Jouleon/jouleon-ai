@@ -4,6 +4,23 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.13.1] - 2026-12-27
+
+### Security
+
+- Tools that open a file or folder (`import_plecs_model`, `workspace_changes_since_tag`) refuse paths of
+  other computers in every spelling that Windows accepts.
+- The cloud backend of `jouleon-llm` does not follow redirects: the API key goes only to the
+  configured address.
+- `transient_simulate` and `schematic_simulate` refuse a run that would need more than 1 GiB for its
+  waveforms (jouleon-core 3.7.0), more than 1000 probes, or `max_points` times probes above
+  4 million. Probes are evaluated one after the other and need less memory.
+
+### Changed
+
+- Pin jouleon-core 3.7.0, jouleon-library 3.4.2, jouleon-fem2d 3.0.8, jouleon-io 5.1.1 and
+  jouleon-vcs 3.1.3.
+
 ## [3.13.0] - 2026-12-27
 
 ### Added

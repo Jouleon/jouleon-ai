@@ -38,6 +38,10 @@ pub(super) fn solver_stats(r: &SwitchingResult) -> Value {
 }
 /// Largest `max_points` per returned waveform (count).
 pub(super) const MAX_POINTS: usize = 100_000;
+/// Largest number of probes of one run (count).
+pub(super) const MAX_PROBES: usize = 1_000;
+/// Largest `max_points` x probes of one run (count): some 300 MB as JSON values.
+const MAX_WAVEFORM_POINTS: usize = 4_000_000;
 /// Default and largest number of returned switching events (count).
 pub(super) const DEFAULT_MAX_EVENTS: usize = 1_000;
 pub(super) const MAX_EVENTS: usize = 100_000;
@@ -537,6 +541,12 @@ fn run_transient(
         }
         probes.push((name, kind));
     }
+    if probes.len() > MAX_PROBES {
+        return Err(format!(
+            "probes: at most {MAX_PROBES} (count), got {}",
+            probes.len()
+        ));
+    }
     let times = sample_times(args, t_stop)?;
     if times.len().saturating_mul(probes.len()) > MAX_SAMPLE_VALUES {
         return Err(format!(
@@ -551,6 +561,13 @@ fn run_transient(
     if (1..4).contains(&max_points) {
         return Err(format!(
             "max_points must be 0 (no waveforms) or >= 4 (count), got {max_points}"
+        ));
+    }
+    if max_points * probes.len() > MAX_WAVEFORM_POINTS {
+        return Err(format!(
+            "max_points x probes: {max_points} points x {} probes > {MAX_WAVEFORM_POINTS} points; \
+             use fewer points or probes",
+            probes.len()
         ));
     }
     let max_events = opt_count(args, "max_events", DEFAULT_MAX_EVENTS, MAX_EVENTS)?;
@@ -601,13 +618,22 @@ fn run_transient(
         ),
     };
 
-    let values: Vec<Vec<f64>> = probes
-        .iter()
-        .map(|(_, p)| probe_values(&res, net, p))
-        .collect();
     let mut samples = Map::new();
     let mut waveforms = Map::new();
-    for ((name, _), y) in probes.iter().zip(&values) {
+    let mut ringdowns: Vec<_> = measures.iter().map(|_| None).collect();
+    // One probe at a time: each waveform is as long as the run and only needed for its results.
+    for (k, (name, probe)) in probes.iter().enumerate() {
+        let measured = measures.iter().any(|(_, p, _)| *p == k);
+        if times.is_empty() && max_points == 0 && !measured {
+            samples.insert(name.clone(), json!([]));
+            continue;
+        }
+        let y = &probe_values(&res, net, probe);
+        for ((_, p, fv), r) in measures.iter().zip(&mut ringdowns) {
+            if *p == k {
+                *r = Some(ringdown(&res.times, y, *fv));
+            }
+        }
         let s = res.interpolate_all(y, &times);
         samples.insert(name.clone(), json!(s));
         if max_points > 0 {
@@ -622,9 +648,8 @@ fn run_transient(
         }
     }
     let mut out_measures = Map::new();
-    for (name, p, fv) in &measures {
-        let r =
-            ringdown(&res.times, &values[*p], *fv).map_err(|e| format!("measure {name}: {e}"))?;
+    for ((name, ..), r) in measures.iter().zip(ringdowns.into_iter().flatten()) {
+        let r = r.map_err(|e| format!("measure {name}: {e}"))?;
         out_measures.insert(
             name.clone(),
             json!({

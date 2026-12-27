@@ -114,13 +114,9 @@ fn read(path: &str) -> Result<String, String> {
 
     use jouleon_io::plecs::MAX_PLECS_BYTES;
     let given = path.trim();
-    // A path to another computer would make Windows contact it.
-    if given.starts_with("\\\\") || given.starts_with("//") {
-        return Err("file must be on this computer, not a network path".into());
-    }
+    let path = super::local_path::local_path(given, "file")?;
     let is_xml = |p: &std::path::Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"));
     let not_xml = "file must be a PLECS model with the extension .xml (unpack a .zip first)";
-    let path = std::path::Path::new(given);
     if !is_xml(path) {
         return Err(not_xml.into());
     }

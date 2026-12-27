@@ -6,7 +6,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use jouleon_ai::tools;
+use serde_json::{json, Value};
 
 /// Reference case `case` (path below tests/reference) with the value at `path` replaced.
 fn mutated(case: &str, path: &[&str], value: Value) -> (String, Value) {
@@ -33,7 +34,7 @@ fn mutated(case: &str, path: &[&str], value: Value) -> (String, Value) {
 fn rejected(case: &str, path: &[&str], value: Value) {
     let (tool, args) = mutated(case, path, value.clone());
     let start = Instant::now();
-    let result = std::panic::catch_unwind(|| jouleon_ai::tools::call(&tool, &args));
+    let result = std::panic::catch_unwind(|| tools::call(&tool, &args));
     let took = start.elapsed();
     let result = result.unwrap_or_else(|_| panic!("{case} {path:?} = {value}: panicked"));
     let err = result
@@ -115,4 +116,63 @@ fn microstrip_extreme_aspect_ratio_is_an_error() {
         &["geometry", "width"],
         1e300.into(),
     );
+}
+
+/// Small requests for more waveform values than fit in memory: a ladder of 80 RC sections and
+/// 10⁷ steps, as a netlist and as a schematic. Refused before the first step.
+#[test]
+fn transient_that_needs_too_much_memory_is_an_error() {
+    let mut elements = vec![json!({
+        "kind": "voltage_source", "name": "V1", "nodes": ["n0", "0"], "v": 1.0
+    })];
+    for k in 1..=80 {
+        elements.push(json!({
+            "kind": "resistor", "name": format!("R{k}"), "r": 1.0,
+            "nodes": [format!("n{}", k - 1), format!("n{k}")]
+        }));
+        elements.push(json!({
+            "kind": "capacitor", "name": format!("C{k}"), "c": 1e-6,
+            "nodes": [format!("n{k}"), "0"]
+        }));
+    }
+    let circuit = json!({ "elements": elements });
+    let schematic = tools::call("schematic_create", &json!({ "circuit": circuit })).unwrap();
+    let run = json!({ "t_stop": 1.0, "dt_max": 1e-7 });
+    for (tool, key, value) in [
+        ("transient_simulate", "circuit", &circuit),
+        ("schematic_simulate", "schematic", &schematic["schematic"]),
+    ] {
+        let mut args = run.clone();
+        args[key] = value.clone();
+        let start = Instant::now();
+        let err = tools::call(tool, &args).unwrap_err();
+        assert!(err.contains("stored values"), "{tool}: {err}");
+        assert!(start.elapsed() < Duration::from_secs(20), "{tool}");
+    }
+}
+
+/// The output of a run has a limit too: probes x points.
+#[test]
+fn too_many_probes_and_waveform_points_are_errors() {
+    let args = |probes: usize, max_points: usize| {
+        let probes: Vec<Value> = (0..probes)
+            .map(|k| json!({ "name": format!("p{k}"), "kind": "voltage", "nodes": ["b", "0"] }))
+            .collect();
+        json!({
+            "circuit": { "elements": [
+                { "kind": "voltage_source", "name": "V1", "nodes": ["a", "0"], "v": 1.0 },
+                { "kind": "resistor", "name": "R1", "nodes": ["a", "b"], "r": 1.0 },
+                { "kind": "capacitor", "name": "C1", "nodes": ["b", "0"], "c": 1e-6 }
+            ] },
+            "t_stop": 1e-6, "dt_max": 1e-7, "probes": probes, "max_points": max_points
+        })
+    };
+    let run = |probes, max_points| tools::call("transient_simulate", &args(probes, max_points));
+    assert!(run(1001, 0).unwrap_err().contains("at most 1000"));
+    assert!(run(1000, 100_000)
+        .unwrap_err()
+        .contains("max_points x probes"));
+    let r = run(1000, 4000).unwrap();
+    assert_eq!(r["samples"].as_object().unwrap().len(), 1000);
+    assert_eq!(r["waveforms"].as_object().unwrap().len(), 1000);
 }

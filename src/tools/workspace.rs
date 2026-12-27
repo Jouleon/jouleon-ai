@@ -57,6 +57,7 @@ fn text<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
 pub(super) fn changes_since_tag(args: &Value) -> Result<Value, String> {
     use jouleon_vcs::{ChangeStatus, Workspace};
     let root = text(args, "workspace")?.ok_or("workspace is required")?;
+    let root = super::local_path::local_path(root, "workspace")?;
     let tag = text(args, "tag")?.ok_or("tag is required")?;
     let to = text(args, "to")?;
     let path = text(args, "path")?;
@@ -67,7 +68,7 @@ pub(super) fn changes_since_tag(args: &Value) -> Result<Value, String> {
             .filter(|n| *n <= 1000)
             .ok_or("max_commits must be an integer from 0 to 1000")? as usize,
     };
-    let w = Workspace::open(std::path::Path::new(root)).map_err(|e| e.to_string())?;
+    let w = Workspace::open(root).map_err(|e| e.to_string())?;
     if !w
         .tags()
         .map_err(|e| e.to_string())?

@@ -25,6 +25,8 @@ mod design;
 mod edge;
 mod fem_input;
 mod field2d;
+#[cfg(not(target_arch = "wasm32"))]
+mod local_path;
 mod magnetics;
 mod measurement;
 mod mission;
@@ -901,6 +903,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     "abs_tol": { "type": "number", "description": "Absolute local truncation error tolerance and switching hysteresis in V or A, > 0", "default": 1e-9 },
                     "probes": {
                         "type": "array",
+                        "maxItems": circuit::MAX_PROBES,
                         "description": "Signals to report: kind voltage {nodes: [a, b]} gives v(a) - v(b) in V, kind current {element} the element current n_plus -> n_minus in A",
                         "items": {
                             "type": "object",
