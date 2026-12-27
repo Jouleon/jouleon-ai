@@ -465,6 +465,11 @@ fn sample_times(args: &Value, t_stop: f64) -> Result<Vec<f64>, String> {
     }
 }
 
+/// The circuit of the argument `circuit` (as in `transient_simulate`).
+pub(super) fn circuit_arg(args: &Value) -> Result<Circuit, String> {
+    Ok(netlist(args)?.circuit)
+}
+
 /// `transient_simulate`: core [`Circuit::switching_transient`] from the element initial
 /// conditions, probes sampled with [`SwitchingResult::interpolate`].
 pub(super) fn transient_simulate(args: &Value) -> Result<Value, String> {

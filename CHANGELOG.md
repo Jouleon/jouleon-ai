@@ -4,6 +4,15 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.13.0] - 2026-12-27
+
+### Added
+
+- Tool `schematic_create`: a new circuit, given as the `circuit` object of `transient_simulate` or as
+  SPICE text, becomes a placed and wired schematic with voltage probes. Before, a new schematic
+  could only come from SPICE text through `schematic_to_netlist`, without probes and without a
+  MOSFET with body diode. It saves nothing.
+
 ## [3.12.0] - 2026-12-26
 
 ### Added
