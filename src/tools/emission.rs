@@ -225,7 +225,8 @@ fn circuit(a: &Args) -> Result<(Schematic, EmcSettings, bool), String> {
     }
 }
 
-/// `conducted_emission`: `{f_0, margins, lines, notes, limits, network, units}`.
+/// `conducted_emission`: `{f_0, lines_in_range, margins, lines, limits,
+/// change_from_the_period_before, notes, units}`, with `schematic` if asked for.
 pub(super) fn conducted_emission(args: &Value) -> Result<Value, String> {
     // A null argument is a missing one.
     let args: serde_json::Map<String, Value> = args

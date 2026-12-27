@@ -31,7 +31,7 @@ fn the_project_gives_the_levels_of_ngspice() {
     let r = call(json!({ "project": project(), "max_lines": 100 })).unwrap();
     assert!((r["f_0"].as_f64().unwrap() - 1e5).abs() < 1e-3);
     let worst = r["margins"][0]["worst"].as_array().unwrap();
-    let at = |w: &&Value| (w["f"].as_f64().unwrap() - 1.1e6).abs() < 1.0 && w["trace"] == "line2";
+    let at = |w: &&Value| (w["f"].as_f64().unwrap() - 1.1e6).abs() < 1.0 && w["trace"] == "line_2";
     let w = worst.iter().find(at).unwrap_or_else(|| panic!("{worst:?}"));
     assert!((w["margin"].as_f64().unwrap() + 34.76).abs() < 0.2, "{w}");
     // The 251st harmonic of the ngspice table, if it is the highest of its part.

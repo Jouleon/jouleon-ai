@@ -12,12 +12,13 @@ All notable changes to `jouleon-ai` are listed here. The format follows
   artificial network from 150 kHz to 30 MHz, with common and differential mode, margins to limits
   and notes on what the result lacks. It can insert the network and add parasitics, and it uses the
   open project if there is one. It never says that a limit is met.
-- View `emc` in `APP_VIEWS`: the assistant can open the EMC page of the app.
+- View `emc` in `APP_VIEWS`: the assistant can open the EMC page of the app. The array has 16 entries
+  instead of 15.
 
 ### Changed
 
 - Pin jouleon-core 3.8.0, jouleon-library 3.5.0, jouleon-io 6.0.0 (project format 16) and
-  jouleon-vcs 3.1.4.
+  jouleon-vcs 3.1.4. The type `ProjectDocument` in the API is that of jouleon-io 6.
 
 ## [3.13.1] - 2026-12-27
 
