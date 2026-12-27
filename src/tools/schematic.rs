@@ -24,7 +24,7 @@ pub(super) const CREATE_DESCRIPTION: &str = "Create a new schematic from scratch
      directly followed by a diode named <switch>.body with nodes [source, drain] and the same \
      r_off becomes one MOSFET symbol with body diode, an igbt followed by <igbt>.diode likewise. \
      vcvs, vccs and op_amp cannot be placed automatically (simulate them with \
-     transient_simulate). Suggested order: get the circuit right with transient_simulate, then \
+     transient_simulate). Ground is \"0\"; do not name another node gnd. Suggested order: get the circuit right with transient_simulate, then \
      create the schematic from the same circuit. Returns schematic (the object to save as \
      <name>.jsch.json, which the Jouleon app opens, and to pass to schematic_simulate and \
      switching_edge), nodes, elements [{name, kind, nodes [a, b]}], probes [{name, node}] and \
@@ -244,12 +244,11 @@ fn kind_name(k: &ElementKind) -> &'static str {
     }
 }
 
-fn netlist_json(s: &Schematic, n: &SchematicNetlist) -> Result<Value, String> {
+/// Title, nodes, elements, probes and warnings of an extracted schematic.
+fn netlist_json(s: &Schematic, n: &SchematicNetlist) -> Value {
     let c = &n.circuit;
-    let spice = s.to_spice().map_err(|e| e.to_string())?;
-    Ok(json!({
+    json!({
         "title": s.title,
-        "spice": spice,
         "nodes": c.nodes,
         "elements": c.elements.iter().map(|e| json!({
             "name": e.name,
@@ -258,7 +257,16 @@ fn netlist_json(s: &Schematic, n: &SchematicNetlist) -> Result<Value, String> {
         })).collect::<Vec<_>>(),
         "probes": n.probes.iter().map(|p| json!({ "name": p.name, "node": node_name(c, p.node) })).collect::<Vec<_>>(),
         "warnings": n.warnings.iter().map(diag_json).collect::<Vec<_>>(),
-    }))
+    })
+}
+
+/// [`netlist_json`] with the SPICE text; an error for a circuit that SPICE cannot express (e.g. a
+/// gate with dead time).
+fn netlist_with_spice_json(s: &Schematic, n: &SchematicNetlist) -> Result<Value, String> {
+    let spice = s.to_spice().map_err(|e| e.to_string())?;
+    let mut out = netlist_json(s, n);
+    out["spice"] = json!(spice);
+    Ok(out)
 }
 
 /// Columns between the net label of an automatically placed bus and its probe symbol, in grid
@@ -319,13 +327,26 @@ pub(super) fn schematic_create(args: &Value) -> Result<Value, String> {
         Some(t) => Some(t.as_str().ok_or("title must be a string")?.trim()),
     }
     .filter(|t| !t.is_empty());
-    let mut s = match (args.get("circuit"), args.get("spice")) {
+    let given = |key: &str| args.get(key).filter(|v| !v.is_null());
+    let mut s = match (given("circuit"), given("spice")) {
         (Some(_), Some(_)) => return Err("give either circuit or spice, not both".into()),
         (None, None) => {
             return Err("give circuit (object with elements) or spice (netlist text)".into())
         }
         (Some(_), None) => {
             let c = circuit::circuit_arg(args)?;
+            if let Some(e) = c.elements.iter().find(|e| {
+                matches!(
+                    e.kind,
+                    ElementKind::Vcvs { .. } | ElementKind::Vccs { .. } | ElementKind::OpAmp { .. }
+                )
+            }) {
+                return Err(format!(
+                    "{}: vcvs, vccs and op_amp cannot be placed automatically; simulate this \
+                     circuit with transient_simulate, the user can draw it in the schematic editor",
+                    e.name
+                ));
+            }
             Schematic::from_circuit(&c, title.unwrap_or("Circuit")).map_err(|e| e.to_string())?
         }
         (None, Some(text)) => {
@@ -352,11 +373,8 @@ pub(super) fn schematic_create(args: &Value) -> Result<Value, String> {
         )?;
     }
     let n = s.to_circuit().map_err(|e| e.to_string())?;
-    let mut out = netlist_json(&s, &n)?;
-    if let Value::Object(o) = &mut out {
-        // The schematic carries everything; the SPICE text would only repeat it.
-        o.remove("spice");
-    }
+    // Without SPICE text: it would only repeat the schematic, and not every circuit has one.
+    let mut out = netlist_json(&s, &n);
     out["schematic"] = serde_json::from_str(&s.to_json()).map_err(|e| format!("schematic: {e}"))?;
     out["saved"] = json!(false);
     Ok(out)
@@ -370,7 +388,7 @@ pub(super) fn schematic_to_netlist(args: &Value) -> Result<Value, String> {
         (Some(_), None) => {
             let s = schematic_arg(args)?;
             let n = s.to_circuit().map_err(|e| e.to_string())?;
-            netlist_json(&s, &n)
+            netlist_with_spice_json(&s, &n)
         }
         (None, Some(text)) => {
             let text = text
@@ -378,7 +396,7 @@ pub(super) fn schematic_to_netlist(args: &Value) -> Result<Value, String> {
                 .ok_or("spice must be a string (netlist text)")?;
             let s = Schematic::from_spice(text).map_err(|e| e.to_string())?;
             let n = s.to_circuit().map_err(|e| e.to_string())?;
-            let mut out = netlist_json(&s, &n)?;
+            let mut out = netlist_with_spice_json(&s, &n)?;
             out["schematic"] =
                 serde_json::from_str(&s.to_json()).map_err(|e| format!("schematic: {e}"))?;
             Ok(out)
@@ -540,7 +558,64 @@ mod tests {
         let mut c = boost();
         c["elements"].as_array_mut().unwrap().push(json!(
             { "kind": "vcvs", "name": "E1", "nodes": ["x", "0"], "control": ["out", "0"], "gain": 1.0 }));
-        assert!(err(json!({ "circuit": c })).contains("E1"));
+        let e = err(json!({ "circuit": c }));
+        assert!(e.contains("E1") && e.contains("transient_simulate"), "{e}");
+        // null counts as not given.
+        assert!(err(json!({ "circuit": null, "spice": null })).contains("give circuit"));
+        let r = call(
+            "schematic_create",
+            &json!({ "circuit": boost(), "spice": null, "title": null, "probes": null }),
+        );
+        assert_eq!(r.unwrap()["title"], "Circuit");
+    }
+
+    #[test]
+    fn create_takes_circuits_without_a_spice_form() {
+        // Synchronous half bridge with dead time and a load step before t = 0: neither has a SPICE
+        // PULSE form, and the node name with a blank is no SPICE name.
+        let gate = |complementary: bool| {
+            json!({ "f_sw": 100e3, "duty": 0.5, "t_dead": 2e-7,
+                                                "complementary": complementary })
+        };
+        let circuit = json!({ "elements": [
+            { "kind": "voltage_source", "name": "Vdc", "nodes": ["dc", "0"], "v": 48.0 },
+            { "kind": "switch", "name": "HS", "nodes": ["dc", "sw node"], "r_on": 1e-3, "r_off": 1e6,
+              "gate": gate(false) },
+            { "kind": "diode", "name": "HS.body", "nodes": ["sw node", "dc"], "r_on": 1e-3, "r_off": 1e6, "v_f0": 0.8 },
+            { "kind": "switch", "name": "LS", "nodes": ["sw node", "0"], "r_on": 1e-3, "r_off": 1e6,
+              "gate": gate(true) },
+            { "kind": "diode", "name": "LS.body", "nodes": ["0", "sw node"], "r_on": 1e-3, "r_off": 1e6, "v_f0": 0.8 },
+            { "kind": "inductor", "name": "L1", "nodes": ["sw node", "out"], "l": 47e-6, "i0": 4.0 },
+            { "kind": "capacitor", "name": "C1", "nodes": ["out", "0"], "c": 100e-6, "v0": 24.0 },
+            { "kind": "current_source", "name": "I1", "nodes": ["out", "0"],
+              "waveform": { "kind": "step", "v0": 0.0, "v1": 4.0, "t0": -1e-6 } }
+        ] });
+        let r = call(
+            "schematic_create",
+            &json!({ "circuit": circuit, "probes": ["sw node", "out"] }),
+        )
+        .unwrap();
+        let run = json!({ "t_stop": 1e-4, "dt_max": 1e-7, "max_events": 0,
+                          "sample_grid": { "t_start": 0.0, "t_stop": 1e-4, "n": 501 } });
+        let with = |extra: Value| {
+            let mut a = run.clone();
+            let a_map = a.as_object_mut().unwrap();
+            a_map.extend(extra.as_object().unwrap().clone());
+            a
+        };
+        let sch = call(
+            "schematic_simulate",
+            &with(json!({ "schematic": r["schematic"] })),
+        )
+        .unwrap();
+        let net = call(
+            "transient_simulate",
+            &with(json!({ "circuit": circuit, "probes": [
+                { "name": "v_sw node", "kind": "voltage", "nodes": ["sw node", "0"] },
+                { "name": "v_out", "kind": "voltage", "nodes": ["out", "0"] }] })),
+        )
+        .unwrap();
+        assert_eq!(sch["samples"], net["samples"]);
     }
 
     #[test]
