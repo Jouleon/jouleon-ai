@@ -4,6 +4,25 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.15.0] - 2026-12-28
+
+### Added
+
+- Tool `emc_filter_response` (jouleon/jouleon#442): insertion loss, output impedance, resonances and
+  stability margin of the EMC filter drawn in a schematic.
+- Tool `emc_filter_design` (jouleon/jouleon#444): designs an EMC filter for the limits, draws it into the
+  schematic and calculates the disturbance voltage again with the same edges.
+- Tool `emc_trade_off` (jouleon/jouleon#446): disturbance against losses over gate resistance and
+  switching frequency, with the Pareto front.
+- `conducted_emission`: IGBTs with real edges (`igbt`, `igbts`), `r_th` and `t_ambient` for the junction
+  temperatures, losses of passive parts (`passives`), the parasitics `r_par` and `c_winding`; the
+  result has the losses of the devices, the passive parts and the supply power
+  (jouleon/jouleon#443, #445, #447).
+
+### Changed
+
+- The type `ProjectDocument` in the API is that of jouleon-io 7 (project format 17).
+
 ## [3.14.0] - 2026-12-27
 
 ### Added

@@ -23,6 +23,7 @@ mod custom2d;
 mod datasheet;
 mod design;
 mod edge;
+mod emc_filter;
 mod emission;
 mod fem_input;
 mod field2d;
@@ -130,6 +131,30 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "conducted_emission",
             description: emission::DESCRIPTION,
             input_schema: emission::input_schema(&schematic::schematic_schema(), project_schema()),
+        },
+        ToolSpec {
+            name: "emc_filter_response",
+            description: emc_filter::RESPONSE_DESCRIPTION,
+            input_schema: emc_filter::response_schema(
+                &schematic::schematic_schema(),
+                project_schema(),
+            ),
+        },
+        ToolSpec {
+            name: "emc_filter_design",
+            description: emc_filter::DESIGN_DESCRIPTION,
+            input_schema: emc_filter::design_schema(
+                &schematic::schematic_schema(),
+                project_schema(),
+            ),
+        },
+        ToolSpec {
+            name: "emc_trade_off",
+            description: emc_filter::TRADE_OFF_DESCRIPTION,
+            input_schema: emc_filter::trade_off_schema(
+                &schematic::schematic_schema(),
+                project_schema(),
+            ),
         },
         ToolSpec {
             name: "simulate_mission",
@@ -1293,7 +1318,9 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         "validate_project" => validate_project(&*project_args(args, ctx)?),
         "evaluate_project" => evaluate_project(&*project_args(args, ctx)?),
         "load_profile_simulate" | "optimize_design" => call_tool(name, &*project_args(args, ctx)?),
-        "conducted_emission" if args.get("schematic").is_none_or(Value::is_null) => {
+        "conducted_emission" | "emc_filter_response" | "emc_filter_design" | "emc_trade_off"
+            if args.get("schematic").is_none_or(Value::is_null) =>
+        {
             call_tool(name, &*project_args(args, ctx)?)
         }
         "controller_design" => match &ctx.project {
@@ -1367,6 +1394,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "double_pulse_test" => edge::double_pulse_test(args),
         "switching_edge" => edge::switching_edge(args),
         "conducted_emission" => emission::conducted_emission(args),
+        "emc_filter_response" => emc_filter::emc_filter_response(args),
+        "emc_filter_design" => emc_filter::emc_filter_design(args),
+        "emc_trade_off" => emc_filter::emc_trade_off(args),
         "load_profile_simulate" => mission::load_profile_simulate(args),
         "magnetics_design" => design::magnetics_design(args),
         "optimize_design" => optimizer::optimize_design(args),

@@ -40,7 +40,7 @@ pub(super) const EDGE_DESCRIPTION: &str =
      current and gate voltage, and notes, which you should pass on. `device` as in \
      double_pulse_test; it stands for every MOSFET that `devices` does not name. A bridge drawn \
      without dead time needs t_dead. Drawn diodes stay as drawn, without capacitance \
-     and reverse recovery. IGBTs and transformers are not supported. `points` adds the \
+     and reverse recovery. IGBTs and transformers are not supported here (conducted_emission takes both). `points` adds the \
      waveforms. Units: V, A, Ω, F, H, C, s, °C.";
 
 /// Most points of a waveform in the result (count).
@@ -240,7 +240,7 @@ impl From<Drive> for GateDrive {
 }
 
 /// Error for a key of `v` that `schema` does not have.
-fn known_keys(path: &str, v: &Value, schema: &Value) -> Result<(), String> {
+pub(super) fn known_keys(path: &str, v: &Value, schema: &Value) -> Result<(), String> {
     match v {
         Value::Object(o) => {
             let known = &schema["properties"];
