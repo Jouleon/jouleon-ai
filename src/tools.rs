@@ -104,6 +104,11 @@ pub fn specs() -> Vec<ToolSpec> {
             input_schema: optimizer::input_schema(),
         },
         ToolSpec {
+            name: "schematic_create",
+            description: schematic::CREATE_DESCRIPTION,
+            input_schema: schematic::create_schema(&transient),
+        },
+        ToolSpec {
             name: "schematic_to_netlist",
             description: schematic::NETLIST_DESCRIPTION,
             input_schema: schematic::netlist_schema(),
@@ -1352,6 +1357,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "load_profile_simulate" => mission::load_profile_simulate(args),
         "magnetics_design" => design::magnetics_design(args),
         "optimize_design" => optimizer::optimize_design(args),
+        "schematic_create" => schematic::schematic_create(args),
         "schematic_to_netlist" => schematic::schematic_to_netlist(args),
         "schematic_simulate" => schematic::schematic_simulate(args),
         "simulate_mission" => mission::simulate_mission_tool(args),
