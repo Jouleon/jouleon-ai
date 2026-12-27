@@ -12,6 +12,7 @@ All notable changes to `jouleon-ai` are listed here. The format follows
   artificial network from 150 kHz to 30 MHz, with common and differential mode, margins to limits
   and notes on what the result lacks. It can insert the network and add parasitics, and it uses the
   open project if there is one. It never says that a limit is met.
+- View `emc` in `APP_VIEWS`: the assistant can open the EMC page of the app.
 
 ### Changed
 
