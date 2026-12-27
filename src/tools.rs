@@ -23,6 +23,7 @@ mod custom2d;
 mod datasheet;
 mod design;
 mod edge;
+mod emission;
 mod fem_input;
 mod field2d;
 #[cfg(not(target_arch = "wasm32"))]
@@ -124,6 +125,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "switching_edge",
             description: edge::EDGE_DESCRIPTION,
             input_schema: edge::edge_schema(&schematic::simulate_schema(&transient)),
+        },
+        ToolSpec {
+            name: "conducted_emission",
+            description: emission::DESCRIPTION,
+            input_schema: emission::input_schema(&schematic::schematic_schema(), project_schema()),
         },
         ToolSpec {
             name: "simulate_mission",
@@ -1287,6 +1293,9 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         "validate_project" => validate_project(&*project_args(args, ctx)?),
         "evaluate_project" => evaluate_project(&*project_args(args, ctx)?),
         "load_profile_simulate" | "optimize_design" => call_tool(name, &*project_args(args, ctx)?),
+        "conducted_emission" if args.get("schematic").is_none_or(Value::is_null) => {
+            call_tool(name, &*project_args(args, ctx)?)
+        }
         "controller_design" => match &ctx.project {
             Some(p) => call_tool(name, &controller::with_times_of(args, p)),
             None => call_tool(name, args),
@@ -1357,6 +1366,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "import_plecs_model" => plecs::import_plecs_model(args),
         "double_pulse_test" => edge::double_pulse_test(args),
         "switching_edge" => edge::switching_edge(args),
+        "conducted_emission" => emission::conducted_emission(args),
         "load_profile_simulate" => mission::load_profile_simulate(args),
         "magnetics_design" => design::magnetics_design(args),
         "optimize_design" => optimizer::optimize_design(args),

@@ -61,7 +61,7 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
      undershoot of the whole set point. Units: V, A, Ω, H, F, s, Hz.";
 
 /// Schema of the `schematic` argument.
-fn schematic_schema() -> Value {
+pub(super) fn schematic_schema() -> Value {
     json!({
         "type": "object",
         "description": "Schematic file content (*.jsch.json; schematic_create and propose_schematic return one) as JSON object: format_version 1, title, symbols [{name, kind, params, position {x, y}, rotation, mirror}], wires [{points}], junctions; parameters in SI units (Ω, F, H, V, A, s, Hz). Pass it unchanged"
@@ -316,6 +316,7 @@ fn add_probe(s: &mut Schematic, node: &str) -> Result<(), String> {
         rotation: Rotation::R0,
         mirror: false,
         part: None,
+        parasitics: Default::default(),
     });
     Ok(())
 }
