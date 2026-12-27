@@ -150,3 +150,29 @@ fn transient_that_needs_too_much_memory_is_an_error() {
         assert!(start.elapsed() < Duration::from_secs(20), "{tool}");
     }
 }
+
+/// The output of a run has a limit too: probes x points.
+#[test]
+fn too_many_probes_and_waveform_points_are_errors() {
+    let args = |probes: usize, max_points: usize| {
+        let probes: Vec<Value> = (0..probes)
+            .map(|k| json!({ "name": format!("p{k}"), "kind": "voltage", "nodes": ["b", "0"] }))
+            .collect();
+        json!({
+            "circuit": { "elements": [
+                { "kind": "voltage_source", "name": "V1", "nodes": ["a", "0"], "v": 1.0 },
+                { "kind": "resistor", "name": "R1", "nodes": ["a", "b"], "r": 1.0 },
+                { "kind": "capacitor", "name": "C1", "nodes": ["b", "0"], "c": 1e-6 }
+            ] },
+            "t_stop": 1e-6, "dt_max": 1e-7, "probes": probes, "max_points": max_points
+        })
+    };
+    let run = |probes, max_points| tools::call("transient_simulate", &args(probes, max_points));
+    assert!(run(1001, 0).unwrap_err().contains("at most 1000"));
+    assert!(run(1000, 100_000)
+        .unwrap_err()
+        .contains("max_points x probes"));
+    let r = run(1000, 4000).unwrap();
+    assert_eq!(r["samples"].as_object().unwrap().len(), 1000);
+    assert_eq!(r["waveforms"].as_object().unwrap().len(), 1000);
+}

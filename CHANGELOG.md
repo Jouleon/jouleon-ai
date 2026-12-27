@@ -13,7 +13,8 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 - The cloud backend of `jouleon-llm` does not follow redirects: the API key goes only to the
   configured address.
 - `transient_simulate` and `schematic_simulate` refuse a run that would need more than 1 GiB for its
-  waveforms (jouleon-core 3.7.0).
+  waveforms (jouleon-core 3.7.0), more than 1000 probes, or `max_points` times probes above
+  4 million. Probes are evaluated one after the other and need less memory.
 
 ## [3.13.0] - 2026-12-27
 
