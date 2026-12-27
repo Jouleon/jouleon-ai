@@ -98,6 +98,19 @@ fn response_of_an_lc_filter_in_closed_form() {
     assert!(e(json!({ "schematic": lc_filter() })).contains("converter"));
     assert!(e(json!({ "schematic": lc_filter(), "converter": ["out_1", "x"] })).contains("\"x\""));
     assert!(e(json!({ "schematic": lc_filter(), "convertor": [] })).contains("convertor"));
+    for (v, p) in [(0.0, 100.0), (100.0, 0.0), (100.0, -5.0)] {
+        let bad = json!({ "schematic": lc_filter(), "converter": ["out_1", "out_2"],
+                          "operating_point": { "v": v, "p": p } });
+        assert!(e(bad).contains("operating_point"));
+    }
+    // Both given: the schematic counts, and a note says so.
+    let both = json!({ "schematic": lc_filter(), "project": project(), "points": 0,
+                       "converter": ["out_1", "out_2"] });
+    let r = tools::call("emc_filter_response", &both).unwrap();
+    assert!(
+        r["notes"].to_string().contains("project was ignored"),
+        "{r}"
+    );
 }
 
 /// The design for the project of the app; its schematic gives the same levels again and its filter
@@ -119,8 +132,10 @@ fn the_designed_filter_keeps_the_reserve_in_a_new_calculation() {
     assert!(after >= 6.0, "{after}");
     assert_eq!(r["keeps_the_reserve"], true);
     assert_eq!(r["values"]["stages"], 2);
-    // Both stages together stay below the given capacitance.
-    assert!(2.0 * num(&r["values"]["c_y"]) <= 47e-9);
+    // Both stages together stay below the given capacitance,
+    // together with the 4.7 nF per line that are drawn.
+    assert!((num(&r["c_y_drawn"]) - 4.7e-9).abs() < 1e-15);
+    assert!(2.0 * num(&r["values"]["c_y"]) <= 47e-9 - 4.7e-9);
     let notes = r["notes"].to_string();
     assert!(notes.contains("assumed") && notes.contains("not measured"));
     assert!(!notes.contains("passed"));
@@ -173,6 +188,9 @@ fn a_point_of_the_trade_off_is_a_single_calculation() {
     let result = &points[1]["result"];
     let p = num(&single["losses"]["devices_total"]);
     assert!((num(&result["p_devices"]) - p).abs() < 1e-9 * p);
+    let (l, tol) = (&single["losses"], 1e-9);
+    let share = num(&l["total"]) / num(&l["input_power"]);
+    assert!(num(&l["total"]) >= p && (num(&l["loss_share"]) - share).abs() < tol);
     let margin = single["margins"]
         .as_array()
         .unwrap()
@@ -198,9 +216,9 @@ fn bad_arguments_are_errors() {
     assert!(e(design, json!({})).contains("c_y_max"));
     let both = json!({ "c_y_max": 1e-9, "leakage": { "i": 1e-3, "v": 230, "f": 50 } });
     assert!(e(design, both).contains("either"));
-    assert!(e(design, json!({ "c_y_max": 1e-9, "limits": [] })).contains("limit"));
-    assert!(e(design, json!({ "c_y_max": 1e-9, "material": "N87" })).contains("N87"));
-    assert!(e(design, json!({ "c_y_max": 1e-9, "stage": 2 })).contains("stage"));
+    assert!(e(design, json!({ "c_y_max": 2e-8, "limits": [] })).contains("limit"));
+    assert!(e(design, json!({ "c_y_max": 2e-8, "material": "N87" })).contains("N87"));
+    assert!(e(design, json!({ "c_y_max": 2e-8, "stage": 2 })).contains("stage"));
     assert!(e("emc_trade_off", json!({})).contains("r_g_on"));
     let igbt = json!({ "igbt": "example-detailed-igbt-1200v" });
     assert!(e("conducted_emission", igbt).contains("drive"));

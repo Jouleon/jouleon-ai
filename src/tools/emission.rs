@@ -185,9 +185,15 @@ pub(super) fn case_schema(schematic: &Value, project: Value, more: Value) -> Val
                 "description": "Losses of passive parts, one entry per part; default those of the project",
                 "items": { "type": "object", "properties": {
                     "symbol": { "type": "string", "description": "Name in the schematic" },
-                    "type": { "type": "string", "enum": ["choke", "capacitor", "inductor"], "description": "Kind of the part; inductor also needs the keys of study.inductor of the project file (v_e, a_e, turns, core, winding, thermal)" },
+                    "type": { "type": "string", "enum": ["choke", "capacitor", "inductor"], "description": "Kind of the part; inductor needs v_e, a_e, turns, core, winding and thermal, as study.inductor of the project file" },
                     "r_th": { "type": "number", "minimum": 0, "description": "choke, capacitor: thermal resistance to the ambient in K/W" },
-                    "esr": { "type": "number", "minimum": 0, "description": "capacitor: series resistance in Ω at the ripple frequency" }
+                    "esr": { "type": "number", "minimum": 0, "description": "capacitor: series resistance in Ω at the ripple frequency" },
+                    "winding": { "type": "object", "description": "choke: resistance of each winding, default that of the symbol; inductor: its winding. {r_dc_20 in Ω, alpha_t in 1/K, ac_factor {type: none | table {frequencies in Hz, factors} | dowell {layers, thickness in m, porosity, rho_20 in Ω·m}}}" },
+                    "v_e": { "type": "number", "minimum": 0, "description": "inductor: core volume in m³" },
+                    "a_e": { "type": "number", "exclusiveMinimum": 0, "description": "inductor: core cross-section in m²" },
+                    "turns": { "type": "integer", "minimum": 1, "description": "inductor: number of turns" },
+                    "core": { "type": "object", "description": "inductor: {type: steinmetz, k in W/m³, alpha, beta} or {type: library, material}" },
+                    "thermal": { "type": "object", "description": "inductor: {r_th to the ambient in K/W}" }
                 }, "required": ["symbol", "type"] }
             },
             "drive": drive_schema(),
@@ -346,6 +352,9 @@ fn highest_lines(d: &Disturbance, n: usize) -> Vec<Value> {
         .collect()
 }
 
+/// Note on a call with both `schematic` and `project`.
+pub(super) const PROJECT_IGNORED: &str = "project was ignored, because schematic was given";
+
 /// What the EMC tools calculate.
 pub(super) struct Case {
     pub schematic: Schematic,
@@ -371,6 +380,9 @@ impl Case {
             ],
         };
         if let Some(s) = &a.schematic {
+            if a.project.is_some() {
+                case.notes.push(PROJECT_IGNORED.into());
+            }
             case.schematic = Schematic::from_json(&s.to_string()).map_err(|e| e.to_string())?;
             return Ok(case);
         }
@@ -562,7 +574,10 @@ pub(super) fn losses(r: &EmissionAnalysis) -> Value {
             "symbol": p.symbol, "p": p.total(), "winding": p.winding, "core": p.core, "esr": p.esr,
             "i_rms": p.i_rms, "t": p.t, "b_max": p.b_max, "b_sat": p.b_sat,
         })).collect::<Vec<_>>(),
+        "total": r.total_loss(),
         "supply": r.supply,
+        "input_power": r.input_power(),
+        "loss_share": r.loss_share(),
     })
 }
 
@@ -600,7 +615,8 @@ pub(super) fn conducted_emission(args: &Value) -> Result<Value, String> {
     });
     if !r.devices.is_empty() || !r.passives.is_empty() {
         out["losses"] = losses(&r);
-        out["units"]["p, devices_total, winding, core, esr"] = json!("W");
+        out["units"]["p, devices_total, total, input_power, winding, core, esr"] = json!("W");
+        out["units"]["loss_share"] = json!("1");
         out["units"]["t, t_j"] = json!("°C");
         out["units"]["i_rms"] = json!("A");
         out["units"]["b_max, b_sat"] = json!("T");

@@ -14,7 +14,7 @@ use jouleon_library::builtin_choke_materials;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::emission::{case_schema, losses, schematic_json, split, Case};
+use super::emission::{case_schema, losses, schematic_json, split, Case, PROJECT_IGNORED};
 
 pub(super) const RESPONSE_DESCRIPTION: &str =
     "Frequency response of the EMC filter drawn in a schematic, 1 kHz to 30 MHz, with the \
@@ -103,6 +103,7 @@ pub(super) fn response_schema(schematic: &Value, project: Value) -> Value {
 
 pub(super) fn design_schema(schematic: &Value, project: Value) -> Value {
     let num = |d: &str| json!({ "type": "number", "minimum": 0, "description": d });
+    let positive = |d: &str| json!({ "type": "number", "exclusiveMinimum": 0, "description": d });
     let materials: Vec<_> = builtin_choke_materials()
         .into_iter()
         .map(|m| m.id)
@@ -121,15 +122,15 @@ pub(super) fn design_schema(schematic: &Value, project: Value) -> Value {
                 },
                 "required": ["i", "v", "f"]
             },
-            "c_y_max": { "type": "number", "exclusiveMinimum": 0, "description": "Instead of leakage: largest capacitance from one line to the reference in F, all stages together" },
+            "c_y_max": { "type": "number", "exclusiveMinimum": 0, "description": "Instead of leakage: largest capacitance from one line to the reference in F, all stages together and with the capacitors that are already drawn" },
             "reserve": num("Distance to keep from the limits in dB, default 6"),
             "stages": { "type": "integer", "minimum": 1, "maximum": 2, "description": "LC stages (count); default one, and two if one is not enough" },
-            "c_x": num("Capacitance between the lines of each stage in F, default 1e-6"),
-            "leakage_ratio": num("Stray inductance of the choke as a part of its inductance [1], default 0.01"),
+            "c_x": positive("Capacitance between the lines of each stage in F, default 1e-6"),
+            "leakage_ratio": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Stray inductance of the choke as a part of its inductance [1], default 0.01" },
             "material": { "type": "string", "enum": materials, "description": "Core material of the choke, default example-mnzn-5000" },
             "r_choke": num("Assumed resistance of each winding of the choke in Ω, default 0.005"),
             "c_par": num("Assumed winding capacitance of the choke and the inductors in F, default 2e-11"),
-            "q_self": num("Assumed quality factor of the inductors at the resonance with c_par [1], default 10"),
+            "q_self": positive("Assumed quality factor of the inductors at the resonance with c_par [1], default 10"),
             "esr_x": num("Assumed series resistance of the capacitors between the lines in Ω, default 0.01"),
             "esl_x": num("Assumed series inductance of the capacitors between the lines in H, default 1.5e-8"),
             "esr_y": num("Assumed series resistance of the capacitors to the reference in Ω, default 0.05"),
@@ -254,7 +255,7 @@ fn message(e: impl ToString) -> String {
 }
 
 /// `emc_filter_response`: `{parts, link, insertion_loss, cm_minima, dm_minima, output_impedance,
-/// impedance_maxima, stability_margin, stability_reserve, units}`.
+/// impedance_maxima, stability_margin, stability_reserve, notes, units}`.
 pub(super) fn emc_filter_response(args: &Value) -> Result<Value, String> {
     // A null argument is a missing one.
     let (NoArgs {}, args) = split(args, &[])?;
@@ -262,6 +263,7 @@ pub(super) fn emc_filter_response(args: &Value) -> Result<Value, String> {
     if a.points > MAX_POINTS {
         return Err(format!("points must be at most {MAX_POINTS}"));
     }
+    let both = a.schematic.is_some() && a.project.is_some();
     let mut circuit = serde_json::Map::new();
     circuit.extend(a.schematic.map(|s| ("schematic".into(), s)));
     circuit.extend(a.project.map(|p| ("project".into(), p)));
@@ -284,9 +286,18 @@ pub(super) fn emc_filter_response(args: &Value) -> Result<Value, String> {
         load_dm: z(a.load_dm, t.load_dm),
     };
     f.supply = z(a.supply, f.supply);
+    let positive = |x: f64| x.is_finite() && x > 0.0;
+    if (a.operating_point.as_ref()).is_some_and(|o| !(positive(o.v) && positive(o.p))) {
+        return Err("operating_point: v and p must be > 0".into());
+    }
     let at = a.operating_point.map(|o| SupplyPower { v: o.v, p: o.p });
     let r = analyse_filter(&case.schematic, &f, at).map_err(message)?;
     let mut out = response_json(&r, a.points);
+    let mut notes: Vec<_> = r.notes.iter().map(ToString::to_string).collect();
+    if both {
+        notes.push(PROJECT_IGNORED.into());
+    }
+    out["notes"] = json!(notes);
     out["units"] = json!({
         "f": "Hz", "cm, dm, cm_minima.value, dm_minima.value": "dB",
         "z, impedance_maxima.value": "Ω", "stability_margin, stability_reserve": "dB",
@@ -325,7 +336,7 @@ fn levels(r: &EmissionAnalysis) -> Value {
 }
 
 /// `emc_filter_design`: `{keeps_the_reserve, before, after, needed_attenuation, values, c_y_max,
-/// c_converter, damping, parts, filter, stability_margin, designs, notes, units}`, with `schematic`
+/// c_y_drawn, c_converter, damping, parts, filter, stability_margin, designs, notes, units}`, with `schematic`
 /// if asked for.
 pub(super) fn emc_filter_design(args: &Value) -> Result<Value, String> {
     let (mut own, case): (serde_json::Map<String, Value>, _) = split(args, &DESIGN_KEYS)?;
@@ -377,6 +388,7 @@ pub(super) fn emc_filter_design(args: &Value) -> Result<Value, String> {
         },
         "values": p.values,
         "c_y_max": p.c_y_max,
+        "c_y_drawn": p.c_y_drawn,
         "c_converter": p.c_converter,
         "damping": p.damping,
         "parts": p.parts,
@@ -387,9 +399,9 @@ pub(super) fn emc_filter_design(args: &Value) -> Result<Value, String> {
         "units": {
             "f, f_c_cm, f_c_dm": "Hz", "a, margin, smallest_margin, stability_margin": "dB",
             "level, limit": "dBµV (RMS)", "l_cm, l_dm_choke, l_dm_line": "H",
-            "c_x, c_y, c_y_max, c_converter, c_d": "F", "r_d, z_max": "Ω",
-            "p, devices_total, winding, core, esr": "W", "t, t_j": "°C", "i_rms": "A",
-            "b_max, b_sat": "T", "v": "V",
+            "c_x, c_y, c_y_max, c_y_drawn, c_converter, c_d": "F", "r_d, z_max": "Ω",
+            "p, devices_total, total, input_power, winding, core, esr": "W", "t, t_j": "°C", "i_rms": "A",
+            "b_max, b_sat": "T", "v": "V", "loss_share": "1",
         },
     });
     if with_schematic {

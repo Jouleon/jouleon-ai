@@ -80,7 +80,8 @@ struct CompactTool {
 /// convergence, `field2d_thermal`, `field2d_transient`), `import_plecs_model` (the app imports
 /// such files itself), `propose_schematic` (needs a model that sees pictures; the app reads a photo
 /// with [`crate::sketch::read_sketch`]), `double_pulse_test`, `switching_edge`,
-/// `conducted_emission` (long device records), `foster_to_cauer`,
+/// `conducted_emission`, `emc_filter_response`, `emc_filter_design`, `emc_trade_off` (long device
+/// records), `foster_to_cauer`,
 /// `shared_heatsink_temperatures`, `validate_project`, `buck_thermal` and `b6_thermal`.
 pub const COMPACT_TOOLS: &[&str] = &[
     "list_components",

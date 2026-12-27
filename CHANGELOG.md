@@ -16,7 +16,7 @@ All notable changes to `jouleon-ai` are listed here. The format follows
   switching frequency, with the Pareto front.
 - `conducted_emission`: IGBTs with real edges (`igbt`, `igbts`), `r_th` and `t_ambient` for the junction
   temperatures, losses of passive parts (`passives`), the parasitics `r_par` and `c_winding`; the
-  result has the losses of the devices, the passive parts and the supply power
+  result has the losses of the devices and the passive parts, the input power and their share of it
   (jouleon/jouleon#443, #445, #447).
 
 ### Changed
