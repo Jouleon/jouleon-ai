@@ -4,6 +4,20 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.14.0] - 2026-12-27
+
+### Added
+
+- Tool `conducted_emission` (jouleon/jouleon#438): disturbance voltage of a drawn converter at an
+  artificial network from 150 kHz to 30 MHz, with common and differential mode, margins to limits
+  and notes on what the result lacks. It can insert the network and add parasitics, and it uses the
+  open project if there is one. It never says that a limit is met.
+
+### Changed
+
+- Pin jouleon-core 3.8.0, jouleon-library 3.5.0, jouleon-io 6.0.0 (project format 16) and
+  jouleon-vcs 3.1.4.
+
 ## [3.13.1] - 2026-12-27
 
 ### Security

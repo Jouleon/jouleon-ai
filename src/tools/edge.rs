@@ -54,7 +54,7 @@ const MAX_EDGES: usize = 20;
 
 const NO_EDGE: &str = "the run has no edge of a MOSFET (with this name)";
 
-fn device_schema(what: &str) -> Value {
+pub(super) fn device_schema(what: &str) -> Value {
     let num = |d: &str| json!({ "type": "number", "description": d });
     let ids: Vec<_> = builtin_detailed_mosfets()
         .into_iter()
@@ -144,7 +144,7 @@ fn device_schema(what: &str) -> Value {
     })
 }
 
-fn drive_schema() -> Value {
+pub(super) fn drive_schema() -> Value {
     json!({
         "type": "object",
         "description": "Gate drive of every MOSFET",
@@ -214,7 +214,7 @@ pub(super) fn edge_schema(simulate: &Value) -> Value {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Drive {
+pub(super) struct Drive {
     v_on: f64,
     v_off: f64,
     r_g_on: f64,
@@ -266,7 +266,7 @@ fn known_keys(path: &str, v: &Value, schema: &Value) -> Result<(), String> {
 }
 
 /// A device argument: the id of a built-in part or the record itself.
-fn device(name: &str, v: &Value) -> Result<DetailedMosfet, String> {
+pub(super) fn device(name: &str, v: &Value) -> Result<DetailedMosfet, String> {
     match v {
         Value::String(id) => find_detailed_mosfet(id).ok_or_else(|| {
             format!("{name}: no built-in detailed MOSFET \"{id}\"; give its datasheet values")
@@ -340,7 +340,7 @@ struct PulseArgs {
 /// What a reader must know about the devices among `used`: invented values of an example, the
 /// description of a real built-in part, which says where its record does not hold, and that a
 /// device of the caller with the name of a built-in part has other values.
-fn device_notes<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Vec<String> {
+pub(super) fn device_notes<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Vec<String> {
     let mut notes = vec![];
     for d in used {
         let note = if d.source.is_example() {
@@ -365,7 +365,7 @@ fn device_notes<'a>(used: impl Iterator<Item = &'a DetailedMosfet>) -> Vec<Strin
     notes
 }
 
-fn room() -> f64 {
+pub(super) fn room() -> f64 {
     25.0
 }
 
@@ -442,9 +442,19 @@ pub(super) fn double_pulse_test(args: &Value) -> Result<Value, String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Choice {
+pub(super) struct Choice {
     element: String,
     device: Value,
+}
+
+impl Choice {
+    /// The device of one MOSFET.
+    pub(super) fn device(&self) -> Result<DeviceChoice, String> {
+        Ok(DeviceChoice {
+            element: self.element.clone(),
+            device: device("devices", &self.device)?,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -518,12 +528,7 @@ pub(super) fn switching_edge(args: &Value) -> Result<Value, String> {
         devices: a
             .devices
             .iter()
-            .map(|c| {
-                Ok(DeviceChoice {
-                    element: c.element.clone(),
-                    device: device("devices", &c.device)?,
-                })
-            })
+            .map(Choice::device)
             .collect::<Result<_, String>>()?,
     };
     let v =

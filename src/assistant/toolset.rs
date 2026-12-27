@@ -79,7 +79,8 @@ struct CompactTool {
 /// characters), the other field tools (capacitance, current flow, R_ac sweep, field map,
 /// convergence, `field2d_thermal`, `field2d_transient`), `import_plecs_model` (the app imports
 /// such files itself), `propose_schematic` (needs a model that sees pictures; the app reads a photo
-/// with [`crate::sketch::read_sketch`]), `double_pulse_test`, `switching_edge` (long device records), `foster_to_cauer`,
+/// with [`crate::sketch::read_sketch`]), `double_pulse_test`, `switching_edge`,
+/// `conducted_emission` (long device records), `foster_to_cauer`,
 /// `shared_heatsink_temperatures`, `validate_project`, `buck_thermal` and `b6_thermal`.
 pub const COMPACT_TOOLS: &[&str] = &[
     "list_components",
