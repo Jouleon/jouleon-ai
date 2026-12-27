@@ -191,7 +191,7 @@ pub(super) fn case_schema(schematic: &Value, project: Value, more: Value) -> Val
                     "winding": { "type": "object", "description": "choke: resistance of each winding, default that of the symbol; inductor: its winding. {r_dc_20 in Ω, alpha_t in 1/K, ac_factor {type: none | table {frequencies in Hz, factors} | dowell {layers, thickness in m, porosity, rho_20 in Ω·m}}}" },
                     "v_e": { "type": "number", "minimum": 0, "description": "inductor: core volume in m³" },
                     "a_e": { "type": "number", "exclusiveMinimum": 0, "description": "inductor: core cross-section in m²" },
-                    "turns": { "type": "integer", "minimum": 1, "description": "inductor: number of turns" },
+                    "turns": { "type": "integer", "minimum": 1, "description": "inductor: number of turns (count)" },
                     "core": { "type": "object", "description": "inductor: {type: steinmetz, k in W/m³, alpha, beta} or {type: library, material}" },
                     "thermal": { "type": "object", "description": "inductor: {r_th to the ambient in K/W}" }
                 }, "required": ["symbol", "type"] }
