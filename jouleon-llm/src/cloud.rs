@@ -158,6 +158,9 @@ impl CloudBackend {
             .timeout_connect(timeout)
             .timeout_recv_response(timeout)
             .timeout_per_read(timeout)
+            // The key travels in `x-api-key`, which ureq would repeat to the target of a
+            // redirect (it drops only `Authorization`). The API has no redirects.
+            .max_redirects(0)
             .user_agent(concat!("jouleon/", env!("CARGO_PKG_VERSION")));
         if options.base_url.starts_with("https://") {
             config = config.tls_config(tls_config());
@@ -236,6 +239,12 @@ impl CloudBackend {
             .map_err(|e| LlmError::Network(self.redact(&e.to_string())))?;
         let status = response.status().as_u16();
         let mut reader = response.into_body().into_reader();
+        if (300..400).contains(&status) {
+            return Err(LlmError::Network(format!(
+                "HTTP {status}: the server redirects to another address, which is not followed; \
+                 check the base URL"
+            )));
+        }
         if status != 200 {
             let mut text = String::new();
             let _ = reader.by_ref().take(64 * 1024).read_to_string(&mut text);

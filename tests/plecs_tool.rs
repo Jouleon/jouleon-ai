@@ -212,7 +212,12 @@ fn only_local_xml_files_of_a_usual_size() {
         std::os::unix::fs::symlink(dir.join("secret.txt"), dir.join("link.xml")).unwrap();
         assert!(error("link.xml").contains("extension .xml"));
     }
-    for path in ["//host/share/a.xml", "\\\\host\\share\\a.xml"] {
+    for path in [
+        "//host/share/a.xml",
+        r"\\host\share\a.xml",
+        r"\/host/share/a.xml",
+        r"/\host\share\a.xml",
+    ] {
         let e = call(json!({ "file": path })).unwrap_err();
         assert!(e.contains("network path"), "{e}");
     }

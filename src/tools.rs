@@ -25,6 +25,8 @@ mod design;
 mod edge;
 mod fem_input;
 mod field2d;
+#[cfg(not(target_arch = "wasm32"))]
+mod local_path;
 mod magnetics;
 mod measurement;
 mod mission;

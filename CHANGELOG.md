@@ -4,6 +4,17 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.13.1] - 2026-12-27
+
+### Security
+
+- Tools that open a file or folder (`import_plecs_model`, `workspace_changes_since_tag`) refuse paths of
+  other computers in every spelling that Windows accepts.
+- The cloud backend of `jouleon-llm` does not follow redirects: the API key goes only to the
+  configured address.
+- `transient_simulate` and `schematic_simulate` refuse a run that would need more than 1 GiB for its
+  waveforms (jouleon-core 3.7.0).
+
 ## [3.13.0] - 2026-12-27
 
 ### Added

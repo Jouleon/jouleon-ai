@@ -105,5 +105,18 @@ fn lists_the_changed_values_and_commits_since_a_tag() {
         &json!({"workspace": std::env::temp_dir(), "tag": "x"})
     )
     .is_err());
+    for path in [
+        "//host/share/ws",
+        r"\\host\share\ws",
+        r"\/host/share/ws",
+        r"/\host\share\ws",
+    ] {
+        let err = tools::call(
+            "workspace_changes_since_tag",
+            &json!({"workspace": path, "tag": "x"}),
+        )
+        .unwrap_err();
+        assert!(err.contains("network path"), "{err}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

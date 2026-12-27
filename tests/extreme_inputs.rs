@@ -6,7 +6,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use jouleon_ai::tools;
+use serde_json::{json, Value};
 
 /// Reference case `case` (path below tests/reference) with the value at `path` replaced.
 fn mutated(case: &str, path: &[&str], value: Value) -> (String, Value) {
@@ -33,7 +34,7 @@ fn mutated(case: &str, path: &[&str], value: Value) -> (String, Value) {
 fn rejected(case: &str, path: &[&str], value: Value) {
     let (tool, args) = mutated(case, path, value.clone());
     let start = Instant::now();
-    let result = std::panic::catch_unwind(|| jouleon_ai::tools::call(&tool, &args));
+    let result = std::panic::catch_unwind(|| tools::call(&tool, &args));
     let took = start.elapsed();
     let result = result.unwrap_or_else(|_| panic!("{case} {path:?} = {value}: panicked"));
     let err = result
@@ -115,4 +116,37 @@ fn microstrip_extreme_aspect_ratio_is_an_error() {
         &["geometry", "width"],
         1e300.into(),
     );
+}
+
+/// Small requests for more waveform values than fit in memory: a ladder of 80 RC sections and
+/// 10⁷ steps, as a netlist and as a schematic. Refused before the first step.
+#[test]
+fn transient_that_needs_too_much_memory_is_an_error() {
+    let mut elements = vec![json!({
+        "kind": "voltage_source", "name": "V1", "nodes": ["n0", "0"], "v": 1.0
+    })];
+    for k in 1..=80 {
+        elements.push(json!({
+            "kind": "resistor", "name": format!("R{k}"), "r": 1.0,
+            "nodes": [format!("n{}", k - 1), format!("n{k}")]
+        }));
+        elements.push(json!({
+            "kind": "capacitor", "name": format!("C{k}"), "c": 1e-6,
+            "nodes": [format!("n{k}"), "0"]
+        }));
+    }
+    let circuit = json!({ "elements": elements });
+    let schematic = tools::call("schematic_create", &json!({ "circuit": circuit })).unwrap();
+    let run = json!({ "t_stop": 1.0, "dt_max": 1e-7 });
+    for (tool, key, value) in [
+        ("transient_simulate", "circuit", &circuit),
+        ("schematic_simulate", "schematic", &schematic["schematic"]),
+    ] {
+        let mut args = run.clone();
+        args[key] = value.clone();
+        let start = Instant::now();
+        let err = tools::call(tool, &args).unwrap_err();
+        assert!(err.contains("stored values"), "{tool}: {err}");
+        assert!(start.elapsed() < Duration::from_secs(20), "{tool}");
+    }
 }

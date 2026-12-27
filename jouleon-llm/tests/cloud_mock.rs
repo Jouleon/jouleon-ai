@@ -345,3 +345,34 @@ fn picture_is_part_of_the_first_user_message() {
         .unwrap_err();
     assert!(e.to_string().contains("a picture needs a question"));
 }
+
+/// A redirect is an error: the target must not get the key or the conversation.
+#[test]
+fn a_redirect_is_not_followed() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    let location = format!("http://{}/v1/messages", target.local_addr().unwrap());
+    for code in ["301", "302", "303", "307", "308"] {
+        let status = format!("{code} Moved\r\nLocation: {location}");
+        let (url, rx) = serve_once(status.leak(), "text/plain", String::new());
+        let e = backend(url)
+            .next_turn(
+                &[ChatMessage::text(Role::User, "Hi")],
+                &[],
+                &GenerateOptions::default(),
+                &mut |_| true,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&e, LlmError::Network(m) if m.contains("redirects") && !m.contains(KEY)),
+            "{code}: {e}"
+        );
+        assert_eq!(rx.recv().unwrap().header("x-api-key"), Some(KEY));
+        // Nothing was sent to the other address: no connection is waiting there.
+        assert_eq!(
+            target.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{code}"
+        );
+    }
+}

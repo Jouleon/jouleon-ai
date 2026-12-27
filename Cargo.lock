@@ -2592,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-ai"
-version = "3.13.0"
+version = "3.13.1"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-llm"
-version = "3.13.0"
+version = "3.13.1"
 dependencies = [
  "base64",
  "jouleon-ai",
