@@ -16,6 +16,11 @@ All notable changes to `jouleon-ai` are listed here. The format follows
   waveforms (jouleon-core 3.7.0), more than 1000 probes, or `max_points` times probes above
   4 million. Probes are evaluated one after the other and need less memory.
 
+### Changed
+
+- Pin jouleon-core 3.7.0, jouleon-library 3.4.2, jouleon-fem2d 3.0.8, jouleon-io 5.1.1 and
+  jouleon-vcs 3.1.3.
+
 ## [3.13.0] - 2026-12-27
 
 ### Added
