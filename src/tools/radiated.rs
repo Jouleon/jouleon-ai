@@ -299,7 +299,7 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
         Some(s) => Some(s.iter().map(source).collect::<Result<_, _>>()?),
         None => None,
     };
-    let from_circuit = args.get("sources").is_some_and(|_| needs_project(args));
+    let from_circuit = a.sources.is_some() && needs_project(args);
     let project = match &a.project {
         Some(p) if a.sources.is_none() || from_circuit => Some(read_project(p)?),
         None if from_circuit => {

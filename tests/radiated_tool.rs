@@ -192,6 +192,7 @@ fn args_of_settings(args: &Value) -> Value {
 fn bad_arguments_are_errors() {
     let e = |a: Value| call(a).unwrap_err();
     assert!(e(json!({})).contains("sources"));
+    assert!(e(json!({ "sources": null })).contains("give sources"));
     assert!(e(json!({ "sources": sources(), "distance": 1 })).contains("distance"));
     let one = |v: Value| json!({ "sources": [v] });
     assert!(e(one(
