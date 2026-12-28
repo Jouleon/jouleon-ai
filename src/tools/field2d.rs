@@ -2,7 +2,7 @@
 //! (P5-AI-06).
 //!
 //! Only mapping: the template is built from the arguments, the solver crate computes the
-//! R_ac(f) sweep ([`jouleon_fem2d::templates::rac_sweep`]) and the field map
+//! R_ac(f) sweep ([`jouleon_io::field::rac_sweep`]) and the field map
 //! ([`jouleon_fem2d::templates::EddyCurrentModel::field_map`], decimated by
 //! [`jouleon_fem2d::FieldMap::decimate`]). The harmonic copper loss of `field2d_rac_sweep` is
 //! the core [`jouleon_core::losses::WindingResistance::loss`] with the FEM F_R table, through the
@@ -322,7 +322,7 @@ pub(super) fn field2d_rac_sweep(args: &Value) -> Result<Value, String> {
     // The static point first: the sweep returns R'(0) = R'_dc of the same model and level.
     let mut with_dc = vec![0.0];
     with_dc.extend(&freqs);
-    let pts = templates::rac_sweep_observed(&model, &with_dc, refinement, &mut cancel::observer())
+    let pts = jouleon_io::field::rac_sweep(&model, &with_dc, refinement, &mut cancel::observer())
         .map_err(|e| e.to_string())?;
     let r_dc = pts[0].r_ac_ohm_per_m;
     let pts = &pts[1..];

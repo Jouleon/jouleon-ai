@@ -4,6 +4,13 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `field2d_rac_sweep` and `field2d_extract_rl` with template custom solve their frequencies, coils and
+  L(I) curves side by side. The results do not change.
+
 ## [3.19.0] - 2026-12-28
 
 ### Added
