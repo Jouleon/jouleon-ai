@@ -700,7 +700,7 @@ fn base_specs() -> Vec<ToolSpec> {
                             "width": { "type": "number", "description": "slot_conductor: conductor (= slot) width in m; foil_winding: foil width = window height in m; busbar: bar width in m" },
                             "layers": { "type": "integer", "description": "foil_winding: number of foil layers (count), 1 to 32", "minimum": 1, "maximum": 32 },
                             "thickness": { "type": "number", "description": "foil_winding: foil thickness in m; busbar: bar thickness in m" },
-                            "gap": { "type": "number", "description": "foil_winding: insulation gap in m, >= 0; busbar_pair: gap between the bars in m, > 0", "default": 0.0 },
+                            "gap": { "type": "number", "description": "foil_winding, busbar_pair (> 0): gap in m, >= 0", "default": 0.0 },
                             "r_core_inner": { "type": "number", "description": "toroid_top_view: inner core radius in m" },
                             "r_core_outer": { "type": "number", "description": "toroid_top_view: outer core radius in m" },
                             "winding_thickness": { "type": "number", "description": "toroid_top_view: thickness of each winding layer in m" },
