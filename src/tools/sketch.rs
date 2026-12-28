@@ -49,11 +49,17 @@ fn kind_name(kind: SymbolKind) -> String {
         .unwrap_or_default()
 }
 
+/// The kinds of a drawn circuit. A thermal network is added in the schematic editor: its resistances look
+/// like the electrical ones.
+fn drawn_kinds() -> impl Iterator<Item = SymbolKind> {
+    SymbolKind::ALL.into_iter().filter(|k| !k.is_thermal())
+}
+
 /// The pin names of every kind, for the description of `nets`.
 fn pin_table() -> String {
     // Kinds with the same pins share an entry.
     let mut rows: Vec<(Vec<&str>, Vec<String>)> = Vec::new();
-    for kind in SymbolKind::ALL {
+    for kind in drawn_kinds() {
         if kind == SymbolKind::Transformer {
             continue;
         }
@@ -76,7 +82,7 @@ fn pin_table() -> String {
 
 /// JSON schema of the tool input.
 pub(super) fn input_schema() -> Value {
-    let mut kinds: Vec<String> = SymbolKind::ALL.into_iter().map(kind_name).collect();
+    let mut kinds: Vec<String> = drawn_kinds().map(kind_name).collect();
     kinds.push(UNKNOWN.into());
     let area = |what: &str| {
         json!({

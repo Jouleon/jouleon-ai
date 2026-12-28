@@ -33,6 +33,7 @@ mod magnetics;
 mod measurement;
 mod mission;
 mod optimizer;
+pub(crate) mod own_circuit;
 mod passives;
 mod plecs;
 mod probe;
@@ -99,6 +100,16 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "load_profile_simulate",
             description: mission::DESCRIPTION,
             input_schema: mission::input_schema(),
+        },
+        ToolSpec {
+            name: "circuit_losses",
+            description: own_circuit::LOSSES_DESCRIPTION,
+            input_schema: own_circuit::losses_schema(project_schema()),
+        },
+        ToolSpec {
+            name: "nonlinear_characteristic",
+            description: own_circuit::CHARACTERISTIC_DESCRIPTION,
+            input_schema: own_circuit::characteristic_schema(),
         },
         ToolSpec {
             name: "magnetics_design",
@@ -875,8 +886,10 @@ fn base_specs() -> Vec<ToolSpec> {
                                         "r_out": { "type": "number", "description": "op_amp with a_ol and gbw only (a value > 0 is rejected on the ideal op_amp): output resistance in Ω, >= 0", "default": 0 },
                                         "r": { "type": "number", "description": "resistor: resistance in Ω, > 0" },
                                         "c": { "type": "number", "description": "capacitor: capacitance in F, > 0" },
+                                        "bias": own_circuit::bias_schema(),
                                         "v0": { "type": "number", "description": "capacitor: initial voltage v(n_plus) - v(n_minus) at t = 0 in V", "default": 0 },
                                         "l": { "type": "number", "description": "inductor: inductance in H, > 0" },
+                                        "saturation": own_circuit::saturation_schema(),
                                         "i0": { "type": "number", "description": "inductor: initial current n_plus -> n_minus at t = 0 in A", "default": 0 },
                                         "v": { "type": "number", "description": "voltage_source: DC voltage v(n_plus) - v(n_minus) in V, active from t = 0 (alternative: waveform)" },
                                         "i": { "type": "number", "description": "current_source: DC current from n_plus through the source into n_minus in A (alternative: waveform)" },
@@ -1112,7 +1125,7 @@ fn base_specs() -> Vec<ToolSpec> {
 fn project_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Project file content as JSON object with integer format_version (1 to 9; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design, format 9 a study of type `circuit` with an embedded schematic, which runs with schematic_simulate instead), \
+        "description": "Project file content as JSON object with integer format_version (1 to 20; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design, format 9 a study of type `circuit` with an embedded schematic, which runs with circuit_losses instead), \
                         name, units (si), parts, thermal and study; all numbers in SI units \
                         (V, A, H, Hz, °C, K/W, s). Pass a project from the user's message \
                         unchanged"
@@ -1320,7 +1333,9 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         "get_component" => get_component(args, &ctx.components),
         "validate_project" => validate_project(&*project_args(args, ctx)?),
         "evaluate_project" => evaluate_project(&*project_args(args, ctx)?),
-        "load_profile_simulate" | "optimize_design" => call_tool(name, &*project_args(args, ctx)?),
+        "load_profile_simulate" | "optimize_design" | "circuit_losses" => {
+            call_tool(name, &*project_args(args, ctx)?)
+        }
         "signal_analysis"
         | "conducted_emission"
         | "emc_filter_response"
@@ -1411,6 +1426,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "emc_filter_design" => emc_filter::emc_filter_design(args),
         "emc_trade_off" => emc_filter::emc_trade_off(args),
         "load_profile_simulate" => mission::load_profile_simulate(args),
+        "circuit_losses" => own_circuit::circuit_losses(args),
+        "nonlinear_characteristic" => own_circuit::nonlinear_characteristic(args),
         "magnetics_design" => design::magnetics_design(args),
         "optimize_design" => optimizer::optimize_design(args),
         "schematic_create" => schematic::schematic_create(args),

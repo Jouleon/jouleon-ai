@@ -64,7 +64,7 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
 pub(super) fn schematic_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Schematic file content (*.jsch.json; schematic_create and propose_schematic return one) as JSON object: format_version 1, title, symbols [{name, kind, params, position {x, y}, rotation, mirror}], wires [{points}], junctions; parameters in SI units (Ω, F, H, V, A, s, Hz). Pass it unchanged"
+        "description": "Schematic file content (*.jsch.json; schematic_create and propose_schematic return one) as JSON object: format_version 1, title, symbols [{name, kind, params, position {x, y}, rotation, mirror}], wires [{points}], junctions; parameters in SI units (Ω, F, H, V, A, s, Hz). An inductor may have params.saturation, a capacitor params.bias (nonlinear_characteristic makes both). Thermal symbols are on nets of their own: thermal_resistor {r_th} in K/W, thermal_capacitor {c_th} in J/K, heat_source {p} in W, fixed_temperature {t} in °C, thermal_ambient, device_heat {device, at: case | junction} (the net that a semiconductor heats); they act only in a project (circuit_losses). Pass it unchanged"
     })
 }
 
@@ -233,8 +233,8 @@ fn node_name(c: &Circuit, n: NodeId) -> String {
 fn kind_name(k: &ElementKind) -> &'static str {
     match k {
         ElementKind::Resistor { .. } => "resistor",
-        ElementKind::Capacitor { .. } => "capacitor",
-        ElementKind::Inductor { .. } => "inductor",
+        ElementKind::Capacitor { .. } | ElementKind::NonlinearCapacitor { .. } => "capacitor",
+        ElementKind::Inductor { .. } | ElementKind::SaturableInductor { .. } => "inductor",
         ElementKind::VoltageSource(_) => "voltage_source",
         ElementKind::CurrentSource(_) => "current_source",
         ElementKind::Switch { .. } => "switch",
@@ -348,7 +348,15 @@ pub(super) fn schematic_create(args: &Value) -> Result<Value, String> {
                     e.name
                 ));
             }
-            Schematic::from_circuit(&c, title.unwrap_or("Circuit")).map_err(|e| e.to_string())?
+            let mut s = Schematic::from_circuit(&c, title.unwrap_or("Circuit"))
+                .map_err(|e| e.to_string())?;
+            // The characteristic as given, not as the table it became in the circuit.
+            for (name, data) in circuit::characteristics(args)? {
+                if let Some(x) = s.symbols.iter_mut().find(|x| x.name == name) {
+                    x.data = data;
+                }
+            }
+            s
         }
         (None, Some(text)) => {
             let text = text

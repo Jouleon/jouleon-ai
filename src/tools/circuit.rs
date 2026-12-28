@@ -18,8 +18,10 @@ use jouleon_core::circuit::{
     SwitchingResult, Waveform,
 };
 use jouleon_core::coupling::FixedPointOptions;
+use jouleon_io::schematic::SymbolData;
 use serde_json::{json, Map, Value};
 
+use super::own_circuit::{capacitor, inductor};
 use super::{b6_device, core_error, num, ResultWarnings, B6_DEVICE_NAMES, MAX_SAMPLE_VALUES};
 use jouleon_core::circuit::waveform::{decimate_min_max, ringdown};
 
@@ -223,6 +225,55 @@ fn node_pair(n: &mut Netlist, e: &Value, key: &str, at: &str) -> Result<[NodeId;
     Ok(ids)
 }
 
+/// Symbol data of the capacitor or inductor `e` with its characteristic, if it has one.
+fn reactive_data(e: &Value, kind: &str, at: &str) -> Result<SymbolData, String> {
+    let given = |key: &str| e.get(key).filter(|v| !v.is_null());
+    match kind {
+        "capacitor" => capacitor(num(e, "c", None)?, num(e, "v0", Some(0.0))?, given("bias")),
+        _ => inductor(
+            num(e, "l", None)?,
+            num(e, "i0", Some(0.0))?,
+            given("saturation"),
+        ),
+    }
+    .map_err(|x| format!("{at}: {x}"))
+}
+
+/// The circuit element of [`reactive_data`].
+fn reactive(data: &SymbolData) -> Result<ElementKind, String> {
+    let curve = data.characteristic().map_err(|e| e.to_string())?;
+    Ok(match (data, curve) {
+        (&SymbolData::Capacitor { c, v0, .. }, None) => ElementKind::Capacitor { c, v0 },
+        (&SymbolData::Capacitor { v0, .. }, Some(charge)) => {
+            ElementKind::NonlinearCapacitor { charge, v0 }
+        }
+        (&SymbolData::Inductor { l, i0, .. }, None) => ElementKind::Inductor { l, i0 },
+        (&SymbolData::Inductor { i0, .. }, Some(flux)) => {
+            ElementKind::SaturableInductor { flux, i0 }
+        }
+        _ => return Err("neither a capacitor nor an inductor".into()),
+    })
+}
+
+/// Name and symbol data of every element of `args.circuit` with a `saturation` or a `bias`.
+pub(super) fn characteristics(args: &Value) -> Result<Vec<(String, SymbolData)>, String> {
+    let elements = args.pointer("/circuit/elements").and_then(Value::as_array);
+    let given = |e: &Value, key: &str| e.get(key).is_some_and(|v| !v.is_null());
+    elements
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let (name, kind) = (e.get("name")?.as_str()?, e.get("kind")?.as_str()?);
+            let nonlinear = match kind {
+                "capacitor" => given(e, "bias"),
+                "inductor" => given(e, "saturation"),
+                _ => false,
+            };
+            nonlinear.then(|| reactive_data(e, kind, name).map(|d| (name.to_string(), d)))
+        })
+        .collect()
+}
+
 /// Netlist from `args.circuit.elements`.
 fn netlist(args: &Value) -> Result<Netlist, String> {
     let elements = args
@@ -305,14 +356,9 @@ fn netlist(args: &Value) -> Result<Netlist, String> {
         }
         let kind = match kind_name {
             "resistor" => ElementKind::Resistor { r: f("r", None)? },
-            "capacitor" => ElementKind::Capacitor {
-                c: f("c", None)?,
-                v0: f("v0", Some(0.0))?,
-            },
-            "inductor" => ElementKind::Inductor {
-                l: f("l", None)?,
-                i0: f("i0", Some(0.0))?,
-            },
+            "capacitor" | "inductor" => {
+                reactive(&reactive_data(e, kind_name, &at)?).map_err(|x| format!("{at}: {x}"))?
+            }
             "voltage_source" => ElementKind::VoltageSource(waveform(e, "v", &at)?),
             "current_source" => ElementKind::CurrentSource(waveform(e, "i", &at)?),
             "switch" => ElementKind::Switch {
