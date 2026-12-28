@@ -398,6 +398,7 @@ pub(super) fn double_pulse_test(args: &Value) -> Result<Value, String> {
             i_load,
             ..setup.clone()
         };
+        cancel::check()?;
         s.run().map_err(|e| e.to_string())
     };
     let r = run(setup.i_load)?;

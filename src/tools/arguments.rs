@@ -8,6 +8,7 @@
 
 use super::{ToolSpec, TOP_LEVEL_COMBINATORS};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -40,8 +41,39 @@ pub(super) fn check(name: &str, args: &Value) -> Result<(), String> {
             .and_then(|other| specs.iter().find(|s| s.name == other))
             .map(|s| &s.input_schema),
     );
+    check_template(&spec.input_schema, args)?;
     check_names(name, &schemas, args)?;
     schemas.iter().try_for_each(|s| check_types(s, args, ""))
+}
+
+/// `args` without the arguments that are `null`: some clients write one that is not given like
+/// that, and not every tool looks for it.
+pub(super) fn given(args: &Value) -> Cow<'_, Value> {
+    match args {
+        Value::Object(m) if m.values().any(Value::is_null) => Cow::Owned(Value::Object(
+            m.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )),
+        _ => Cow::Borrowed(args),
+    }
+}
+
+/// Refuses a template that the tool does not have before its arguments are looked at: which ones
+/// it takes depends on the template.
+fn check_template(schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
+    let known = schema.pointer("/properties/template/enum");
+    match (known.and_then(Value::as_array), args.get("template")) {
+        (Some(known), Some(t @ Value::String(name))) if !known.contains(t) => {
+            let known: Vec<&str> = known.iter().filter_map(Value::as_str).collect();
+            Err(format!(
+                "unknown template: {name} (supported: {})",
+                known.join(", ")
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The tool whose arguments `name` takes as well, as its schema says: `periodic_steady_state`
@@ -262,10 +294,31 @@ mod tests {
         let e = |a: Value| call("periodic_steady_state", &a).unwrap_err();
         let e_dab = e(json!({"template": "dab", "l_s": "2e-5"}));
         assert!(e_dab.starts_with("l_s must be a number"), "{e_dab}");
-        for template in ["buck", "nope"] {
-            let e = e(json!({"template": template, "l_s": 2e-5}));
-            assert!(e.starts_with("unknown argument: l_s"), "{e}");
-        }
+        let e_buck = e(json!({"template": "buck", "l_s": 2e-5}));
+        assert!(e_buck.starts_with("unknown argument: l_s"), "{e_buck}");
+        // The template is what is wrong, not the argument.
+        let e_dba = e(json!({"template": "dba", "l_s": 2e-5}));
+        assert!(e_dba.starts_with("unknown template"), "{e_dba}");
+    }
+
+    /// Also for the arguments that a tool reads without a look at `null`.
+    #[test]
+    fn null_is_not_given_for_every_tool() {
+        assert_eq!(
+            buck("l", Value::Null).unwrap(),
+            buck("t_ambient", json!(25.0)).unwrap()
+        );
+        let line = |refinement: Option<Value>| {
+            let mut args = json!({
+                "template": "microstrip", "geometry": {"width": 1.9e-3, "height": 1e-3},
+                "materials": {"eps_r": 4.4}, "fineness": 0.25
+            });
+            if let Some(r) = refinement {
+                args["refinement"] = r;
+            }
+            call("field2d_capacitance", &args).unwrap()
+        };
+        assert_eq!(line(Some(Value::Null)), line(None));
     }
 
     /// Every tool refuses an unknown name, and says so before anything else.

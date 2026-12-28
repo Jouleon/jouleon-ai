@@ -1326,6 +1326,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
 pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, String> {
     cancel::check()?;
     arguments::check(name, args)?;
+    let args = &*arguments::given(args);
     match name {
         "list_components" => Ok(list_components(&ctx.components)),
         "get_component" => get_component(args, &ctx.components),

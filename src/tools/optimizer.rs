@@ -406,7 +406,12 @@ fn proposal_json(
         project: proposed,
         components: doc.components.clone(),
     };
-    let predicted = jouleon_io::evaluate_document(&predicted_doc).map_err(|e| e.to_string())?;
+    let predicted = jouleon_io::evaluate_document_with_waveforms_observed(
+        &predicted_doc,
+        &mut cancel::observer(),
+    )
+    .map_err(|e| e.to_string())?
+    .result;
     let skip = history.len().saturating_sub(max_history);
     // The whole proposed project file (format version 8), so the app can show the change as a
     // diff and apply it only after the user confirms.

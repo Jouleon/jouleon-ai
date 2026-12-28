@@ -7,7 +7,7 @@
 //! point all come from jouleon-fem2d.
 
 use jouleon_fem2d::custom::{BoundaryKind, BuiltModel};
-use jouleon_fem2d::eddy::solve_eddy_current;
+use jouleon_fem2d::eddy::solve_eddy_current_observed;
 use jouleon_fem2d::gmsh::parse_msh;
 use jouleon_fem2d::templates::thermal::{
     busbar_on_plate, insulated_round_wire, BusbarOnPlate, ThermalModel, CONDUCTOR,
@@ -708,7 +708,8 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
                 block["coil"] = json!(coil);
                 (e.thermal, Some(block))
             } else {
-                let sol = solve_eddy_current(&eddy).map_err(fem)?;
+                let sol =
+                    solve_eddy_current_observed(&eddy, &mut cancel::observer()).map_err(fem)?;
                 let q = eddy_heat_source(&eddy, &sol, i_rms).map_err(fem)?;
                 let s =
                     solve_thermal_observed(&th.problem(mesh, Some(&q)), &mut cancel::observer())
@@ -1370,7 +1371,7 @@ mod tests {
         let built = model.build().unwrap();
         let th = built.thermal().unwrap();
         let eddy = built.eddy_problem("go", 1e4).unwrap();
-        let sol = solve_eddy_current(&eddy).unwrap();
+        let sol = jouleon_fem2d::eddy::solve_eddy_current(&eddy).unwrap();
         let q = eddy_heat_source(&eddy, &sol, 10.0).unwrap();
         let s = solve_thermal(&th.problem(built.mesh(), Some(&q))).unwrap();
         assert_eq!(r["t_max_c"], json!(s.t_max_c));
