@@ -303,7 +303,7 @@ fn get_component_invalid_input() {
     );
     assert_eq!(
         tools::call("get_component", &json!({ "id": 7 })).unwrap_err(),
-        "missing string: id"
+        "id must be a string, got 7"
     );
     assert_eq!(
         tools::call("get_component", &json!({ "id": "example-nope" })).unwrap_err(),

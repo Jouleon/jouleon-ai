@@ -34,13 +34,29 @@ pub(super) fn check(name: &str, args: &Value) -> Result<(), String> {
             ))
         }
     };
-    check_names(name, &spec.input_schema, args)?;
-    check_types(&spec.input_schema, args, "")
+    let mut schemas = vec![&spec.input_schema];
+    schemas.extend(
+        borrowed_from(name, args)
+            .and_then(|other| specs.iter().find(|s| s.name == other))
+            .map(|s| &s.input_schema),
+    );
+    check_names(name, &schemas, args)?;
+    schemas.iter().try_for_each(|s| check_types(s, args, ""))
 }
 
-fn check_names(tool: &str, schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
+/// The tool whose arguments `name` takes as well, as its schema says: `periodic_steady_state`
+/// reads the operating point and devices of most templates like their `*_losses` tool.
+fn borrowed_from(name: &str, args: &Map<String, Value>) -> Option<String> {
+    let template = args.get("template")?.as_str()?;
+    let own = ["buck", "half_bridge", "b6"].contains(&template);
+    (name == "periodic_steady_state" && !own).then(|| format!("{template}_losses"))
+}
+
+fn check_names(tool: &str, schemas: &[&Value], args: &Map<String, Value>) -> Result<(), String> {
     let mut known = BTreeSet::new();
-    collect_names(schema, &mut known);
+    for s in schemas {
+        collect_names(s, &mut known);
+    }
     for key in args.keys() {
         if known.contains(key.as_str()) {
             continue;
@@ -238,6 +254,18 @@ mod tests {
         });
         let e = call("field2d_capacitance", &args).unwrap_err();
         assert!(e.contains("height must be a number"), "{e}");
+    }
+
+    /// The other tests with these templates are in `tests/`.
+    #[test]
+    fn a_template_takes_the_arguments_of_its_loss_tool() {
+        let e = |a: Value| call("periodic_steady_state", &a).unwrap_err();
+        let e_dab = e(json!({"template": "dab", "l_s": "2e-5"}));
+        assert!(e_dab.starts_with("l_s must be a number"), "{e_dab}");
+        for template in ["buck", "nope"] {
+            let e = e(json!({"template": template, "l_s": 2e-5}));
+            assert!(e.starts_with("unknown argument: l_s"), "{e}");
+        }
     }
 
     /// Every tool refuses an unknown name, and says so before anything else.

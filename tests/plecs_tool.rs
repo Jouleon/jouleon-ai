@@ -127,9 +127,9 @@ fn errors() {
             json!({ "xml": XML, "variables": { "Rg": 1.0 } }),
             "no variable",
         ),
-        (json!({ "xml": XML, "temperature": 25 }), "unknown field"),
+        (json!({ "xml": XML, "temperature": 25 }), "unknown argument"),
         (json!({ "xml": XML, "id": "a b" }), "id must have"),
-        (json!({ "xml": XML, "reviewer": "Ada" }), "unknown field"),
+        (json!({ "xml": XML, "reviewer": "Ada" }), "unknown argument"),
         (
             json!({ "xml": XML, "temperatures": vec![25.0; 11] }),
             "at most 10",
