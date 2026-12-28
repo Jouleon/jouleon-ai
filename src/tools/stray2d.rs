@@ -260,8 +260,8 @@ pub(super) fn field2d_stray_field(args: &Value) -> Result<Value, String> {
         );
         if args["template"] == "custom" {
             notes.push(
-                "a coil with a stranded conductor is solved without eddy currents, also in the parts \
-                 near it",
+                "a coil with a stranded conductor and a model with a B-H curve are solved without eddy \
+                 currents, also in the parts near it",
             );
         }
     }
