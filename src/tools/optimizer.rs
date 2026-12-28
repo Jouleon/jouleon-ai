@@ -15,6 +15,7 @@ use jouleon_surrogate::{
 };
 use serde_json::{json, Value};
 
+use super::cancel;
 use super::mission::count;
 use super::{project_arg, project_result_json, project_schema};
 
@@ -197,10 +198,8 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
                     .map_err(|e| format!("outputs must be a list of output keys: {e}"))?,
             ),
         };
-        let run = jouleon_io::sweep_run(&doc, &settings, points, spacing, &mut |_| {
-            jouleon_core::circuit::Control::Continue
-        })
-        .map_err(|e| e.to_string())?;
+        let run = jouleon_io::sweep_run(&doc, &settings, points, spacing, &mut cancel::observer())
+            .map_err(|e| e.to_string())?;
         // Selected outputs (in the run's order); an unknown key is an error.
         let selected: Vec<usize> = match &wanted {
             None => Vec::new(),
@@ -264,10 +263,9 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
     }
     let max_history = count(args, "max_history", 0, MAX_HISTORY)?;
     if let Some(options) = surrogate {
-        let run = jouleon_io::surrogate_optimize(&doc, &settings, &options, &mut |_| {
-            jouleon_core::circuit::Control::Continue
-        })
-        .map_err(|e| e.to_string())?;
+        let run =
+            jouleon_io::surrogate_optimize(&doc, &settings, &options, &mut cancel::observer())
+                .map_err(|e| e.to_string())?;
         let r = &run.result;
         let mut out = proposal_json(
             &doc,
@@ -305,7 +303,8 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
         });
         return Ok(out);
     }
-    let o = jouleon_io::optimize(&doc, &settings).map_err(|e| e.to_string())?;
+    let o = jouleon_io::optimize_observed(&doc, &settings, &mut cancel::observer())
+        .map_err(|e| e.to_string())?;
     let r = &o.result;
     proposal_json(
         &doc,
@@ -407,7 +406,12 @@ fn proposal_json(
         project: proposed,
         components: doc.components.clone(),
     };
-    let predicted = jouleon_io::evaluate_document(&predicted_doc).map_err(|e| e.to_string())?;
+    let predicted = jouleon_io::evaluate_document_with_waveforms_observed(
+        &predicted_doc,
+        &mut cancel::observer(),
+    )
+    .map_err(|e| e.to_string())?
+    .result;
     let skip = history.len().saturating_sub(max_history);
     // The whole proposed project file (format version 8), so the app can show the change as a
     // diff and apply it only after the user confirms.
@@ -743,7 +747,8 @@ mod tests {
         assert!(e.contains("surrogate_model must be rbf or mlp"), "{e}");
         for rounds in [json!(0), json!(21), json!(2.5), json!("3")] {
             let e = err(json!({ "project": p, "surrogate": true, "max_rounds": rounds }));
-            assert!(e.contains("max_rounds must be an integer 1 to 20"), "{e}");
+            assert!(e.contains("max_rounds must be an integer"), "{e}");
+            assert!(rounds.is_string() || e.contains("1 to 20"), "{e}");
         }
         let e = err(json!({ "project": p, "surrogate_model": "mlp" }));
         assert!(e.contains("need surrogate: true"), "{e}");

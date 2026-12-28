@@ -4,7 +4,6 @@
 //! Only mapping: [`jouleon_io`] simulates the circuit and evaluates the mains current, the figures are
 //! those of `jouleon_core::power` and `jouleon_core::mains`.
 
-use jouleon_core::circuit::Control;
 use jouleon_core::power::{signal_spectrum, MAINS_ORDERS};
 use jouleon_io::mains::{analyse_mains, fundamental_frequency, MainsPhase, MainsSettings};
 use jouleon_io::schematic::Schematic;
@@ -16,6 +15,7 @@ use jouleon_library::{builtin_harmonic_limits, find_harmonic_limit};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::cancel;
 use super::emission::PROJECT_IGNORED;
 
 pub(super) const DESCRIPTION: &str =
@@ -120,7 +120,7 @@ impl Args {
 
     /// Simulates the circuit.
     fn run(&self, notes: &mut Vec<String>) -> Result<CircuitRun, String> {
-        let observer = &mut |_: jouleon_core::circuit::Progress| Control::Continue;
+        let observer = &mut cancel::observer();
         if let Some(s) = &self.schematic {
             if self.project.is_some() {
                 notes.push(PROJECT_IGNORED.into());

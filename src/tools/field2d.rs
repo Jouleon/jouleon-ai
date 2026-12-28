@@ -11,10 +11,10 @@
 
 use jouleon_core::losses::{AcFactorTable, AcResistanceFactor, WindingResistance};
 use jouleon_fem2d::templates::{self, EddyCurrentModel};
-use jouleon_fem2d::{Control, FieldMaps, FieldQuantity};
+use jouleon_fem2d::{FieldMaps, FieldQuantity};
 use serde_json::{json, Value};
 
-use super::{array, core_error, magnetics, num, refinement};
+use super::{array, cancel, core_error, magnetics, num, refinement};
 
 /// Eddy-current templates of `field2d_rac_sweep` and `field2d_field_map`.
 pub(super) const EDDY_TEMPLATES: [&str; 7] = [
@@ -322,7 +322,8 @@ pub(super) fn field2d_rac_sweep(args: &Value) -> Result<Value, String> {
     // The static point first: the sweep returns R'(0) = R'_dc of the same model and level.
     let mut with_dc = vec![0.0];
     with_dc.extend(&freqs);
-    let pts = templates::rac_sweep(&model, &with_dc, refinement).map_err(|e| e.to_string())?;
+    let pts = templates::rac_sweep_observed(&model, &with_dc, refinement, &mut cancel::observer())
+        .map_err(|e| e.to_string())?;
     let r_dc = pts[0].r_ac_ohm_per_m;
     let pts = &pts[1..];
     let points: Vec<Value> = pts
@@ -497,9 +498,14 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
         let current = num(args, "current_peak", Some(1.0))?;
         let model = eddy_model(template, args)?.ok_or("internal: not an eddy template")?;
         let maps = model
-            .field_map_observed(f, refinement, quantity, current, None, &mut |_| {
-                Control::Continue
-            })
+            .field_map_observed(
+                f,
+                refinement,
+                quantity,
+                current,
+                None,
+                &mut cancel::observer(),
+            )
             .map_err(fem)?;
         let mut out = json!({ "template": template, "physics": physics, "frequency_hz": f });
         if !pts.is_empty() {
@@ -543,7 +549,7 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
             num(args, "fineness", Some(1.0))?,
         )
         .map_err(fem)?;
-        let mut observer = |_| Control::Continue;
+        let mut observer = cancel::observer();
         // The Gauss's-law check of jouleon-fem2d needs V != 0 (its mismatch is relative).
         let (maps, gauss) = if voltage == 0.0 {
             let m = model.field_map_observed(refinement, voltage, quantity, None, &mut observer);
@@ -669,6 +675,7 @@ fn quantity_name(q: FieldQuantity) -> &'static str {
 mod tests {
     use super::*;
     use crate::tools::call;
+    use jouleon_fem2d::Control;
 
     fn wire() -> Value {
         json!({

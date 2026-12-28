@@ -4,7 +4,7 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.20.0] - 2026-12-28
 
 ### Added
 
@@ -21,6 +21,21 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 ### Changed
 
 - The type `ProjectDocument` in the API is that of jouleon-io 11 (project format 20).
+
+## [3.19.0] - 2026-12-28
+
+### Added
+
+- `tools::cancellable`: another thread can stop a running tool call (jouleon/jouleon-mcp#23).
+
+### Fixed
+
+- A misspelled argument, an unknown one and one of a wrong type are errors; the tools calculated with their
+  defaults before. The message names the closest argument. `null` counts as not given (#24).
+
+### Changed
+
+- Pin jouleon-fem2d 3.1.3, jouleon-io 10.0.2 and jouleon-vcs 3.1.9.
 
 ## [3.18.0] - 2026-12-28
 

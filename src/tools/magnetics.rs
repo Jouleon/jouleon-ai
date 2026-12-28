@@ -982,7 +982,7 @@ mod tests {
             w(&core(sine(0.45), Some(62.5))).as_array().unwrap().len(),
             1
         );
-        // DC bias (buck inductor of buck-inductor.jouleon): B_dc = 0.45 T, ΔB = 0.09 T gives
+        // DC bias of a buck inductor: B_dc = 0.45 T, ΔB = 0.09 T gives
         // |B|max = 0.45 + 0.045 = 0.495 T > 0.49 T at 25 °C; without b_dc only 0.045 T.
         let biased = |b_dc: Option<f64>| {
             let mut f = json!({ "kind": "triangle", "f": 2e5, "delta_b": 0.09, "duty": 0.25 });
