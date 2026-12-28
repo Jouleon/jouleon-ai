@@ -4,7 +4,7 @@
 //! Only mapping: [`jouleon_io::simulate_circuit_project`] runs the circuit with losses and temperatures,
 //! the characteristics are those of `jouleon_core::circuit::ReactiveCurve`.
 
-use jouleon_core::circuit::{Control, ReactiveCurve};
+use jouleon_core::circuit::ReactiveCurve;
 use jouleon_core::losses::AirGap;
 use jouleon_io::schematic::{inductor_from_core, SymbolData};
 use jouleon_io::{
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::mission::{count, decimated_indices};
-use super::{project_arg, ResultWarnings};
+use super::{cancel, project_arg, ResultWarnings};
 
 /// Most signals in one call (count).
 const MAX_SIGNALS: usize = 32;
@@ -144,8 +144,7 @@ pub(super) fn circuit_losses(args: &Value) -> Result<Value, String> {
         analysis.mode = CircuitAnalysisMode::Transient;
     }
     doc.project.validate().map_err(|e| e.to_string())?;
-    let r =
-        simulate_circuit_document(&doc, &mut |_| Control::Continue).map_err(|e| e.to_string())?;
+    let r = simulate_circuit_document(&doc, &mut cancel::observer()).map_err(|e| e.to_string())?;
     if a.junction_over_time.is_some() && r.run.thermal.is_none() {
         return Err(
             "no junction temperatures over time: they need a switch with a library part and a \

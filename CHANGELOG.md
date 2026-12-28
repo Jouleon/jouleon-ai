@@ -21,6 +21,7 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 ### Changed
 
 - The type `ProjectDocument` in the API is that of jouleon-io 11 (project format 20).
+- Pin jouleon-core 3.13.0, jouleon-library 3.8.2, jouleon-fem2d 3.1.4, jouleon-io 11.0.0 and jouleon-vcs 3.1.10.
 
 ## [3.19.0] - 2026-12-28
 
