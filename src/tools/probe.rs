@@ -399,7 +399,10 @@ mod tests {
                 coax_c("voltages", json!([0.0])),
                 "all conductor voltages are 0 V",
             ),
-            (coax_c("voltages", json!(["a"])), "finite number"),
+            (
+                coax_c("voltages", json!(["a"])),
+                "voltages[0] must be a number",
+            ),
             (coax_c("voltages", json!(3.0)), "array"),
             (coax_c("points", json!([[0.0, 5e-3]])), "outside the mesh"),
             (coax_c("points", json!([[0.0]])), "points[0]"),

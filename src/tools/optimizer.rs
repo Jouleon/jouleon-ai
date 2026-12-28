@@ -743,7 +743,8 @@ mod tests {
         assert!(e.contains("surrogate_model must be rbf or mlp"), "{e}");
         for rounds in [json!(0), json!(21), json!(2.5), json!("3")] {
             let e = err(json!({ "project": p, "surrogate": true, "max_rounds": rounds }));
-            assert!(e.contains("max_rounds must be an integer 1 to 20"), "{e}");
+            assert!(e.contains("max_rounds must be an integer"), "{e}");
+            assert!(rounds.is_string() || e.contains("1 to 20"), "{e}");
         }
         let e = err(json!({ "project": p, "surrogate_model": "mlp" }));
         assert!(e.contains("need surrogate: true"), "{e}");

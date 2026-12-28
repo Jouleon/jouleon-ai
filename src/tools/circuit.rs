@@ -1536,7 +1536,7 @@ mod tests {
             ),
             (
                 json!({ "kind": "vcvs", "name": "E", "nodes": ["out", "0"], "control": ["in", 1], "gain": 2.0 }),
-                "node names must be strings",
+                "control[1] must be a string",
             ),
             (
                 json!({ "kind": "vccs", "name": "G", "nodes": ["0", "out"], "control": ["in", "0"] }),
@@ -2135,7 +2135,10 @@ mod tests {
                 Box::new(|a| a["high_side"] = json!("no-such-part")),
                 "unknown library MOSFET",
             ),
-            (Box::new(|a| a["low_side"] = json!(3)), "missing low_side"),
+            (
+                Box::new(|a| a["low_side"] = json!(3)),
+                "low_side must be a string",
+            ),
             (
                 Box::new(|a| a["r_th_case_ambient"] = json!(2.0)),
                 "need library parts",

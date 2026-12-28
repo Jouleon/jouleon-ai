@@ -17,6 +17,7 @@ use jouleon_core::topology::{
 };
 use serde_json::{json, Value};
 
+mod arguments;
 mod circuit;
 pub(crate) mod controller;
 mod custom2d;
@@ -1314,7 +1315,13 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
 
 /// Executes a tool in a session context (see [`ToolContext`]). With the empty context this is
 /// [`call`].
+///
+/// # Errors
+///
+/// Besides the errors of the tool: an argument that the input schema does not name, or a value
+/// of another type than it states.
 pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, String> {
+    arguments::check(name, args)?;
     match name {
         "list_components" => Ok(list_components(&ctx.components)),
         "get_component" => get_component(args, &ctx.components),
@@ -1734,9 +1741,9 @@ impl ResultWarnings {
 }
 
 fn num(args: &Value, key: &str, default: Option<f64>) -> Result<f64, String> {
-    match args.get(key).and_then(Value::as_f64) {
-        Some(v) => Ok(v),
-        None => default.ok_or_else(|| format!("missing number: {key}")),
+    match args.get(key) {
+        None | Some(Value::Null) => default.ok_or_else(|| format!("missing number: {key}")),
+        Some(v) => v.as_f64().ok_or_else(|| format!("{key} must be a number")),
     }
 }
 
@@ -3737,7 +3744,10 @@ mod tests {
         assert!(err(&a).contains("tool must be a string"));
         for key in ["problem", "h", "element"] {
             let mut a = coax_c_study();
-            a[key] = json!("x");
+            a[key] = match key {
+                "h" => json!([0.1]),
+                _ => json!("x"),
+            };
             assert!(err(&a).contains("problem form"), "{key}");
         }
         let mut a = coax_c_study();
