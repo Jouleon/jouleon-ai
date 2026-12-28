@@ -180,6 +180,9 @@ pub(super) fn field2d_stray_field(args: &Value) -> Result<Value, String> {
     if !(f >= 0.0 && f.is_finite()) {
         return Err(format!("frequency {f} Hz: must be finite and >= 0"));
     }
+    if !(current > 0.0 && current.is_finite()) {
+        return Err(format!("current_peak {current} A: must be finite and > 0"));
+    }
     let from: Option<[f64; 2]> = read(args, "from")?;
     let to: Option<[f64; 2]> = read(args, "to")?;
     let victims: Vec<VictimArgs> = read(args, "victims")?.unwrap_or_default();

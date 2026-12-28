@@ -130,5 +130,6 @@ fn wrong_arguments_are_refused() {
     assert!(e(json!({ "line_points": 1 })).contains("line_points"));
     assert!(e(json!({ "victims": [{ "at": [0.01, 0.0] }] })).contains("go, back and length"));
     assert!(e(json!({ "frequency": -1.0 })).contains("frequency"));
+    assert!(e(json!({ "current_peak": 0.0 })).contains("current_peak"));
     assert!(e(json!({ "geometry": { "radius": 1e-3 } })).contains("distance"));
 }
