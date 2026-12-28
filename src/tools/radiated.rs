@@ -2,7 +2,9 @@
 //!
 //! Only mapping: [`jouleon_io::emc::analyse_radiated`] checks the input, the core calculates.
 
-use jouleon_core::emc::radiated::{AllowedCurrent, AntennaSetup, FieldStrength};
+use jouleon_core::emc::radiated::{
+    AllowedCurrent, AntennaSetup, FieldStrength, Site, MAX_LENGTH, MIN_HEIGHT, MIN_LENGTH,
+};
 use jouleon_core::emc::{LimitLine, LimitPoint};
 use jouleon_io::emc::{
     analyse_radiated, RadiatedSettings, RadiatedSource, MAX_CURRENT_POINTS, MAX_SETUPS, MAX_SOURCES,
@@ -18,7 +20,8 @@ pub(super) const DESCRIPTION: &str =
      small loop. For every source it gives the allowed current up to a limit (low = cautious), and with a \
      given current the field strength and the margins (limit - highest field, negative = above). No \
      schematic is needed. The current comes from the user, e.g. from a current probe: total of all \
-     conductors of the cable, RMS, the largest along it; never invent one, leave it out and give the \
+     conductors of the cable, RMS, the largest along it, read with 120 kHz bandwidth like the limits (a \
+     smaller bandwidth reads too low); never invent one, leave it out and give the \
      allowed current instead. Leave out height, route and far_end if they are not known: the result is then \
      a band over all cases. Without sources the project's own settings are used. Limits hold only at \
      their own distance and are never converted to another one, because 1 m is not far field. The \
@@ -36,7 +39,7 @@ fn default_rows() -> usize {
 
 fn setup_schema(what: &str) -> Value {
     json!({ "type": "object", "description": what, "properties": {
-        "distance": { "type": "number", "exclusiveMinimum": 0, "description": "Distance of the antenna in m, e.g. 1, 3 or 10" },
+        "distance": { "type": "number", "minimum": 0.5, "maximum": 30, "description": "Distance of the antenna in m, e.g. 1, 3 or 10" },
         "site": { "type": "string", "enum": ["bench", "test_site"], "description": "bench: equipment and cable over a metal table (UN R10, CISPR 25, 1 m); test_site: over a reflecting floor (3 m, 10 m)" }
     }, "required": ["distance", "site"] })
 }
@@ -63,9 +66,9 @@ pub(super) fn input_schema(project: Value) -> Value {
                 "items": { "type": "object", "properties": {
                     "name": { "type": "string", "description": "Unique name, e.g. DC input" },
                     "type": { "type": "string", "enum": ["cable", "loop"], "description": "cable: straight cable with common-mode current; loop: small loop with differential-mode current" },
-                    "length": positive("cable: length in m, at most 10"),
+                    "length": { "type": "number", "minimum": MIN_LENGTH, "maximum": MAX_LENGTH, "description": "cable: length in m" },
                     "area": positive("loop: area in m²"),
-                    "height": positive("Height above the floor or the bench plane in m; default 0.05 on a bench, 0.8 on a test site"),
+                    "height": { "type": "number", "minimum": MIN_HEIGHT, "maximum": 4, "description": "Height above the floor or the bench plane in m; default 0.05 on a bench, 0.8 on a test site" },
                     "route": { "type": "string", "enum": ["horizontal", "down"], "description": "cable on a test site: horizontal or hanging down to the floor; leave out if not known" },
                     "far_end": { "type": "string", "enum": ["low", "open", "matched"], "description": "cable: far end earthed or with a low impedance, open, or matched; leave out if not known" },
                     "current": {
@@ -110,6 +113,7 @@ pub(super) fn input_schema(project: Value) -> Value {
 #[serde(deny_unknown_fields)]
 struct LimitArgs {
     name: String,
+    #[serde(deserialize_with = "one_setup")]
     setup: AntennaSetup,
     quasi_peak: Option<Vec<LimitPoint>>,
     average: Option<Vec<LimitPoint>>,
@@ -119,13 +123,34 @@ struct LimitArgs {
 #[serde(deny_unknown_fields)]
 struct Args {
     sources: Option<Vec<Value>>,
-    setups: Option<Vec<AntennaSetup>>,
+    setups: Option<Vec<SetupArgs>>,
     limits: Option<Vec<String>>,
     #[serde(default)]
     own_limits: Vec<LimitArgs>,
     project: Option<Value>,
     #[serde(default = "default_rows")]
     max_rows: usize,
+}
+
+/// [`AntennaSetup`] without keys that would silently be ignored.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupArgs {
+    distance: f64,
+    site: Site,
+}
+
+impl From<SetupArgs> for AntennaSetup {
+    fn from(s: SetupArgs) -> Self {
+        Self {
+            distance: s.distance,
+            site: s.site,
+        }
+    }
+}
+
+fn one_setup<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AntennaSetup, D::Error> {
+    SetupArgs::deserialize(d).map(Into::into)
 }
 
 /// A source, without keys that would silently be ignored.
@@ -146,6 +171,14 @@ fn source(v: &Value) -> Result<RadiatedSource, String> {
             "sources: a {} has no \"{k}\"",
             kind.unwrap_or("source")
         ));
+    }
+    let current = o.get("current").and_then(Value::as_object);
+    if let Some(k) = current
+        .into_iter()
+        .flat_map(|c| c.keys())
+        .find(|k| !["detector", "f", "level"].contains(&k.as_str()))
+    {
+        return Err(format!("sources: a current has no \"{k}\""));
     }
     serde_json::from_value(v.clone()).map_err(|e| format!("sources: {e}"))
 }
@@ -230,7 +263,7 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
         (None, None) => return Err("give sources or a project with an estimate".into()),
     };
     if let Some(s) = a.setups {
-        settings.setups = s;
+        settings.setups = s.into_iter().map(Into::into).collect();
     }
     if let Some(l) = a.limits {
         settings.limits = l;

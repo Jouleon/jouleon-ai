@@ -137,6 +137,14 @@ fn bad_arguments_are_errors() {
         json!({ "name": "a", "type": "cable", "length": 1, "area": 1 })
     ))
     .contains("area"));
+    // A key with a typo is not silently ignored.
+    let typo = json!({ "f": [30e6], "level": [1.0], "detectors": "average" });
+    assert!(e(one(
+        json!({ "name": "a", "type": "cable", "length": 1, "current": typo })
+    ))
+    .contains("detectors"));
+    let setup = json!([{ "distance": 1, "site": "bench", "height": 1 }]);
+    assert!(e(json!({ "sources": sources(), "setups": setup })).contains("height"));
     assert!(e(one(json!({ "name": "a", "type": "wire", "length": 1 }))).contains("cable or loop"));
     assert!(e(one(json!({ "name": "a", "type": "cable" }))).contains("length"));
     assert!(e(json!({ "sources": sources(), "limits": ["x"] })).contains("x"));
