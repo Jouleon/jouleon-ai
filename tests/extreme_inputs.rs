@@ -30,8 +30,14 @@ fn mutated(case: &str, path: &[&str], value: Value) -> (String, Value) {
     (tool, input)
 }
 
-/// Runs the tool and expects an error within `limit`.
+/// Runs the tool and expects the error of a size guard, which names the limit it hit; another
+/// failure would not.
 fn rejected(case: &str, path: &[&str], value: Value) {
+    rejected_with(case, path, value, "limit");
+}
+
+/// Runs the tool and expects, quickly, an error that contains `expected`.
+fn rejected_with(case: &str, path: &[&str], value: Value, expected: &str) {
     let (tool, args) = mutated(case, path, value.clone());
     let start = Instant::now();
     let result = std::panic::catch_unwind(|| tools::call(&tool, &args));
@@ -40,9 +46,8 @@ fn rejected(case: &str, path: &[&str], value: Value) {
     let err = result
         .err()
         .unwrap_or_else(|| panic!("{case} {path:?} = {value}: expected a tool error"));
-    // Every size guard names the limit it hit; another failure would not.
     assert!(
-        err.contains("limit"),
+        err.contains(expected),
         "{case} {path:?} = {value}: unexpected error: {err}"
     );
     // Generous for slow CI runners; before the fix these took minutes or never returned.
@@ -106,15 +111,18 @@ fn coaxial_coil_extreme_length_is_an_error() {
 
 #[test]
 fn microstrip_extreme_aspect_ratio_is_an_error() {
-    rejected(
+    // jouleon-fem2d 3.1.3 refuses the ratio itself, before it counts mesh points.
+    rejected_with(
         "field2d/microstrip-c",
         &["geometry", "height"],
         1e300.into(),
+        "more than 200 times the width",
     );
-    rejected(
+    rejected_with(
         "field2d/microstrip-field-gauss",
         &["geometry", "width"],
         1e300.into(),
+        "times the height",
     );
 }
 
