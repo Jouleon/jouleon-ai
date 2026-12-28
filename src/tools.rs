@@ -1330,7 +1330,7 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         {
             call_tool(name, &*project_args(args, ctx)?)
         }
-        "radiated_emission" if args.get("sources").is_none_or(Value::is_null) => {
+        "radiated_emission" if radiated::needs_project(args) => {
             call_tool(name, &*project_args(args, ctx)?)
         }
         "controller_design" => match &ctx.project {
