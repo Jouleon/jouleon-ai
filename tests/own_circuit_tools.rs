@@ -164,6 +164,9 @@ fn wrong_settings_of_the_own_circuit_are_errors() {
     assert!(text.contains("T(M1), P(M1)"), "{text}");
     let text = e(json!({ "project": heated(short()), "junction_over_time": { "step": 1.0 } }));
     assert!(text.contains("step"), "{text}");
+    let start = json!({ "start": { "type": "ambient", "t": 50.0 } });
+    let text = e(json!({ "project": heated(short()), "junction_over_time": start }));
+    assert!(text.contains("start: unknown field t"), "{text}");
     let text = e(json!({ "project": heated(short()), "t_stop": -1.0 }));
     assert!(text.contains("t_stop"), "{text}");
 }
@@ -192,7 +195,7 @@ fn the_characteristic_of_a_core() {
                        "fringing": false, "t_core": 25.0, "i_max": 50.0 });
     let r = call(
         "nonlinear_characteristic",
-        &json!({ "core": core, "points": 51 }),
+        &json!({ "core": core.clone(), "points": 51 }),
     )
     .unwrap();
     let g = jouleon_library::find_magnetic_core("example-toroid").unwrap();
@@ -202,6 +205,13 @@ fn the_characteristic_of_a_core() {
     let mu_0 = 4e-7 * std::f64::consts::PI;
     let l = 400.0 * mu_0 * m.mu_r * g.a_e / g.l_e;
     close(num(&r["symbol"]["params"]["l"]), l, 1e-6);
+    let mut same = core.clone();
+    same["turns"] = json!(20.0);
+    let args = json!({ "core": same, "points": 51 });
+    assert_eq!(call("nonlinear_characteristic", &args).unwrap(), r);
+    same["turns"] = json!(20.5);
+    let text = call("nonlinear_characteristic", &json!({ "core": same })).unwrap_err();
+    assert!(text.contains("turns must be an integer"), "{text}");
     let of = |key: &str, k: usize| num(&r["table"][key][k]);
     close(of("l_incremental", 0), l, 5e-3);
     // Far above saturation only the flux of the winding in air grows.
@@ -286,4 +296,23 @@ fn wrong_characteristics_are_errors() {
     let args = json!({ "circuit": circuit, "t_stop": 1e-3, "dt_max": 1e-6 });
     let text = call("transient_simulate", &args).unwrap_err();
     assert!(text.contains("C1"), "{text}");
+    // Neither a misspelt key nor data at the wrong element is ignored.
+    let mut typo = knee.clone();
+    typo["isat"] = json!(10.0);
+    let element = |kind: &str, value: &str, x: f64, saturation: &Value| {
+        let mut e = json!({ "kind": kind, "name": "X1", "nodes": ["a", "0"] });
+        (e[value], e["saturation"]) = (json!(x), saturation.clone());
+        let source =
+            json!({ "kind": "voltage_source", "name": "V1", "nodes": ["a", "0"], "v": 1.0 });
+        let circuit = json!({ "elements": [source, e] });
+        let args = json!({ "circuit": circuit, "t_stop": 1e-3, "dt_max": 1e-6 });
+        call("transient_simulate", &args).unwrap_err()
+    };
+    let text = element("inductor", "l", 1e-5, &typo);
+    assert!(text.contains("saturation: unknown field isat"), "{text}");
+    let text = element("resistor", "r", 1.0, &knee);
+    assert!(
+        text.contains("saturation belongs to an element of the kind inductor"),
+        "{text}"
+    );
 }

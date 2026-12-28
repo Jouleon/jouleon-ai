@@ -312,6 +312,13 @@ fn netlist(args: &Value) -> Result<Netlist, String> {
         let (a, b) = (n.node(names[0]), n.node(names[1]));
         let f = |key: &str, d: Option<f64>| num(e, key, d).map_err(|err| format!("{at}: {err}"));
         let kind_name = string(e, "kind", &at)?;
+        for (key, owner) in [("saturation", "inductor"), ("bias", "capacitor")] {
+            if kind_name != owner && e.get(key).is_some_and(|v| !v.is_null()) {
+                return Err(format!(
+                    "{at}: {key} belongs to an element of the kind {owner}"
+                ));
+            }
+        }
         // Control nodes of the controlled elements, in the element's own key.
         let control = match kind_name {
             "vcvs" | "vccs" => Some(node_pair(&mut n, e, "control", &at)?),

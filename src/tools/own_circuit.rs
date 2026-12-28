@@ -8,8 +8,7 @@ use jouleon_core::circuit::ReactiveCurve;
 use jouleon_core::losses::AirGap;
 use jouleon_io::schematic::{inductor_from_core, SymbolData};
 use jouleon_io::{
-    simulate_circuit_document, CircuitAnalysisMode, CircuitProjectRun, JunctionOverTime,
-    JunctionStart, Study,
+    simulate_circuit_document, CircuitAnalysisMode, CircuitProjectRun, JunctionOverTime, Study,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -81,7 +80,7 @@ pub(super) fn losses_schema(project: Value) -> Value {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OverTime {
-    start: Option<JunctionStart>,
+    start: Option<Value>,
     update_interval: Option<f64>,
     c_sink: Option<f64>,
 }
@@ -137,7 +136,10 @@ pub(super) fn circuit_losses(args: &Value) -> Result<Value, String> {
     analysis.period = a.period.or(analysis.period);
     if let Some(j) = &a.junction_over_time {
         analysis.junction_over_time = Some(JunctionOverTime {
-            start: j.start.unwrap_or_default(),
+            start: (j.start.as_ref())
+                .map(|s| exactly(s, "start"))
+                .transpose()?
+                .unwrap_or_default(),
             update_interval: j.update_interval,
             c_sink: j.c_sink,
         });
@@ -309,7 +311,7 @@ pub(super) fn characteristic_schema() -> Value {
 struct CoreArgs {
     core: String,
     material: String,
-    turns: u32,
+    turns: f64,
     #[serde(default)]
     gap: f64,
     fringing: Option<bool>,
@@ -330,19 +332,43 @@ struct CharacteristicArgs {
     _points: Option<u64>,
 }
 
+/// `v` as a `T`, named `what` in errors. A key that `T` does not have is an error: the types of the project
+/// file ignore it.
+fn exactly<T: serde::de::DeserializeOwned + serde::Serialize>(
+    v: &Value,
+    what: &str,
+) -> Result<T, String> {
+    let x: T = serde_json::from_value(v.clone()).map_err(|e| format!("{what}: {e}"))?;
+    let known = serde_json::to_value(&x).map_err(|e| e.to_string())?;
+    match unknown_key(v, &known) {
+        Some(key) => Err(format!("{what}: unknown field {key}")),
+        None => Ok(x),
+    }
+}
+
+/// Path of the first key with a value in `given` that `known` does not have.
+fn unknown_key(given: &Value, known: &Value) -> Option<String> {
+    let given = given.as_object()?;
+    given
+        .iter()
+        .filter(|(_, v)| !v.is_null())
+        .find_map(|(k, v)| {
+            let Some(known) = known.get(k) else {
+                return Some(k.clone());
+            };
+            unknown_key(v, known).map(|rest| format!("{k}.{rest}"))
+        })
+}
+
 /// Inductor symbol data from its inductance `l` in H, start current `i0` in A and `saturation`.
 pub(super) fn inductor(l: f64, i0: f64, saturation: Option<&Value>) -> Result<SymbolData, String> {
-    let saturation = saturation
-        .map(|s| serde_json::from_value(s.clone()).map_err(|e| format!("saturation: {e}")))
-        .transpose()?;
+    let saturation = saturation.map(|s| exactly(s, "saturation")).transpose()?;
     Ok(SymbolData::Inductor { l, i0, saturation })
 }
 
 /// Capacitor symbol data from its capacitance `c` in F, start voltage `v0` in V and `bias`.
 pub(super) fn capacitor(c: f64, v0: f64, bias: Option<&Value>) -> Result<SymbolData, String> {
-    let bias = bias
-        .map(|b| serde_json::from_value(b.clone()).map_err(|e| format!("bias: {e}")))
-        .transpose()?;
+    let bias = bias.map(|b| exactly(b, "bias")).transpose()?;
     Ok(SymbolData::Capacitor { c, v0, bias })
 }
 
@@ -358,7 +384,12 @@ pub(super) fn nonlinear_characteristic(args: &Value) -> Result<Value, String> {
                 fringing: k.fringing.unwrap_or(true),
             };
             let t_core = k.t_core.unwrap_or(100.0);
-            let r = inductor_from_core(&k.core, &k.material, k.turns, &gap, t_core, k.i_max)
+            // JSON has one kind of number: 10.0 is the integer 10.
+            if !(k.turns >= 1.0 && k.turns <= f64::from(u32::MAX) && k.turns.fract() == 0.0) {
+                return Err(format!("turns must be an integer >= 1, got {}", k.turns));
+            }
+            let turns = k.turns as u32;
+            let r = inductor_from_core(&k.core, &k.material, turns, &gap, t_core, k.i_max)
                 .map_err(|e| e.to_string())?;
             SymbolData::Inductor {
                 l: r.l,
