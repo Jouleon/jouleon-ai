@@ -14,14 +14,15 @@ use jouleon_fem2d::templates::thermal::{
     MAX_THERMAL_REFINEMENT,
 };
 use jouleon_fem2d::thermal::{
-    eddy_heat_source, heat_flux_density, heat_flux_field_map, solve_electro_thermal, solve_thermal,
-    solve_thermal_axisymmetric, thermal_field_maps, BoundarySelection, ConductorMaterial,
-    ElectroThermalOptions, ElectroThermalProblem, ElectroThermalSolution, ThermalBoundary,
-    ThermalCondition, ThermalGeometry, ThermalProblem, ThermalSolution,
+    eddy_heat_source, heat_flux_density, heat_flux_field_map, solve_electro_thermal_observed,
+    solve_thermal_axisymmetric_observed, solve_thermal_observed, thermal_field_maps,
+    BoundarySelection, ConductorMaterial, ElectroThermalOptions, ElectroThermalProblem,
+    ElectroThermalSolution, ThermalBoundary, ThermalCondition, ThermalGeometry, ThermalProblem,
+    ThermalSolution,
 };
 use jouleon_fem2d::thermal_transient::{
-    solve_thermal_transient, InitialTemperature, ThermalIntegration, TransientThermalOptions,
-    TransientThermalProblem,
+    solve_thermal_transient_observed, InitialTemperature, ThermalIntegration,
+    TransientThermalOptions, TransientThermalProblem,
 };
 use jouleon_fem2d::{MaterialId, Mesh, ModelKind, Point2, RegionId};
 use serde_json::{json, Value};
@@ -31,7 +32,7 @@ use super::fem_input::{
 };
 use super::field2d::{map_option_properties, map_options, maps_json};
 use super::mission::decimated_indices;
-use super::num;
+use super::{cancel, num};
 
 /// Largest number of transient F6 steps (count).
 const MAX_TRANSIENT_STEPS: usize = 100_000;
@@ -528,14 +529,14 @@ fn template_run(template: &str, args: &Value, pts: &[Point2]) -> Result<Value, S
     let (solution, et) = match src {
         Source::Q(q) => {
             let qt = [(CONDUCTOR, q)];
-            let s = solve_thermal(&ThermalProblem {
+            let problem = ThermalProblem {
                 mesh: &mesh,
                 lambda: &model.lambda,
                 q: &qt,
                 q_triangle: None,
                 boundaries: &model.boundaries,
-            })
-            .map_err(fem)?;
+            };
+            let s = solve_thermal_observed(&problem, &mut cancel::observer()).map_err(fem)?;
             (s, None)
         }
         Source::Current { i_rms } => {
@@ -669,10 +670,15 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
     }
     let (solution, et) = match i_rms {
         None if axisymmetric => (
-            solve_thermal_axisymmetric(&th.problem(mesh, None)).map_err(fem)?,
+            solve_thermal_axisymmetric_observed(&th.problem(mesh, None), &mut cancel::observer())
+                .map_err(fem)?,
             None,
         ),
-        None => (solve_thermal(&th.problem(mesh, None)).map_err(fem)?, None),
+        None => (
+            solve_thermal_observed(&th.problem(mesh, None), &mut cancel::observer())
+                .map_err(fem)?,
+            None,
+        ),
         Some(i_rms) => {
             let coil = coil_name(&built, args)?;
             let eddy = built.eddy_problem(&coil, f).map_err(fem)?;
@@ -681,7 +687,7 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
                 let alpha = num(args, "alpha", Some(0.0))?;
                 let materials = conducting_materials(&built, alpha)?;
                 let cm: Vec<ConductorMaterial> = materials.iter().map(|(_, m)| *m).collect();
-                let e = solve_electro_thermal(
+                let e = solve_electro_thermal_observed(
                     &ElectroThermalProblem {
                         mesh,
                         lambda: &th.lambda,
@@ -695,6 +701,7 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
                         current_rms: i_rms,
                     },
                     &options(args)?,
+                    &mut cancel::observer(),
                 )
                 .map_err(fem)?;
                 let mut block = electro_thermal_json(&e, &materials, i_rms, f);
@@ -703,7 +710,9 @@ fn custom_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
             } else {
                 let sol = solve_eddy_current(&eddy).map_err(fem)?;
                 let q = eddy_heat_source(&eddy, &sol, i_rms).map_err(fem)?;
-                let s = solve_thermal(&th.problem(mesh, Some(&q))).map_err(fem)?;
+                let s =
+                    solve_thermal_observed(&th.problem(mesh, Some(&q)), &mut cancel::observer())
+                        .map_err(fem)?;
                 let block = json!({
                     "coil": coil,
                     "current_rms_a": i_rms,
@@ -967,9 +976,9 @@ fn msh_run(args: &Value, pts: &[Point2]) -> Result<Value, String> {
         boundaries: &boundaries,
     };
     let solution = if axisymmetric {
-        solve_thermal_axisymmetric(&problem)
+        solve_thermal_axisymmetric_observed(&problem, &mut cancel::observer())
     } else {
-        solve_thermal(&problem)
+        solve_thermal_observed(&problem, &mut cancel::observer())
     }
     .map_err(fem)?;
     let mut out = result_json(
@@ -1028,7 +1037,7 @@ fn msh_transient(
         }
     };
     let max_points = super::mission::count(tr, "max_points", 200, 100_000)?.max(4);
-    let r = solve_thermal_transient(
+    let r = solve_thermal_transient_observed(
         problem,
         &TransientThermalOptions {
             dt: num(tr, "dt", None).map_err(|_| "transient: missing number: dt (s)")?,
@@ -1036,6 +1045,7 @@ fn msh_transient(
             method,
             snapshot_every: 0,
         },
+        &mut cancel::observer(),
     )
     .map_err(fem)?;
     let mut series: Vec<&[f64]> = vec![&r.t_max_c];
@@ -1113,6 +1123,9 @@ mod tests {
     use super::*;
     use crate::tools::call;
     use jouleon_fem2d::custom::CustomModel;
+    use jouleon_fem2d::thermal::{
+        solve_electro_thermal, solve_thermal, solve_thermal_axisymmetric,
+    };
 
     /// Custom model of a wall between two fixed temperatures (planar slab x in [0, 10 mm] or
     /// axisymmetric hollow cylinder r in [10, 30 mm]), coarse mesh.

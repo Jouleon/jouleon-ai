@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use jouleon_core::circuit::Control;
 use jouleon_core::emc::{ArtificialNetwork, DetectorKind, LimitLine, LimitPoint, Trace};
 use jouleon_io::emc::{
     analyse_emission, has_network, insert_network, EmcSettings, EmissionAnalysis, EmissionContext,
@@ -21,6 +20,7 @@ use jouleon_library::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::cancel;
 use super::edge::{
     device, device_notes, device_schema, drive_schema, known_keys, room, Choice, Drive,
 };
@@ -617,9 +617,12 @@ pub(super) fn conducted_emission(args: &Value) -> Result<Value, String> {
         return Err(format!("max_lines must be at most {MAX_LINES}"));
     }
     let case = Case::new(case)?;
-    let r = analyse_emission(&case.schematic, &case.emc, &case.context(), &mut |_| {
-        Control::Continue
-    })
+    let r = analyse_emission(
+        &case.schematic,
+        &case.emc,
+        &case.context(),
+        &mut cancel::observer(),
+    )
     .map_err(|e| e.to_string())?;
     let mut out = json!({
         "f_0": r.disturbance.f_0,

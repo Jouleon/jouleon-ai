@@ -6,7 +6,6 @@
 use jouleon_core::circuit::detailed::{
     DetailedResult, DeviceTrace, DoublePulseResult, EdgeFigures, GateDrive,
 };
-use jouleon_core::circuit::Control;
 use jouleon_io::detail::{
     gate_edges, look_closer, nearest_edge, DetailSettings, DeviceChoice, DoublePulseSetup, GateEdge,
 };
@@ -15,6 +14,8 @@ use jouleon_io::{simulate_schematic, CircuitAnalysis, CircuitController};
 use jouleon_library::{builtin_detailed_mosfets, find_detailed_mosfet, DetailedMosfet};
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+use super::cancel;
 
 pub(super) const DOUBLE_PULSE_DESCRIPTION: &str =
     "Double-pulse test of a MOSFET in a half bridge, calculated with a real device model: turn-on \
@@ -497,7 +498,7 @@ pub(super) fn switching_edge(args: &Value) -> Result<Value, String> {
         controller: a.controller,
         ..CircuitAnalysis::default()
     };
-    let run = simulate_schematic(&schematic, &analysis, &mut |_| Control::Continue)
+    let run = simulate_schematic(&schematic, &analysis, &mut cancel::observer())
         .map_err(|e| e.to_string())?;
     let (circuit, ideal) = (&run.netlist.circuit, &run.waveforms);
     let edges = gate_edges(circuit, ideal);
@@ -531,8 +532,7 @@ pub(super) fn switching_edge(args: &Value) -> Result<Value, String> {
             .map(Choice::device)
             .collect::<Result<_, String>>()?,
     };
-    let v =
-        look_closer(circuit, ideal, &d, &mut |_| Control::Continue).map_err(|e| e.to_string())?;
+    let v = look_closer(circuit, ideal, &d, &mut cancel::observer()).map_err(|e| e.to_string())?;
     let mut notes = v.notes;
     notes.extend(device_notes(
         [&d.device]

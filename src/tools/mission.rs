@@ -9,15 +9,15 @@
 
 use jouleon_core::circuit::waveform::decimate_min_max;
 use jouleon_core::mission::{
-    rainflow_hysteresis, rainflow_repeating, reversals_hysteresis, simulate_mission, Ambient,
-    Interpolation, LifetimeModel, LoadProfile, MissionOptions, RainflowCycle,
+    rainflow_hysteresis, rainflow_repeating, reversals_hysteresis, simulate_mission_observed,
+    Ambient, Interpolation, LifetimeModel, LoadProfile, MissionOptions, RainflowCycle,
 };
 use jouleon_core::thermal::{ThermalScheme, ThermalTransient};
 use serde_json::{json, Value};
 
 use super::{
-    array, cauer_arg, cauer_schema, core_error, foster_arg, foster_schema, num, project_arg,
-    project_schema,
+    array, cancel, cauer_arg, cauer_schema, core_error, foster_arg, foster_schema, num,
+    project_arg, project_schema,
 };
 
 /// Default number of returned points per time series (count).
@@ -194,7 +194,8 @@ pub(super) fn load_profile_simulate(args: &Value) -> Result<Value, String> {
         }
         lp.validate().map_err(|e| e.to_string())?;
     }
-    let m = jouleon_io::evaluate_mission(&doc).map_err(|e| e.to_string())?;
+    let m = jouleon_io::evaluate_mission_observed(&doc, &mut cancel::observer())
+        .map_err(|e| e.to_string())?;
     let r = &m.result;
     let devices: Vec<Value> = m
         .devices
@@ -412,11 +413,12 @@ pub(super) fn simulate_mission_tool(args: &Value) -> Result<Value, String> {
         ..MissionOptions::default()
     };
     // The loss is passed through from the profile: no loss model here.
-    let r = simulate_mission(
+    let r = simulate_mission_observed(
         &profile,
         &mut thermal,
         |_, op, _| Ok(vec![op[loss]]),
         &options,
+        &mut cancel::observer(),
     )
     .map_err(|e| core_error(e, &[]))?;
     let mut out = serde_json::to_value(&r).map_err(|e| format!("result: {e}"))?;

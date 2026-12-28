@@ -4,7 +4,6 @@
 //! Only mapping: [`jouleon_io::emc`] finds, designs and draws the filter, the core calculates it. The
 //! circuit and the limits are the arguments of `conducted_emission` ([`super::emission`]).
 
-use jouleon_core::circuit::Control;
 use jouleon_core::emc::{AttenuationPoint, FilterTerminations, SeriesImpedance};
 use jouleon_io::emc::{
     analyse_filter, propose_filter, trade_off, AssistantSettings, EmissionAnalysis, FilterAnalysis,
@@ -14,6 +13,7 @@ use jouleon_library::builtin_choke_materials;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::cancel;
 use super::emission::{case_schema, losses, schematic_json, split, Case, PROJECT_IGNORED};
 
 pub(super) const RESPONSE_DESCRIPTION: &str =
@@ -359,9 +359,13 @@ pub(super) fn emc_filter_design(args: &Value) -> Result<Value, String> {
     );
     let x = AssistantSettings::deserialize(Value::Object(own)).map_err(message)?;
     let case = Case::new(case)?;
-    let p = propose_filter(&case.schematic, &case.emc, &case.context(), &x, &mut |_| {
-        Control::Continue
-    })
+    let p = propose_filter(
+        &case.schematic,
+        &case.emc,
+        &case.context(),
+        &x,
+        &mut cancel::observer(),
+    )
     .map_err(message)?;
     let mut notes = case.notes_on(Some(&p.after));
     notes.push(format!(
@@ -430,8 +434,8 @@ pub(super) fn emc_trade_off(args: &Value) -> Result<Value, String> {
         &case.emc,
         &case.context(),
         &x,
-        &mut |_| Control::Continue,
-        &mut |_, _| Control::Continue,
+        &mut cancel::observer(),
+        &mut |_, _| cancel::observer()(()),
     )
     .map_err(message)?;
     Ok(json!({

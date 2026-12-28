@@ -18,6 +18,7 @@ use jouleon_core::topology::{
 use serde_json::{json, Value};
 
 mod arguments;
+mod cancel;
 mod circuit;
 pub(crate) mod controller;
 mod custom2d;
@@ -47,6 +48,8 @@ mod topology;
 mod transformer;
 mod transient2d;
 mod workspace;
+
+pub use cancel::cancellable;
 
 pub(crate) use schematic::controller_json;
 
@@ -1321,6 +1324,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
 /// Besides the errors of the tool: an argument that the input schema does not name, or a value
 /// of another type than it states.
 pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, String> {
+    cancel::check()?;
     arguments::check(name, args)?;
     match name {
         "list_components" => Ok(list_components(&ctx.components)),
@@ -1628,8 +1632,9 @@ fn validate_project(args: &Value) -> Result<Value, String> {
 
 fn evaluate_project(args: &Value) -> Result<Value, String> {
     let p = project_arg(args)?;
-    let r = jouleon_io::evaluate_document(&p).map_err(|e| e.to_string())?;
-    Ok(project_result_json(&r))
+    let e = jouleon_io::evaluate_document_with_waveforms_observed(&p, &mut cancel::observer())
+        .map_err(|e| e.to_string())?;
+    Ok(project_result_json(&e.result))
 }
 
 /// The JSON of an `evaluate_project` result (shared with `optimize_design`'s prediction).
@@ -2371,7 +2376,7 @@ fn field2d_capacitance(args: &Value) -> Result<Value, String> {
                 fineness,
             )
             .map_err(fem)?
-            .solve_refined(refinement)
+            .solve_refined_observed(refinement, &mut cancel::observer())
             .map_err(fem)?;
             return Ok(json!({
                 "c_matrix_f_per_m": [[r.c_f_per_m]],
@@ -2594,9 +2599,11 @@ fn field2d_extract_rl(args: &Value) -> Result<Value, String> {
         let results = frequencies
             .iter()
             .map(|&f| {
+                cancel::check()?;
                 // With points: the same solve also gives the field of 1 A (peak) there.
                 let (r, probes) = if pts.is_empty() {
-                    (model.solve(f, refinement).map_err(fem)?, Vec::new())
+                    let r = model.solve_observed(f, refinement, &mut cancel::observer());
+                    (r.map_err(fem)?, Vec::new())
                 } else {
                     model
                         .solve_with_probe(f, refinement, 1.0, &pts)

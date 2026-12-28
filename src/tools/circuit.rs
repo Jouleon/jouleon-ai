@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 
 use jouleon_core::circuit::templates::{
-    simulate_periodic, B6Template, BidirectionalCllTemplate, BoostTemplate, BuckLoad, BuckTemplate,
-    CllcTemplate, DabTemplate, FlybackTemplate, FullBridgeTemplate, HalfBridgeTemplate,
-    JunctionTemperature, PeriodicResult, PeriodicTemplate, PushPullTemplate, SignalStats,
-    TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
+    simulate_periodic_observed, B6Template, BidirectionalCllTemplate, BoostTemplate, BuckLoad,
+    BuckTemplate, CllcTemplate, DabTemplate, FlybackTemplate, FullBridgeTemplate,
+    HalfBridgeTemplate, JunctionTemperature, PeriodicResult, PeriodicTemplate, PushPullTemplate,
+    SignalStats, TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
 };
 use jouleon_core::circuit::{
     Circuit, ElementKind, NodeId, OpAmpModel, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
@@ -20,7 +20,9 @@ use jouleon_core::circuit::{
 use jouleon_core::coupling::FixedPointOptions;
 use serde_json::{json, Map, Value};
 
-use super::{b6_device, core_error, num, ResultWarnings, B6_DEVICE_NAMES, MAX_SAMPLE_VALUES};
+use super::{
+    b6_device, cancel, core_error, num, ResultWarnings, B6_DEVICE_NAMES, MAX_SAMPLE_VALUES,
+};
 use jouleon_core::circuit::waveform::{decimate_min_max, ringdown};
 
 /// Largest number of circuit elements of one `transient_simulate` call (count).
@@ -612,7 +614,7 @@ fn run_transient(
         Some(run) => run(&net.circuit, &opts, x0.as_deref()).map(|(r, c)| (r, Some(c)))?,
         None => (
             net.circuit
-                .switching_transient(&opts, x0.as_deref())
+                .switching_transient_observed(&opts, x0.as_deref(), &mut cancel::observer())
                 .map_err(|e| core_error(e, &[]))?,
             None,
         ),
@@ -944,7 +946,8 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
             };
             let names = ["high_side", "low_side"];
             let jt = tj.clone().unwrap_or(JunctionTemperature::Fixed(25.0));
-            let r = simulate_periodic(&t, &jt, &opts).map_err(|e| pss_error(e, &names))?;
+            let r = simulate_periodic_observed(&t, &jt, &opts, &mut cancel::observer())
+                .map_err(|e| pss_error(e, &names))?;
             let mut out = leg_result(template, &r, tj.is_some())?;
             if let Some(ind) = &inductor {
                 let t_a = num(args, "t_ambient", Some(25.0))?;
@@ -996,8 +999,8 @@ pub(super) fn periodic_steady_state(args: &Value) -> Result<Value, String> {
                 igbt,
                 diode,
             });
-            let r =
-                simulate_periodic(&t, &tj, &opts).map_err(|e| pss_error(e, &B6_DEVICE_NAMES))?;
+            let r = simulate_periodic_observed(&t, &tj, &opts, &mut cancel::observer())
+                .map_err(|e| pss_error(e, &B6_DEVICE_NAMES))?;
             b6_result(&r)
         }
         other => Err(format!("unknown template {other:?}")),
@@ -1140,8 +1143,13 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
     };
     // Tolerances the template reaches reliably (core recommendation), unless given.
     let opts = periodic_overrides(args, t.recommended_options(opts.mode, opts.h_max))?;
-    let r = simulate_periodic(&t, &JunctionTemperature::Fixed(t_j), &opts)
-        .map_err(|e| pss_error(e, &[]))?;
+    let r = simulate_periodic_observed(
+        &t,
+        &JunctionTemperature::Fixed(t_j),
+        &opts,
+        &mut cancel::observer(),
+    )
+    .map_err(|e| pss_error(e, &[]))?;
     let mut signals = Map::new();
     for e in &r.template.circuit.elements {
         if let Some(s) = r.current_stats(&e.name) {
@@ -1396,6 +1404,7 @@ fn b6_result(r: &PeriodicResult) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::tools::call;
+    use jouleon_core::circuit::templates::simulate_periodic;
     use jouleon_core::losses::MosfetParams;
 
     /// A change of valid arguments that makes them invalid.

@@ -5,7 +5,7 @@
 //! SPICE netlist are `jouleon_io::schematic`; the simulation is the `transient_simulate` path
 //! (`jouleon_core::circuit::Circuit::switching_transient`) on the extracted circuit.
 
-use jouleon_core::circuit::{Circuit, Control, ElementKind, NodeId};
+use jouleon_core::circuit::{Circuit, ElementKind, NodeId};
 use jouleon_io::schematic::{
     Diagnostic, GridPoint, Rotation, Schematic, SchematicNetlist, Symbol, SymbolData, Wire,
 };
@@ -14,7 +14,7 @@ use jouleon_io::{
 };
 use serde_json::{json, Value};
 
-use super::{circuit, controller::steps_json};
+use super::{cancel, circuit, controller::steps_json};
 
 /// Description of `schematic_create`.
 pub(super) const CREATE_DESCRIPTION: &str = "Create a new schematic from scratch: a circuit \
@@ -424,9 +424,8 @@ pub(super) fn schematic_simulate(args: &Value) -> Result<Value, String> {
             args,
             probes,
             Some(&|_, opts, x0| {
-                let (r, trace) =
-                    simulate_controlled(&s, &n, &c, opts, x0, &mut |_| Control::Continue)
-                        .map_err(|e| e.to_string())?;
+                let (r, trace) = simulate_controlled(&s, &n, &c, opts, x0, &mut cancel::observer())
+                    .map_err(|e| e.to_string())?;
                 Ok((r, controller_json(&s, &c, &trace, MAX_CONTROLLER_VALUES)))
             }),
         )?,

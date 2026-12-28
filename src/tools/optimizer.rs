@@ -15,6 +15,7 @@ use jouleon_surrogate::{
 };
 use serde_json::{json, Value};
 
+use super::cancel;
 use super::mission::count;
 use super::{project_arg, project_result_json, project_schema};
 
@@ -197,10 +198,8 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
                     .map_err(|e| format!("outputs must be a list of output keys: {e}"))?,
             ),
         };
-        let run = jouleon_io::sweep_run(&doc, &settings, points, spacing, &mut |_| {
-            jouleon_core::circuit::Control::Continue
-        })
-        .map_err(|e| e.to_string())?;
+        let run = jouleon_io::sweep_run(&doc, &settings, points, spacing, &mut cancel::observer())
+            .map_err(|e| e.to_string())?;
         // Selected outputs (in the run's order); an unknown key is an error.
         let selected: Vec<usize> = match &wanted {
             None => Vec::new(),
@@ -264,10 +263,9 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
     }
     let max_history = count(args, "max_history", 0, MAX_HISTORY)?;
     if let Some(options) = surrogate {
-        let run = jouleon_io::surrogate_optimize(&doc, &settings, &options, &mut |_| {
-            jouleon_core::circuit::Control::Continue
-        })
-        .map_err(|e| e.to_string())?;
+        let run =
+            jouleon_io::surrogate_optimize(&doc, &settings, &options, &mut cancel::observer())
+                .map_err(|e| e.to_string())?;
         let r = &run.result;
         let mut out = proposal_json(
             &doc,
@@ -305,7 +303,8 @@ pub(super) fn optimize_design(args: &Value) -> Result<Value, String> {
         });
         return Ok(out);
     }
-    let o = jouleon_io::optimize(&doc, &settings).map_err(|e| e.to_string())?;
+    let o = jouleon_io::optimize_observed(&doc, &settings, &mut cancel::observer())
+        .map_err(|e| e.to_string())?;
     let r = &o.result;
     proposal_json(
         &doc,
