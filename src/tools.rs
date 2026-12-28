@@ -36,6 +36,7 @@ mod optimizer;
 mod passives;
 mod plecs;
 mod probe;
+mod radiated;
 mod schematic;
 mod signals;
 pub(crate) mod sketch;
@@ -138,6 +139,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "conducted_emission",
             description: emission::DESCRIPTION,
             input_schema: emission::input_schema(&schematic::schematic_schema(), project_schema()),
+        },
+        ToolSpec {
+            name: "radiated_emission",
+            description: radiated::DESCRIPTION,
+            input_schema: radiated::input_schema(project_schema()),
         },
         ToolSpec {
             name: "emc_filter_response",
@@ -1324,6 +1330,9 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         {
             call_tool(name, &*project_args(args, ctx)?)
         }
+        "radiated_emission" if args.get("sources").is_none_or(Value::is_null) => {
+            call_tool(name, &*project_args(args, ctx)?)
+        }
         "controller_design" => match &ctx.project {
             Some(p) => call_tool(name, &controller::with_times_of(args, p)),
             None => call_tool(name, args),
@@ -1397,6 +1406,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "signal_analysis" => signals::signal_analysis(args),
         "field2d_stray_field" => stray2d::field2d_stray_field(args),
         "conducted_emission" => emission::conducted_emission(args),
+        "radiated_emission" => radiated::radiated_emission(args),
         "emc_filter_response" => emc_filter::emc_filter_response(args),
         "emc_filter_design" => emc_filter::emc_filter_design(args),
         "emc_trade_off" => emc_filter::emc_trade_off(args),

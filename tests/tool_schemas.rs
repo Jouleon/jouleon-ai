@@ -27,10 +27,11 @@ const TYPES: &[&str] = &[
 /// `/`, `·` or `*` and optional exponents (`²`, `³`, `^n`), e.g. `K/W`, `J/K`, `S/m`, `W/m²`.
 /// `°C` is for absolute temperatures, `K` for temperature differences, `°` for a phase margin
 /// (3.7.0; the unit of every textbook and datasheet, accepted for use with the SI), `dBµV` for the
-/// level of a disturbance voltage (3.14.0; the unit of every EMC standard).
+/// level of a disturbance voltage (3.14.0; the unit of every EMC standard) and `dBµA` for that of a
+/// current (3.17.0).
 const UNIT_ATOMS: &[&str] = &[
     "V", "A", "W", "Ω", "H", "F", "J", "s", "Hz", "K", "°C", "S", "m", "kg", "C", "T", "Wb", "N",
-    "Pa", "°", "dB", "dBµV",
+    "Pa", "°", "dB", "dBµV", "dBµA",
 ];
 
 /// Words that mark a number as dimensionless. `1` is the SI notation for a dimensionless
