@@ -4,6 +4,20 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.17.0] - 2026-12-28
+
+### Added
+
+- Tool `radiated_emission` (jouleon/jouleon#453): estimate of the field strength of cables and small loops
+  at 1 m, 3 m and 10 m from 30 MHz to 300 MHz, the allowed current up to a limit and, with a given
+  current, the margins.
+
+### Changed
+
+- The type `ProjectDocument` in the API is that of jouleon-io 9 (project format 18).
+- Pin jouleon-core 3.11.0, jouleon-library 3.8.0, jouleon-fem2d 3.1.1, jouleon-io 9.0.0 and
+  jouleon-vcs 3.1.7.
+
 ## [3.16.0] - 2026-12-28
 
 ### Added
