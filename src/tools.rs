@@ -1065,6 +1065,11 @@ fn base_specs() -> Vec<ToolSpec> {
             input_schema: field2d::field_map_schema(),
         },
         ToolSpec {
+            name: "field2d_stray_field",
+            description: stray2d::DESCRIPTION,
+            input_schema: stray2d::input_schema(),
+        },
+        ToolSpec {
             name: "field2d_thermal",
             description: thermal2d::DESCRIPTION,
             input_schema: thermal2d::input_schema(),

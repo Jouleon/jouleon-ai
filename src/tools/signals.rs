@@ -232,8 +232,10 @@ pub(super) fn signal_analysis(args: &Value) -> Result<Value, String> {
             }
         }
         let phases: Vec<MainsPhase> = samples
-            .chunks_exact(2)
-            .map(|s| MainsPhase { v: &s[0], i: &s[1] })
+            .as_chunks()
+            .0
+            .iter()
+            .map(|[v, i]| MainsPhase { v, i })
             .collect();
         let settings = MainsSettings {
             range,

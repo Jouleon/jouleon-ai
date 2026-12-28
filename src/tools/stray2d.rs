@@ -3,12 +3,9 @@
 //!
 //! Only mapping: field, distance and induced voltage come from [`jouleon_fem2d::stray`].
 
-use jouleon_fem2d::axisymmetric::axisymmetric_flux_function;
-use jouleon_fem2d::eddy::solve_eddy_current;
-use jouleon_fem2d::magnetostatics::vector_potential;
 use jouleon_fem2d::stray::{BelowFrom, Induced, StrayField, VictimLoop};
 use jouleon_fem2d::templates::coaxial_coils;
-use jouleon_fem2d::{ModelKind, Point2};
+use jouleon_fem2d::Point2;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -123,8 +120,8 @@ fn fem(e: jouleon_core::Error) -> String {
     e.to_string()
 }
 
-/// The solved field, and whether the model is axisymmetric.
-fn field(args: &Value, f: f64, current: f64) -> Result<(StrayField, bool), String> {
+/// The solved field.
+fn field(args: &Value, f: f64, current: f64) -> Result<StrayField, String> {
     let template = args.get("template").and_then(Value::as_str);
     let levels = |default: u32| match args.get("refinement") {
         None | Some(Value::Null) => Ok(default),
@@ -133,46 +130,20 @@ fn field(args: &Value, f: f64, current: f64) -> Result<(StrayField, bool), Strin
     match template {
         Some(t @ ("two_wire" | "busbar_pair")) => {
             let model = eddy_model(t, args)?.ok_or("internal: not an eddy template")?;
-            let s = model.stray_field(f, levels(0)?, current).map_err(fem)?;
-            Ok((s, false))
+            model.stray_field(f, levels(0)?, current).map_err(fem)
         }
         Some("coaxial_coils") => {
             let levels = levels(1)?;
             let model = coaxial_coils(&coils_arg(args)?, num(args, "fineness", Some(1.0))?);
-            let s = model.and_then(|m| m.stray_field(f, levels, current));
-            Ok((s.map_err(fem)?, true))
+            let field = model.and_then(|m| m.stray_field(f, levels, current));
+            field.map_err(fem)
         }
         Some("custom") => {
-            let built = custom_model(args)?;
-            let names = built.coil_names();
             let coil: Option<String> = read(args, "coil")?;
-            let k = match &coil {
-                Some(name) => built.coil_index(name).map_err(fem)?,
-                None if names.is_empty() => {
-                    return Err("model: the model has no conductors".into());
-                }
-                None => 0,
-            };
-            let mut currents = vec![0.0; names.len()];
-            currents[k] = 1.0;
-            let mesh = built.mesh();
-            if matches!(built.kind(), ModelKind::Axisymmetric) {
-                let problem = built.axisymmetric_problem().map_err(fem)?;
-                let psi = axisymmetric_flux_function(&problem, &currents).map_err(fem)?;
-                let s = StrayField::axisymmetric(mesh.clone(), &psi, f, current).map_err(fem)?;
-                return Ok((s, true));
-            }
-            let s = if f == 0.0 {
-                let problem = built.magnetostatic_problem().map_err(fem)?;
-                let a = vector_potential(&problem, &currents).map_err(fem)?;
-                StrayField::magnetostatic(mesh.clone(), &a, current)
-            } else {
-                let problem = built.eddy_problem(&names[k], f).map_err(fem)?;
-                let a = solve_eddy_current(&problem).map_err(fem)?.a;
-                StrayField::new(mesh.clone(), a, f, current)
-            }
-            .map_err(fem)?;
-            Ok((s, false))
+            let built = custom_model(args)?;
+            built
+                .stray_field(coil.as_deref(), f, current)
+                .map_err(|e| format!("model: {e}"))
         }
         other => Err(format!(
             "unknown template: {other:?} (supported: {})",
@@ -182,8 +153,8 @@ fn field(args: &Value, f: f64, current: f64) -> Result<(StrayField, bool), Strin
 }
 
 /// The voltage and the coupling of `v`.
-fn induced(field: &StrayField, v: &VictimArgs, axisymmetric: bool) -> Result<Induced, String> {
-    if axisymmetric {
+fn induced(field: &StrayField, v: &VictimArgs) -> Result<Induced, String> {
+    if field.is_axisymmetric() {
         let at = v.at.ok_or("give at = [r, z] in an axisymmetric model")?;
         if v.go.is_some() || v.back.is_some() || v.length.is_some() {
             return Err("go, back and length are for planar models".into());
@@ -229,7 +200,8 @@ pub(super) fn field2d_stray_field(args: &Value) -> Result<Value, String> {
     if victims.len() > MAX_VICTIMS {
         return Err(format!("at most {MAX_VICTIMS} victims"));
     }
-    let (field, axisymmetric) = field(args, f, current)?;
+    let field = field(args, f, current)?;
+    let axisymmetric = field.is_axisymmetric();
     let mut out = json!({
         "template": args["template"], "frequency_hz": f, "current_peak_a": current,
         "axisymmetric": axisymmetric,
@@ -264,7 +236,7 @@ pub(super) fn field2d_stray_field(args: &Value) -> Result<Value, String> {
         }
     }
     let results = victims.iter().enumerate().map(|(k, v)| {
-        let i = induced(&field, v, axisymmetric).map_err(|e| format!("victims[{k}]: {e}"))?;
+        let i = induced(&field, v).map_err(|e| format!("victims[{k}]: {e}"))?;
         Ok(json!({
             "name": v.name, "flux_linkage_wb": i.flux_linkage.norm(),
             "mutual_h": i.mutual.re, "voltage_v": i.voltage.norm(),
@@ -286,6 +258,12 @@ pub(super) fn field2d_stray_field(args: &Value) -> Result<Value, String> {
              arrangement falls faster with the distance, near ends and bends it differs, and a loop \
              whose plane is perpendicular to z has no flux here",
         );
+        if args["template"] == "custom" {
+            notes.push(
+                "a coil with a stranded conductor is solved without eddy currents, also in the parts \
+                 near it",
+            );
+        }
     }
     out["notes"] = json!(notes);
     Ok(out)
