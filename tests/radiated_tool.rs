@@ -2,7 +2,9 @@
 //! `jouleon-core` against closed forms and an independent calculation, jouleon/jouleon#453).
 
 use jouleon_ai::tools::{self, ToolContext};
-use jouleon_io::emc::{analyse_radiated, RadiatedSettings};
+use jouleon_core::circuit::Control;
+use jouleon_io::emc::{analyse_project_radiated, analyse_radiated, RadiatedSettings};
+use jouleon_io::{Project, Study};
 use serde_json::{json, Value};
 
 fn call(args: Value) -> Result<Value, String> {
@@ -127,10 +129,70 @@ fn settings_of_the_project() {
     );
 }
 
+/// Currents from the circuit of the project are those of `jouleon_io::emc` (checked there against ngspice).
+#[test]
+fn currents_from_the_circuit() {
+    let p: Value =
+        serde_json::from_str(include_str!("shared/jouleon-io/data/v18_radiated.jouleon")).unwrap();
+    let sources = json!([
+        { "name": "DC input", "type": "cable", "length": 0.5, "circuit": { "from": "supply_cable" } },
+        { "name": "Loop", "type": "loop", "area": 1e-4,
+          "circuit": { "from": "element", "element": "C2" } }
+    ]);
+    let args = json!({ "sources": sources, "limits": ["un-r10-component-1m"],
+                       "setups": [{ "distance": 1, "site": "bench" }], "max_rows": 100 });
+    let e = call(args.clone()).unwrap_err();
+    assert!(e.contains("needs a project"), "{e}");
+    let ctx = ToolContext {
+        project: Some(p.clone()),
+        ..ToolContext::default()
+    };
+    let r = tools::call_with("radiated_emission", &args, &ctx).unwrap();
+
+    let project = Project::from_json(&p.to_string()).unwrap();
+    let Study::Circuit { analysis, .. } = &project.study else {
+        unreachable!()
+    };
+    let mut emc = analysis.emc.clone().unwrap();
+    emc.radiated = Some(serde_json::from_value(args_of_settings(&args)).unwrap());
+    let want = analyse_project_radiated(&project, Some(&emc), &mut |_| Control::Continue).unwrap();
+    for (s, w) in r["setups"][0]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&want.setups[0].sources)
+    {
+        let c = w.calculated.as_ref().unwrap();
+        let rows = s["calculated_current"].as_array().unwrap();
+        assert!(rows.len() > 20 && rows.len() <= 100, "{}", rows.len());
+        for row in rows {
+            let k = c.f.iter().position(|f| *f == num(&row["f"])).unwrap();
+            assert_eq!(num(&row["peak"]), c.readings.peak[k]);
+            assert_eq!(num(&row["quasi_peak"]), c.readings.quasi_peak[k]);
+            assert_eq!(num(&row["average"]), c.readings.average[k]);
+        }
+        assert!(!s["average_field"].as_array().unwrap().is_empty());
+        assert_eq!(s["margins"].as_array().unwrap().len(), w.margins.len());
+        assert!(!w.margins.is_empty());
+        for (m, w) in s["margins"].as_array().unwrap().iter().zip(&w.margins) {
+            assert_eq!(num(&m["worst"][0]["margin"]), w.worst[0].margin);
+        }
+    }
+    for n in want.notes.iter().map(ToString::to_string) {
+        assert!(r["notes"].as_array().unwrap().contains(&json!(n)), "{n}");
+    }
+}
+
+/// The part of the arguments that is `RadiatedSettings`.
+fn args_of_settings(args: &Value) -> Value {
+    json!({ "sources": args["sources"], "limits": args["limits"], "setups": args["setups"] })
+}
+
 #[test]
 fn bad_arguments_are_errors() {
     let e = |a: Value| call(a).unwrap_err();
     assert!(e(json!({})).contains("sources"));
+    assert!(e(json!({ "sources": null })).contains("give sources"));
     assert!(e(json!({ "sources": sources(), "distance": 1 })).contains("distance"));
     let one = |v: Value| json!({ "sources": [v] });
     assert!(e(one(
@@ -143,6 +205,11 @@ fn bad_arguments_are_errors() {
         json!({ "name": "a", "type": "cable", "length": 1, "current": typo })
     ))
     .contains("detectors"));
+    let typo = json!({ "from": "supply_cable", "element": "C1" });
+    assert!(e(one(
+        json!({ "name": "a", "type": "cable", "length": 1, "circuit": typo })
+    ))
+    .contains("element"));
     let setup = json!([{ "distance": 1, "site": "bench", "height": 1 }]);
     assert!(e(json!({ "sources": sources(), "setups": setup })).contains("height"));
     assert!(e(one(json!({ "name": "a", "type": "wire", "length": 1 }))).contains("cable or loop"));

@@ -1,0 +1,632 @@
+{
+  "format_version": 18,
+  "name": "Half bridge at an artificial network",
+  "units": "si",
+  "parts": [],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 25.0,
+    "devices": []
+  },
+  "study": {
+    "type": "circuit",
+    "schematic": {
+      "title": "Half bridge at an artificial network (400 V, 15 A, 100 kHz)",
+      "symbols": [
+        {
+          "name": "V1",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 400.0
+              }
+            }
+          },
+          "position": {
+            "x": -14,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R1",
+          "kind": "resistor",
+          "params": {
+            "r": 1.0
+          },
+          "position": {
+            "x": -8,
+            "y": -2
+          },
+          "rotation": 90,
+          "mirror": false
+        },
+        {
+          "name": "LISN1",
+          "kind": "lisn",
+          "params": {
+            "l": 5e-06,
+            "c_supply": 1e-06,
+            "c_couple": 1e-07,
+            "r_measure": 50.0,
+            "r_bleed": 1000000.0
+          },
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C1",
+          "kind": "capacitor",
+          "params": {
+            "c": 1e-05,
+            "v0": 392.0
+          },
+          "position": {
+            "x": 9,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.005,
+            "esl": 2e-08
+          }
+        },
+        {
+          "name": "C2",
+          "kind": "capacitor",
+          "params": {
+            "c": 1e-06,
+            "v0": 392.0
+          },
+          "position": {
+            "x": 13,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.02,
+            "esl": 1e-08
+          }
+        },
+        {
+          "name": "C3",
+          "kind": "capacitor",
+          "params": {
+            "c": 4.7e-09,
+            "v0": 196.0
+          },
+          "position": {
+            "x": 17,
+            "y": -3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C4",
+          "kind": "capacitor",
+          "params": {
+            "c": 4.7e-09,
+            "v0": 196.0
+          },
+          "position": {
+            "x": 17,
+            "y": 3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Q1",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.04,
+            "r_off": 100000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 2e-07,
+              "complementary": false
+            },
+            "body_diode": {
+              "r_on": 0.02,
+              "v_f0": 2.5
+            }
+          },
+          "position": {
+            "x": 24,
+            "y": -3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Q2",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.04,
+            "r_off": 100000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 2e-07,
+              "complementary": true
+            },
+            "body_diode": {
+              "r_on": 0.02,
+              "v_f0": 2.5
+            }
+          },
+          "position": {
+            "x": 24,
+            "y": 3
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "c_case": 1e-10
+          }
+        },
+        {
+          "name": "I1",
+          "kind": "current_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 15.0
+              }
+            }
+          },
+          "position": {
+            "x": 30,
+            "y": 3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 0,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 19,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "sw"
+          },
+          "position": {
+            "x": 28,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": -14,
+              "y": -2
+            },
+            {
+              "x": -10,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -6,
+              "y": -2
+            },
+            {
+              "x": -3,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -14,
+              "y": 2
+            },
+            {
+              "x": -3,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 4
+            },
+            {
+              "x": 0,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 3,
+              "y": -2
+            },
+            {
+              "x": 5,
+              "y": -2
+            },
+            {
+              "x": 5,
+              "y": -6
+            },
+            {
+              "x": 24,
+              "y": -6
+            },
+            {
+              "x": 24,
+              "y": -5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 3,
+              "y": 2
+            },
+            {
+              "x": 5,
+              "y": 2
+            },
+            {
+              "x": 5,
+              "y": 6
+            },
+            {
+              "x": 30,
+              "y": 6
+            },
+            {
+              "x": 30,
+              "y": 5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 9,
+              "y": -6
+            },
+            {
+              "x": 9,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 9,
+              "y": 2
+            },
+            {
+              "x": 9,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 13,
+              "y": -6
+            },
+            {
+              "x": 13,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 13,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": -6
+            },
+            {
+              "x": 17,
+              "y": -5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": 5
+            },
+            {
+              "x": 17,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": -1
+            },
+            {
+              "x": 17,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": 0
+            },
+            {
+              "x": 19,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": -1
+            },
+            {
+              "x": 24,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": 0
+            },
+            {
+              "x": 30,
+              "y": 0
+            },
+            {
+              "x": 30,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": 5
+            },
+            {
+              "x": 24,
+              "y": 6
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 9,
+          "y": -6
+        },
+        {
+          "x": 13,
+          "y": -6
+        },
+        {
+          "x": 17,
+          "y": -6
+        },
+        {
+          "x": 9,
+          "y": 6
+        },
+        {
+          "x": 13,
+          "y": 6
+        },
+        {
+          "x": 17,
+          "y": 6
+        },
+        {
+          "x": 24,
+          "y": 6
+        },
+        {
+          "x": 17,
+          "y": 0
+        },
+        {
+          "x": 24,
+          "y": 0
+        }
+      ]
+    },
+    "analysis": {
+      "mode": "transient",
+      "t_stop": 0.0001,
+      "h_max": 1e-07,
+      "dc_start": false,
+      "emc": {
+        "limits": [
+          "cispr11-group1-class-a"
+        ],
+        "edges": {
+          "t_dead": 0.0,
+          "t_j": 25.0,
+          "l_stray": 0.0,
+          "drive": {
+            "v_on": 15.0,
+            "v_off": -4.0,
+            "r_g_on": 10.0,
+            "r_g_off": 10.0,
+            "t_edge": 5e-09
+          },
+          "device": {
+            "id": "example-emc-sic-1200v",
+            "description": "Generic 40 mΩ SiC MOSFET of the ngspice comparison (example values)",
+            "v_ds_max": 1200.0,
+            "transfer": [
+              {
+                "v_gs": 8.0,
+                "i_d": 34.797276808771734
+              },
+              {
+                "v_gs": 11.0,
+                "i_d": 105.4856178570068
+              }
+            ],
+            "alpha": 1.6,
+            "v_th_tc": -0.008,
+            "mobility_exp": 0.5,
+            "lambda": 0.003,
+            "dibl": 0.0,
+            "v_gs_on": 15.0,
+            "r_ds_on_25": 0.04,
+            "r_ds_on_tc": 0.005,
+            "capacitances": [
+              {
+                "v_ds": 0.0,
+                "c_iss": 2.4e-09,
+                "c_oss": 1.9e-09,
+                "c_rss": 4e-10
+              },
+              {
+                "v_ds": 60.0,
+                "c_iss": 2.02e-09,
+                "c_oss": 7.1e-10,
+                "c_rss": 2e-11
+              },
+              {
+                "v_ds": 100.0,
+                "c_iss": 2.02e-09,
+                "c_oss": 1.7e-10,
+                "c_rss": 2e-11
+              }
+            ],
+            "r_g_int": 2.0,
+            "body": {
+              "v_f0": 2.5,
+              "v_f0_tc": -0.002,
+              "r_f": 0.02,
+              "r_f_tc": 0.0,
+              "recovery": {
+                "i_f": 30.0,
+                "di_dt": 2000000000.0,
+                "q_rr": 2.0531632121105185e-07,
+                "i_rm": 17.34602425096796
+              }
+            },
+            "package": {
+              "l_d": 3e-09,
+              "l_s": 5e-09,
+              "l_g": 4e-09,
+              "kelvin_source": true
+            },
+            "source": {
+              "kind": "example",
+              "note": ""
+            }
+          }
+        },
+        "settle_periods": 2,
+        "radiated": {
+          "sources": [
+            {
+              "name": "DC input",
+              "type": "cable",
+              "length": 0.5,
+              "current": {
+                "detector": "peak",
+                "f": [
+                  30000000.0,
+                  300000000.0
+                ],
+                "level": [
+                  20.0,
+                  10.0
+                ]
+              }
+            },
+            {
+              "name": "Commutation loop",
+              "type": "loop",
+              "area": 0.0001
+            }
+          ],
+          "setups": [
+            {
+              "distance": 1.0,
+              "site": "bench"
+            }
+          ],
+          "limits": [
+            "un-r10-component-1m"
+          ]
+        }
+      }
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

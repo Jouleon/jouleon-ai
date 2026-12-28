@@ -1,15 +1,17 @@
 //! `radiated_emission`: estimate of the field strength of cables and loops, compared with limits.
 //!
-//! Only mapping: [`jouleon_io::emc::analyse_radiated`] checks the input, the core calculates.
+//! Only mapping: [`jouleon_io::emc::analyse_project_radiated`] checks the input, the core calculates.
 
+use jouleon_core::circuit::Control;
 use jouleon_core::emc::radiated::{
     AllowedCurrent, AntennaSetup, FieldStrength, Site, MAX_LENGTH, MIN_HEIGHT, MIN_LENGTH,
 };
 use jouleon_core::emc::{LimitLine, LimitPoint};
 use jouleon_io::emc::{
-    analyse_radiated, RadiatedSettings, RadiatedSource, MAX_CURRENT_POINTS, MAX_SETUPS, MAX_SOURCES,
+    analyse_project_radiated, analyse_radiated, CalculatedCurrent, EmcSettings, RadiatedSettings,
+    RadiatedSource, MAX_CURRENT_POINTS, MAX_SETUPS, MAX_SOURCES,
 };
-use jouleon_io::{ProjectDocument, Study};
+use jouleon_io::{Project, ProjectDocument, Study};
 use jouleon_library::{builtin_radiated_limits, RadiatedLimit};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,7 +21,8 @@ pub(super) const DESCRIPTION: &str =
      component tests), 3 m or 10 m (test site) from the common-mode current of a cable or the current of a \
      small loop. For every source it gives the allowed current up to a limit (low = cautious), and with a \
      given current the field strength and the margins (limit - highest field, negative = above). No \
-     schematic is needed. The current comes from the user, e.g. from a current probe: total of all \
+     schematic is needed, unless `circuit` takes the current from that of the project; this needs its \
+     artificial network and real switching edges and can take minutes. Else the current comes from the user, e.g. from a current probe: total of all \
      conductors of the cable, RMS, the largest along it, read with 120 kHz bandwidth like the limits (a \
      smaller bandwidth reads too low); never invent one, leave it out and give the \
      allowed current instead. Leave out height, route and far_end if they are not known: the result is then \
@@ -80,6 +83,15 @@ pub(super) fn input_schema(project: Value) -> Value {
                             "level": { "type": "array", "minItems": 1, "maxItems": MAX_CURRENT_POINTS, "description": "One level per frequency; straight lines over log f between them", "items": { "type": "number", "description": "Current (RMS) in dBµA" } }
                         },
                         "required": ["f", "level"]
+                    },
+                    "circuit": {
+                        "type": "object",
+                        "description": "Instead of current: calculate it from the circuit of the project, as readings of a CISPR 16 receiver with 120 kHz",
+                        "properties": {
+                            "from": { "type": "string", "enum": ["supply_cable", "element"], "description": "supply_cable: common-mode current of the cable between the artificial network and the converter, for one source of type cable; element: current of a part, for a loop" },
+                            "element": { "type": "string", "description": "element: name of the part in the schematic, no switch or diode, e.g. the capacitor of the commutation loop" }
+                        },
+                        "required": ["from"]
                     }
                 }, "required": ["name", "type"] }
             },
@@ -162,7 +174,7 @@ fn source(v: &Value) -> Result<RadiatedSource, String> {
         Some("loop") => &["area"],
         _ => return Err("sources: type must be cable or loop".into()),
     };
-    let common = ["name", "type", "height", "current"];
+    let common = ["name", "type", "height", "current", "circuit"];
     if let Some(k) = o
         .keys()
         .find(|k| !common.contains(&k.as_str()) && !own.contains(&k.as_str()))
@@ -180,17 +192,40 @@ fn source(v: &Value) -> Result<RadiatedSource, String> {
     {
         return Err(format!("sources: a current has no \"{k}\""));
     }
+    let circuit = o.get("circuit").and_then(Value::as_object);
+    let element = circuit.is_some_and(|c| c.get("from").is_some_and(|f| f == "element"));
+    if let Some(k) = circuit
+        .into_iter()
+        .flat_map(|c| c.keys())
+        .find(|k| *k != "from" && !(element && *k == "element"))
+    {
+        return Err(format!("sources: this circuit has no \"{k}\""));
+    }
     serde_json::from_value(v.clone()).map_err(|e| format!("sources: {e}"))
 }
 
-/// The settings of the project in `p`.
-fn project_settings(p: &Value) -> Result<RadiatedSettings, String> {
+/// Whether `args` need the open project: no sources, or a current from its circuit.
+pub(super) fn needs_project(args: &Value) -> bool {
+    match args.get("sources") {
+        None | Some(Value::Null) => true,
+        Some(s) => s.as_array().is_some_and(|s| {
+            s.iter()
+                .any(|s| s.get("circuit").is_some_and(|c| !c.is_null()))
+        }),
+    }
+}
+
+fn read_project(p: &Value) -> Result<Project, String> {
     let doc = ProjectDocument::from_json(&p.to_string()).map_err(|e| e.to_string())?;
-    match doc.project.study {
-        Study::Circuit { analysis, .. } => analysis.emc.and_then(|e| e.radiated),
+    Ok(doc.project)
+}
+
+/// The EMC settings of `p`.
+fn emc_settings(p: &Project) -> Option<&EmcSettings> {
+    match &p.study {
+        Study::Circuit { analysis, .. } => analysis.emc.as_ref(),
         _ => None,
     }
-    .ok_or_else(|| "the project has no estimate of the radiated emission: give sources".into())
 }
 
 /// The row with the largest `weight` of each of `n` equal parts of the logarithmic frequency axis.
@@ -222,8 +257,19 @@ fn curve_rows(f: &[f64], low: &[f64], high: &[f64], n: usize) -> Value {
         .collect()
 }
 
+/// The rows of a calculated current with the highest peak readings.
+fn current_rows(c: &CalculatedCurrent, n: usize) -> Value {
+    let r = &c.readings;
+    let points = (0..c.f.len()).map(|k| [c.f[k], r.peak[k], r.quasi_peak[k], r.average[k]]);
+    rows(points.collect(), n, |p| p[0], |p| p[1])
+        .iter()
+        .map(|[f, p, q, a]| json!({ "f": f, "peak": p, "quasi_peak": q, "average": a }))
+        .collect()
+}
+
 /// `radiated_emission`: `{setups: [{distance, site, limits, sources: [{source, field_per_current, allowed,
-/// field, margins}]}], notes, units}`.
+/// field, margins}]}], notes, units}`; with a current from the circuit also `calculated_current` and
+/// `average_field` of a source.
 pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
     let (a, _): (Args, _) = super::emission::split(
         args,
@@ -249,17 +295,32 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
         return Err(format!("at most {MAX_LIMITS} limits"));
     }
     let mut notes = Vec::new();
-    let mut settings = match (&a.sources, &a.project) {
-        (Some(s), p) => {
-            if p.is_some() {
+    let sources: Option<Vec<RadiatedSource>> = match &a.sources {
+        Some(s) => Some(s.iter().map(source).collect::<Result<_, _>>()?),
+        None => None,
+    };
+    let from_circuit = a.sources.is_some() && needs_project(args);
+    let project = match &a.project {
+        Some(p) if a.sources.is_none() || from_circuit => Some(read_project(p)?),
+        None if from_circuit => {
+            return Err("a current from the circuit needs a project with this circuit".into())
+        }
+        _ => None,
+    };
+    let own = project.as_ref().and_then(emc_settings);
+    let mut settings = match (sources, &a.project) {
+        (Some(sources), p) => {
+            if p.is_some() && project.is_none() {
                 notes.push("project was ignored, because sources were given".to_string());
             }
             RadiatedSettings {
-                sources: s.iter().map(source).collect::<Result<_, _>>()?,
+                sources,
                 ..Default::default()
             }
         }
-        (None, Some(p)) => project_settings(p)?,
+        (None, Some(_)) => own
+            .and_then(|e| e.radiated.clone())
+            .ok_or("the project has no estimate of the radiated emission: give sources")?,
         (None, None) => return Err("give sources or a project with an estimate".into()),
     };
     if let Some(s) = a.setups {
@@ -280,8 +341,19 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
             source: None,
         });
     }
-    let r = analyse_radiated(&settings)?;
+    let r = match &project {
+        Some(p) => {
+            let emc = EmcSettings {
+                radiated: Some(settings),
+                ..own.cloned().unwrap_or_default()
+            };
+            analyse_project_radiated(p, Some(&emc), &mut |_| Control::Continue)
+                .map_err(|e| e.to_string())?
+        }
+        None => analyse_radiated(&settings)?,
+    };
     notes.extend(r.notes.iter().map(ToString::to_string));
+    notes.extend(r.circuit_notes.iter().map(ToString::to_string));
     let n = a.max_rows;
     let setups: Vec<Value> = r
         .setups
@@ -295,7 +367,7 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
                 });
                 let field = |f: &FieldStrength| curve_rows(&f.f, &f.low, &f.high, n);
                 let t = &x.transfer;
-                json!({
+                let mut out = json!({
                     "source": x.source,
                     "field_per_current": curve_rows(&t.f, &t.low, &t.high, n),
                     "allowed_current": allowed.collect::<Vec<_>>(),
@@ -303,7 +375,15 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
                     "margins": x.margins.iter().map(|m| json!({
                         "limit": m.limit, "detector": m.detector, "worst": m.worst,
                     })).collect::<Vec<_>>(),
-                })
+                });
+                if let Some(c) = &x.calculated {
+                    out["calculated_current"] = current_rows(c, n);
+                }
+                // `field` is that of the quasi-peak readings.
+                if let Some(f) = &x.average_field {
+                    out["average_field"] = field(f);
+                }
+                out
             });
             json!({
                 "distance": s.setup.distance, "site": s.setup.site,
@@ -320,8 +400,8 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
         "units": {
             "distance": "m", "f": "Hz",
             "field_per_current": "dB(Ω/m), field in dBµV/m minus current in dBµA",
-            "allowed_current": "dBµA (RMS)",
-            "field, level, limit": "dBµV/m (RMS)",
+            "allowed_current, calculated_current": "dBµA (RMS)",
+            "field, average_field, level, limit": "dBµV/m (RMS)",
             "margin": "dB",
         },
     }))
