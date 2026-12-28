@@ -336,8 +336,8 @@ fn levels(r: &EmissionAnalysis) -> Value {
 }
 
 /// `emc_filter_design`: `{keeps_the_reserve, before, after, needed_attenuation, values, c_y_max,
-/// c_y_drawn, c_converter, damping, parts, filter, stability_margin, designs, notes, units}`, with `schematic`
-/// if asked for.
+/// c_y_drawn, c_y_elsewhere, c_converter, damping, parts, filter, stability_margin, designs, notes,
+/// units}`, with `schematic` if asked for.
 pub(super) fn emc_filter_design(args: &Value) -> Result<Value, String> {
     let (mut own, case): (serde_json::Map<String, Value>, _) = split(args, &DESIGN_KEYS)?;
     let y_limit = match (own.remove("leakage"), own.remove("c_y_max")) {
@@ -369,6 +369,13 @@ pub(super) fn emc_filter_design(args: &Value) -> Result<Value, String> {
          values: replace them by the data of the chosen parts and calculate again",
         x.material
     ));
+    if !p.c_y_elsewhere.is_empty() {
+        notes.push(format!(
+            "not counted for the leakage current, because they are not at a line: the capacitances \
+             to the reference of {}; check whether they add to it",
+            p.c_y_elsewhere.join(", ")
+        ));
+    }
     if !p.keeps(x.reserve) {
         notes.push(format!(
             "no design kept {} dB from the limits; this is the best one",
@@ -389,6 +396,7 @@ pub(super) fn emc_filter_design(args: &Value) -> Result<Value, String> {
         "values": p.values,
         "c_y_max": p.c_y_max,
         "c_y_drawn": p.c_y_drawn,
+        "c_y_elsewhere": p.c_y_elsewhere,
         "c_converter": p.c_converter,
         "damping": p.damping,
         "parts": p.parts,

@@ -135,6 +135,8 @@ fn the_designed_filter_keeps_the_reserve_in_a_new_calculation() {
     // Both stages together stay below the given capacitance,
     // together with the 4.7 nF per line that are drawn.
     assert!((num(&r["c_y_drawn"]) - 4.7e-9).abs() < 1e-15);
+    assert_eq!(r["c_y_elsewhere"], json!(["Q2"]));
+    assert!(r["notes"].to_string().contains("reference of Q2"));
     assert!(2.0 * num(&r["values"]["c_y"]) <= 47e-9 - 4.7e-9);
     let notes = r["notes"].to_string();
     assert!(notes.contains("assumed") && notes.contains("not measured"));
