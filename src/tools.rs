@@ -37,7 +37,9 @@ mod passives;
 mod plecs;
 mod probe;
 mod schematic;
+mod signals;
 pub(crate) mod sketch;
+mod stray2d;
 mod thermal2d;
 mod topology;
 mod transformer;
@@ -126,6 +128,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "switching_edge",
             description: edge::EDGE_DESCRIPTION,
             input_schema: edge::edge_schema(&schematic::simulate_schema(&transient)),
+        },
+        ToolSpec {
+            name: "signal_analysis",
+            description: signals::DESCRIPTION,
+            input_schema: signals::input_schema(&schematic::schematic_schema(), project_schema()),
         },
         ToolSpec {
             name: "conducted_emission",
@@ -630,7 +637,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           both wires), foil_winding (m foils in an ideal core window, Dowell's 1D \
                           arrangement; geometry layers, thickness, gap, width), busbar \
                           (rectangular bar, coaxial return; geometry width, thickness, \
-                          r_return). Axisymmetric (formulation = axisymmetric, r-z plane, \
+                          r_return), busbar_pair (two bars facing each other across gap, +I and -I, \
+                          open space; geometry width, thickness, gap). Axisymmetric (formulation = axisymmetric, r-z plane, \
                           f = 0 only): template coaxial_coils (air coils on one axis in open \
                           space; coils list of r_min, r_max, z_min, z_max, turns, stranded \
                           windings with uniform current density; no geometry object; result \
@@ -648,7 +656,7 @@ fn base_specs() -> Vec<ToolSpec> {
                           the saturating L(I) \
                           of every coil from the non-linear F2 (Newton). points [[x, y], ...] \
                           (planar; templates round_wire, tube, slot_conductor, two_wire, \
-                          foil_winding, busbar and custom) adds to every results entry the \
+                          foil_winding, busbar, busbar_pair and custom) adds to every results entry the \
                           field of a loop current of 1 A at these points, so b_abs_t is the \
                           coupling in T/A at a sensor position: f = 0 with template custom \
                           points [{x_m, y_m, region (region id), shape, a_z_wb_per_m, b_x_t, \
@@ -673,26 +681,10 @@ fn base_specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "bh_currents": { "type": "array", "description": "template custom: coil currents in A for the non-linear L(I) table of every coil (B-H curves of the model's materials); planar models give per-metre values and values for length_z, axisymmetric models whole-body values (Wb, H); 1 to 64 entries", "maxItems": 64, "items": { "type": "number", "description": "Coil current in A" } },
-                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "coaxial_coils", "custom"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric); custom = free geometry in model (planar or axisymmetric by its model_kind)" },
+                    "template": { "type": "string", "enum": ["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "busbar_pair", "coaxial_coils", "custom"], "description": "Geometry template (coaxial_coils needs formulation = axisymmetric); custom = free geometry in model (planar or axisymmetric by its model_kind)" },
                     "model": fem_input::model_schema("Inductance: every coil of the conductors is one row of the matrix; needs a dirichlet A = 0 boundary; sigma and mu_r per material."),
                     "formulation": { "type": "string", "enum": ["planar", "axisymmetric"], "description": "planar: cross-section, per unit length (all templates except coaxial_coils); axisymmetric: r-z half plane of a body of revolution (coaxial_coils)", "default": "planar" },
-                    "coils": {
-                        "type": "array",
-                        "description": "coaxial_coils: the coils in matrix order; disjoint rectangular r-z cross-sections, current along +phi",
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "r_min": { "type": "number", "description": "Inner radius of the winding in m (> 0)" },
-                                "r_max": { "type": "number", "description": "Outer radius of the winding in m (> r_min)" },
-                                "z_min": { "type": "number", "description": "Lower axial end of the winding in m" },
-                                "z_max": { "type": "number", "description": "Upper axial end of the winding in m (> z_min)" },
-                                "turns": { "type": "number", "description": "Number of turns (count), > 0" }
-                            },
-                            "required": ["r_min", "r_max", "z_min", "z_max", "turns"]
-                        }
-                    },
+                    "coils": coils_schema(),
                     "geometry": {
                         "type": "object",
                         "description": "Template dimensions in m (fields per template, see the tool description)",
@@ -708,7 +700,7 @@ fn base_specs() -> Vec<ToolSpec> {
                             "width": { "type": "number", "description": "slot_conductor: conductor (= slot) width in m; foil_winding: foil width = window height in m; busbar: bar width in m" },
                             "layers": { "type": "integer", "description": "foil_winding: number of foil layers (count), 1 to 32", "minimum": 1, "maximum": 32 },
                             "thickness": { "type": "number", "description": "foil_winding: foil thickness in m; busbar: bar thickness in m" },
-                            "gap": { "type": "number", "description": "foil_winding: insulation gap between foils in m, >= 0", "default": 0.0 },
+                            "gap": { "type": "number", "description": "foil_winding, busbar_pair (> 0): gap in m, >= 0", "default": 0.0 },
                             "r_core_inner": { "type": "number", "description": "toroid_top_view: inner core radius in m" },
                             "r_core_outer": { "type": "number", "description": "toroid_top_view: outer core radius in m" },
                             "winding_thickness": { "type": "number", "description": "toroid_top_view: thickness of each winding layer in m" },
@@ -727,7 +719,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     },
                     "frequencies": {
                         "type": "array",
-                        "description": "Frequencies in Hz, >= 0; 0 = static solution; f > 0 for round_wire, tube, slot_conductor, two_wire, foil_winding, busbar. One result per entry",
+                        "description": "Frequencies in Hz, >= 0; 0 = static solution; f > 0 for round_wire, tube, slot_conductor, two_wire, foil_winding, busbar, busbar_pair. One result per entry",
                         "minItems": 1,
                         "maxItems": 64,
                         "items": { "type": "number", "description": "Frequency in Hz" },
@@ -738,7 +730,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     "refinement": { "type": "integer", "description": "Number of uniform refinements of the fineness mesh (count), 0 to 3; each splits every triangle into four (h halves exactly, nested meshes, boundary nodes on the true circles); for convergence studies; at most 2 000 000 triangles", "default": 0, "minimum": 0, "maximum": 3 }
                 },
                 "required": ["template"]
-            }), &["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar"]),
+            }), &["coax", "toroid_top_view", "round_wire", "tube", "slot_conductor", "two_wire", "foil_winding", "busbar", "busbar_pair"]),
         },
         ToolSpec {
             name: "get_component",
@@ -1073,6 +1065,11 @@ fn base_specs() -> Vec<ToolSpec> {
             input_schema: field2d::field_map_schema(),
         },
         ToolSpec {
+            name: "field2d_stray_field",
+            description: stray2d::DESCRIPTION,
+            input_schema: stray2d::input_schema(),
+        },
+        ToolSpec {
             name: "field2d_thermal",
             description: thermal2d::DESCRIPTION,
             input_schema: thermal2d::input_schema(),
@@ -1318,7 +1315,11 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         "validate_project" => validate_project(&*project_args(args, ctx)?),
         "evaluate_project" => evaluate_project(&*project_args(args, ctx)?),
         "load_profile_simulate" | "optimize_design" => call_tool(name, &*project_args(args, ctx)?),
-        "conducted_emission" | "emc_filter_response" | "emc_filter_design" | "emc_trade_off"
+        "signal_analysis"
+        | "conducted_emission"
+        | "emc_filter_response"
+        | "emc_filter_design"
+        | "emc_trade_off"
             if args.get("schematic").is_none_or(Value::is_null) =>
         {
             call_tool(name, &*project_args(args, ctx)?)
@@ -1393,6 +1394,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "import_plecs_model" => plecs::import_plecs_model(args),
         "double_pulse_test" => edge::double_pulse_test(args),
         "switching_edge" => edge::switching_edge(args),
+        "signal_analysis" => signals::signal_analysis(args),
+        "field2d_stray_field" => stray2d::field2d_stray_field(args),
         "conducted_emission" => emission::conducted_emission(args),
         "emc_filter_response" => emc_filter::emc_filter_response(args),
         "emc_filter_design" => emc_filter::emc_filter_design(args),
@@ -2424,9 +2427,53 @@ fn field2d_current_flow(args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Schema of `coils` of the template `coaxial_coils`.
+fn coils_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "coaxial_coils: the coils in matrix order; disjoint rectangular r-z cross-sections, current along +phi",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+            "type": "object",
+            "properties": {
+                "r_min": { "type": "number", "description": "Inner radius of the winding in m (> 0)" },
+                "r_max": { "type": "number", "description": "Outer radius of the winding in m (> r_min)" },
+                "z_min": { "type": "number", "description": "Lower axial end of the winding in m" },
+                "z_max": { "type": "number", "description": "Upper axial end of the winding in m (> z_min)" },
+                "turns": { "type": "number", "description": "Number of turns (count), > 0" }
+            },
+            "required": ["r_min", "r_max", "z_min", "z_max", "turns"]
+        }
+    })
+}
+
+/// The argument `coils` of the template `coaxial_coils`.
+fn coils_arg(args: &Value) -> Result<Vec<jouleon_fem2d::templates::CoaxialCoil>, String> {
+    let coils = array(args, "coils")?;
+    if coils.is_empty() || coils.len() > 16 {
+        return Err(format!("coils: 1 to 16 entries, got {}", coils.len()));
+    }
+    coils
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let n =
+                |k: &str| num(c, k, None).map_err(|_| format!("coils[{i}]: missing number: {k}"));
+            Ok(jouleon_fem2d::templates::CoaxialCoil {
+                r_min: n("r_min")?,
+                r_max: n("r_max")?,
+                z_min: n("z_min")?,
+                z_max: n("z_max")?,
+                turns: n("turns")?,
+            })
+        })
+        .collect()
+}
+
 /// `field2d_extract_rl` with `formulation: "axisymmetric"` (template `coaxial_coils`).
 fn field2d_extract_rl_axisymmetric(args: &Value) -> Result<Value, String> {
-    use jouleon_fem2d::templates::{coaxial_coils, CoaxialCoil};
+    use jouleon_fem2d::templates::coaxial_coils;
     if !fem_input::points(args)?.is_empty() {
         return Err("points: only planar models (B = curl of A_z in x, y)".into());
     }
@@ -2438,25 +2485,7 @@ fn field2d_extract_rl_axisymmetric(args: &Value) -> Result<Value, String> {
             ))
         }
     }
-    let coils = array(args, "coils")?;
-    if coils.is_empty() || coils.len() > 16 {
-        return Err(format!("coils: 1 to 16 entries, got {}", coils.len()));
-    }
-    let coils = coils
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let n =
-                |k: &str| num(c, k, None).map_err(|_| format!("coils[{i}]: missing number: {k}"));
-            Ok(CoaxialCoil {
-                r_min: n("r_min")?,
-                r_max: n("r_max")?,
-                z_min: n("z_min")?,
-                z_max: n("z_max")?,
-                turns: n("turns")?,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let coils = coils_arg(args)?;
     let frequencies = match args.get("frequencies") {
         None => vec![0.0],
         Some(_) => array(args, "frequencies")?

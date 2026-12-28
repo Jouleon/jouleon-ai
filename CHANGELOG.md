@@ -4,6 +4,25 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.16.0] - 2026-12-28
+
+### Added
+
+- Tool `signal_analysis` (jouleon/jouleon#419, #420, #449): harmonics, THD, active, reactive and
+  apparent power and power factor of a run, and the harmonics of a mains current next to the limits of
+  IEC 61000-3-2 and IEC 61000-3-12.
+- Tool `field2d_stray_field` (jouleon/jouleon#450): flux density over the distance from conductors and
+  coils, and the voltage that they induce in a loop.
+- `conducted_emission` calculates sine PWM, PFC and mains rectifiers and gives the readings of a
+  receiver for each detector (jouleon/jouleon#448).
+- `field2d_field_map` gives the flux density of eddy-current models, and the template `busbar_pair`.
+
+### Changed
+
+- The type `ProjectDocument` in the API is that of jouleon-io 8 (project format 17).
+- Pin jouleon-core 3.10.0, jouleon-library 3.7.0, jouleon-fem2d 3.1.0, jouleon-io 8.0.0 and
+  jouleon-vcs 3.1.6.
+
 ## [3.15.0] - 2026-12-28
 
 ### Added

@@ -117,3 +117,39 @@ fn bad_arguments_are_errors() {
     assert!(with(json!({ "max_lines": 101 })).contains("max_lines"));
     assert!(with(json!({ "own_limits": [{ "name": "x" }] })).contains("quasi-peak"));
 }
+
+/// Below 20 kHz the detectors of the receiver read different levels, and each limit line is compared
+/// with its own.
+#[test]
+fn a_low_switching_frequency_is_read_by_the_receiver_model() {
+    let spice = "bridge\nV1 in 0 48\nC1 in 0 10u\nS1 in sw g1 0 SW\nS2 sw 0 g2 0 SW\n\
+                 L1 sw out 200u\nC2 out 0 100u\nR1 out 0 2\nVg1 g1 0 PULSE(0 1 0 0 0 100u 200u)\n\
+                 Vg2 g2 0 PULSE(1 0 0 0 0 100u 200u)\n\
+                 .model SW SW(RON=0.01 ROFF=1meg VT=0.5)\n.end\n";
+    let s =
+        tools::call("schematic_create", &json!({ "spice": spice })).unwrap()["schematic"].clone();
+    let r = call(json!({
+        "schematic": s, "network": {}, "limits": ["cispr11-group1-class-a"], "max_lines": 60,
+        "parasitics": { "S2": { "c_case": 1e-10 }, "C1": { "esr": 0.005 } }
+    }))
+    .unwrap();
+    assert_eq!(r["receiver_model"], true);
+    let lines = r["lines"].as_array().unwrap();
+    assert!(lines.len() > 20);
+    let level = |l: &Value, key: &str| l[key].as_f64().unwrap();
+    for l in lines {
+        let peak = level(l, "line_1").max(level(l, "line_2"));
+        assert!(level(l, "quasi_peak") <= peak + 0.1, "{l}");
+        assert!(level(l, "average") <= level(l, "quasi_peak") + 0.1, "{l}");
+    }
+    // Pulses at 5 kHz in a bandwidth of 9 kHz: the average reads well below the peak.
+    let gap = |l: &Value| level(l, "line_1").max(level(l, "line_2")) - level(l, "average");
+    assert!(lines.iter().map(gap).fold(0.0, f64::max) > 2.0);
+    for m in r["margins"].as_array().unwrap() {
+        let key = m["detector"].as_str().unwrap();
+        let w = &m["worst"][0];
+        if let Some(l) = lines.iter().find(|l| l["f"] == w["f"]) {
+            assert!((level(l, key) - level(w, "level")).abs() < 1e-6, "{l} {w}");
+        }
+    }
+}

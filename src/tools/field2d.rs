@@ -17,13 +17,14 @@ use serde_json::{json, Value};
 use super::{array, core_error, magnetics, num, refinement};
 
 /// Eddy-current templates of `field2d_rac_sweep` and `field2d_field_map`.
-pub(super) const EDDY_TEMPLATES: [&str; 6] = [
+pub(super) const EDDY_TEMPLATES: [&str; 7] = [
     "round_wire",
     "tube",
     "slot_conductor",
     "two_wire",
     "foil_winding",
     "busbar",
+    "busbar_pair",
 ];
 
 /// Largest number of sweep frequencies (count; the solver's limit is higher).
@@ -39,12 +40,13 @@ macro_rules! templates_text {
     +I with return): round_wire (geometry radius, r_return), tube (r_inner, r_outer, r_return), \
     slot_conductor (height, width; ideal iron), two_wire (radius, distance), foil_winding \
     (layers, thickness, gap, width: Dowell's 1D foil stack in an ideal core window), busbar \
-    (width, thickness, r_return); materials sigma, mu_r."
+    (width, thickness, r_return), busbar_pair (two bars facing each other across gap, +I and -I, open \
+    space: width, thickness, gap); materials sigma, mu_r."
     };
 }
 
 /// Schema properties of the template, geometry, materials, fineness and refinement.
-fn template_properties() -> serde_json::Map<String, Value> {
+pub(super) fn template_properties() -> serde_json::Map<String, Value> {
     let v = json!({
         "template": { "type": "string", "enum": EDDY_TEMPLATES, "description": "Eddy-current geometry template (see the tool description)" },
         "geometry": {
@@ -57,10 +59,10 @@ fn template_properties() -> serde_json::Map<String, Value> {
                 "r_outer": { "type": "number", "description": "tube: outer radius in m" },
                 "distance": { "type": "number", "description": "two_wire: centre-to-centre distance in m (> 2·radius)" },
                 "height": { "type": "number", "description": "slot_conductor: conductor height in m" },
-                "width": { "type": "number", "description": "slot_conductor: conductor width in m; foil_winding: foil width = window height in m; busbar: bar width in m" },
+                "width": { "type": "number", "description": "slot_conductor: conductor width in m; foil_winding: foil width = window height in m; busbar, busbar_pair: bar width in m" },
                 "layers": { "type": "integer", "description": "foil_winding: number of foil layers m (count), 1 to 32", "minimum": 1, "maximum": templates::eddy::MAX_FOIL_LAYERS },
-                "thickness": { "type": "number", "description": "foil_winding: foil thickness in m; busbar: bar thickness in m" },
-                "gap": { "type": "number", "description": "foil_winding: insulation gap between foils in m, >= 0", "default": 0.0 }
+                "thickness": { "type": "number", "description": "foil_winding: foil thickness in m; busbar, busbar_pair: bar thickness in m" },
+                "gap": { "type": "number", "description": "foil_winding: insulation gap between foils in m, >= 0; busbar_pair: gap between the bars in m, > 0", "default": 0.0 }
             }
         },
         "materials": {
@@ -113,6 +115,7 @@ const TEMPLATE_FIELDS: &[(&str, &[&str], &[&str])] = &[
         &["sigma"],
     ),
     ("busbar", &["width", "thickness", "r_return"], &["sigma"]),
+    ("busbar_pair", &["width", "thickness", "gap"], &["sigma"]),
 ];
 
 /// Template-dependent `required` as a JSON Schema `allOf` list of `if`/`then` pairs: for each of
@@ -205,6 +208,14 @@ pub(super) fn eddy_model(template: &str, args: &Value) -> Result<Option<EddyCurr
             gnum("width")?,
             gnum("thickness")?,
             gnum("r_return")?,
+            sigma,
+            mu_r,
+            fineness,
+        ),
+        "busbar_pair" => templates::busbar_pair(
+            gnum("width")?,
+            gnum("thickness")?,
+            gnum("gap")?,
             sigma,
             mu_r,
             fineness,
@@ -364,8 +375,8 @@ pub(super) fn field2d_rac_sweep(args: &Value) -> Result<Value, String> {
 /// Description of `field2d_field_map`.
 pub(super) const FIELD_MAP_DESCRIPTION: &str = concat!(
     "2D FEM field map of a template for display. physics eddy_current (default): conductor \
-         template at one frequency, one value per triangle (|J| peak current density in A/m² \
-         or time-averaged loss density ½|J|²/sigma in W/m³) for the loop current current_peak \
+         template at one frequency, one value per triangle (|J| peak current density in A/m², \
+         time-averaged loss density ½|J|²/sigma in W/m³ or peak flux density |B| in T) for the loop current current_peak \
          (peak phasor); nodal potential Re(A_z) in Wb/m at ωt = 0 (contours = flux lines). \
          physics electrostatic: template microstrip (geometry width, height, strip_thickness = \
          0 in m; materials eps_r) with the strip at voltage (V) against the ground plane, \
@@ -414,7 +425,7 @@ pub(super) fn field_map_schema() -> Value {
     );
     p.insert(
         "quantity".into(),
-        json!({ "type": "string", "enum": ["current_density", "loss_density", "electric_field", "potential"], "description": "eddy_current: current_density |J| in A/m² (peak, default) or loss_density ½|J|²/sigma in W/m³ (time average); electrostatic: electric_field |E| in V/m (default) or potential φ in V" }),
+        json!({ "type": "string", "enum": ["current_density", "loss_density", "flux_density", "electric_field", "potential"], "description": "eddy_current: current_density |J| in A/m² (peak, default), loss_density ½|J|²/sigma in W/m³ (time average) or flux_density |B| in T (peak); electrostatic: electric_field |E| in V/m (default) or potential φ in V" }),
     );
     p.insert(
         "current_peak".into(),
@@ -475,9 +486,10 @@ pub(super) fn field2d_field_map(args: &Value) -> Result<Value, String> {
         let quantity = match quantity_arg {
             None | Some(Ok("current_density")) => FieldQuantity::CurrentDensity,
             Some(Ok("loss_density")) => FieldQuantity::LossDensity,
+            Some(Ok("flux_density")) => FieldQuantity::FluxDensity,
             other => {
                 return Err(format!(
-                    "quantity must be current_density or loss_density for eddy_current, got \
+                    "quantity must be current_density, loss_density or flux_density for eddy_current, got \
                      {other:?}"
                 ))
             }
@@ -759,7 +771,7 @@ mod tests {
         let cases: Vec<(Value, &str)> = vec![
             (wire(), "frequency"),
             (with("frequency", json!(-1.0)), ">= 0"),
-            (with("quantity", json!("flux_density")), "quantity"),
+            (with("quantity", json!("magnetic_flux")), "quantity"),
             (with("max_triangles", json!(0)), "max_triangles"),
             (with("max_triangles", json!(1_000_000)), "max_triangles"),
             (with("physics", json!("magnetostatic")), "physics"),
