@@ -30,7 +30,7 @@ const TYPES: &[&str] = &[
 /// level of a disturbance voltage (3.14.0; the unit of every EMC standard).
 const UNIT_ATOMS: &[&str] = &[
     "V", "A", "W", "Ω", "H", "F", "J", "s", "Hz", "K", "°C", "S", "m", "kg", "C", "T", "Wb", "N",
-    "Pa", "°", "dBµV",
+    "Pa", "°", "dB", "dBµV",
 ];
 
 /// Words that mark a number as dimensionless. `1` is the SI notation for a dimensionless
