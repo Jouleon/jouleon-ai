@@ -4,6 +4,19 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.18.0] - 2026-12-28
+
+### Added
+
+- Tool `radiated_emission`: `circuit` takes the current of a source from the circuit of the project, up to
+  300 MHz (jouleon/jouleon#453). The result then has `calculated_current` and `average_field`.
+
+### Changed
+
+- The type `ProjectDocument` in the API is that of jouleon-io 10 (project format 19).
+- Pin jouleon-core 3.12.0, jouleon-library 3.8.1, jouleon-fem2d 3.1.2, jouleon-io 10.0.0 and
+  jouleon-vcs 3.1.8.
+
 ## [3.17.0] - 2026-12-28
 
 ### Added
