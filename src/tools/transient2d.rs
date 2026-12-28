@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use super::fem_input::{
     check_triangles, custom_model, model_schema, shape_name, MAX_STEPS, MAX_STEP_TRIANGLES,
 };
-use super::{num, refinement};
+use super::{cancel, num, refinement};
 
 /// Templates of `field2d_transient`.
 const TEMPLATES: [&str; 3] = ["solid_round_wire", "stranded_coax_loop", "custom"];
@@ -445,15 +445,16 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
         _ => 0.0,
     };
     let fem = |e: jouleon_core::Error| e.to_string();
+    let mut observer = cancel::observer();
     let rec: TransientFieldResult = match &wf {
         Some(wf) => {
             let currents: Vec<Vec<f64>> =
                 (1..=steps).map(|k| vec![wf.value(k as f64 * h)]).collect();
-            let mut dev = model.device(average_from)?;
+            let mut dev = model.device(average_from)?.observe(&mut observer, steps);
             drive(&mut dev, h, &currents).map_err(fem)?
         }
         None => {
-            let mut dev = model.device(average_from)?;
+            let mut dev = model.device(average_from)?.observe(&mut observer, steps);
             let mut circuit = Circuit::new();
             let n_in = circuit.add_node("in");
             circuit.voltage_source("V1", n_in, NodeId::GROUND, Waveform::Dc { value: v_step });
@@ -475,7 +476,9 @@ pub(super) fn field2d_transient(args: &Value) -> Result<Value, String> {
                 ports: vec![(n_coil, NodeId::GROUND)],
                 device: &mut dev,
             }];
-            circuit.transient_coupled(&opts, &mut devs).map_err(fem)?;
+            circuit
+                .transient_coupled_observed(&opts, &mut devs, &mut cancel::observer())
+                .map_err(fem)?;
             dev.result()
         }
     };

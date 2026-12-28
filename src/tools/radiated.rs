@@ -2,7 +2,6 @@
 //!
 //! Only mapping: [`jouleon_io::emc::analyse_project_radiated`] checks the input, the core calculates.
 
-use jouleon_core::circuit::Control;
 use jouleon_core::emc::radiated::{
     AllowedCurrent, AntennaSetup, FieldStrength, Site, MAX_LENGTH, MIN_HEIGHT, MIN_LENGTH,
 };
@@ -15,6 +14,8 @@ use jouleon_io::{Project, ProjectDocument, Study};
 use jouleon_library::{builtin_radiated_limits, RadiatedLimit};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use super::cancel;
 
 pub(super) const DESCRIPTION: &str =
     "Radiated emission (EMC), estimate from 30 MHz to 300 MHz: field strength at an antenna in 1 m (bench of \
@@ -347,7 +348,7 @@ pub(super) fn radiated_emission(args: &Value) -> Result<Value, String> {
                 radiated: Some(settings),
                 ..own.cloned().unwrap_or_default()
             };
-            analyse_project_radiated(p, Some(&emc), &mut |_| Control::Continue)
+            analyse_project_radiated(p, Some(&emc), &mut cancel::observer())
                 .map_err(|e| e.to_string())?
         }
         None => analyse_radiated(&settings)?,

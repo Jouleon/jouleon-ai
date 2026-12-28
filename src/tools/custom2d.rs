@@ -4,7 +4,7 @@
 
 use jouleon_fem2d::axisymmetric::axisymmetric_inductance_matrix;
 use jouleon_fem2d::custom::MaterialProperty;
-use jouleon_fem2d::eddy::solve_eddy_current;
+use jouleon_fem2d::eddy::solve_eddy_current_observed;
 use jouleon_fem2d::electrostatics::{
     axisymmetric_capacitance_matrix, axisymmetric_potential, capacitance_matrix, potential,
 };
@@ -17,6 +17,7 @@ use jouleon_fem2d::ModelKind;
 use serde_json::{json, Value};
 
 use super::array;
+use super::cancel;
 use super::fem_input::{custom_model, points, shape_name};
 use super::probe;
 
@@ -178,6 +179,7 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
     let mut static_entry: Option<Value> = None;
     let mut results = Vec::with_capacity(frequencies.len());
     for &f in &frequencies {
+        cancel::check()?;
         if f == 0.0 {
             if static_entry.is_none() {
                 let problem = built.magnetostatic_problem().map_err(fem)?;
@@ -222,7 +224,9 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
         let coils = names
             .iter()
             .map(|n| {
-                let s = solve_eddy_current(&built.eddy_problem(n, f).map_err(fem)?).map_err(fem)?;
+                let problem = built.eddy_problem(n, f).map_err(fem)?;
+                let s =
+                    solve_eddy_current_observed(&problem, &mut cancel::observer()).map_err(fem)?;
                 let mut coil = json!({
                     "name": n,
                     "r_ohm_per_m": s.r_ohm_per_m,
