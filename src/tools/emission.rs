@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use jouleon_core::circuit::Control;
-use jouleon_core::emc::{ArtificialNetwork, Disturbance, LimitLine, LimitPoint, Trace};
+use jouleon_core::emc::{ArtificialNetwork, DetectorKind, LimitLine, LimitPoint, Trace};
 use jouleon_io::emc::{
     analyse_emission, has_network, insert_network, EmcSettings, EmissionAnalysis, EmissionContext,
     EmissionEdges, EmissionNote, IgbtChoice,
@@ -29,7 +29,7 @@ pub(super) const DESCRIPTION: &str =
     "Conducted emission (EMC): disturbance voltage of a drawn converter at an artificial network \
      (LISN) from 150 kHz to 30 MHz in dBµV, with common and differential mode, and the distance to \
      limit lines. Give schematic, or project (an own circuit with its EMC settings). If the \
-     schematic has no artificial network, `network` puts one between the DC supply and the rest; \
+     schematic has no artificial network, `network` puts one between the supply (DC, or the mains) and the rest; \
      its reference is the net PE. `parasitics` gives what decides the result above 1 MHz: ESR and \
      ESL of the capacitors, winding capacitance of the inductors, capacitance of the \
      semiconductors to the heat sink and between the windings of a transformer (main paths of the \
@@ -42,8 +42,10 @@ pub(super) const DESCRIPTION: &str =
      notes on. Above a limit: emc_filter_design designs a filter, emc_trade_off compares gate \
      resistances and switching frequencies. It is a calculation of one \
      periodic operating point, not a measurement: never say that a limit is met or a test passed. \
-     Not possible: gates with sine PWM and switching below 9 kHz (they need a model of the \
-     receiver). Units: V, A, Ω, F, H, s, Hz, °C, dBµV.";
+     Circuits with sine PWM or at the mains (inverter, PFC) and switching below 20 kHz are read with a \
+     model of the CISPR 16 receiver: the lines are then peak readings and also have quasi_peak and average, and margins use the reading of the detector of the limit. Such a run covers a whole period \
+     of the lowest frequency: seconds with ideal switches, many minutes with real edges, so start with \
+     ideal ones. Units: V, A, Ω, F, H, s, Hz, °C, dBµV.";
 
 /// Most lines of the spectrum in the result (count).
 const MAX_LINES: usize = 100;
@@ -142,7 +144,7 @@ pub(super) fn case_schema(schematic: &Value, project: Value, more: Value) -> Val
                 "type": "object",
                 "description": "Artificial network to insert if the schematic has none; {} for 50 µH",
                 "properties": {
-                    "source": { "type": "string", "description": "Name of the DC voltage source that is the supply; default the only one" },
+                    "source": { "type": "string", "description": "Name of the DC or sine voltage source that is the supply; default the only one" },
                     "l": num("Inductance per line in H: 5e-5 (mains, industry) or 5e-6 (vehicle); default 5e-5"),
                     "c_supply": num("Capacitor at the supply side in F, default 1e-6"),
                     "c_couple": num("Coupling capacitor to the receiver in F, default 1e-7"),
@@ -315,8 +317,24 @@ pub(super) fn split<T: serde::de::DeserializeOwned>(
     Ok((mine, Value::Object(rest)))
 }
 
-/// The highest line of each of `n` equal parts of the logarithmic frequency axis.
-fn highest_lines(d: &Disturbance, n: usize) -> Vec<Value> {
+/// The highest line of each of `n` equal parts of the logarithmic frequency axis; with the readings of
+/// a receiver the peak levels, and the higher quasi-peak and average reading of the two lines.
+fn highest_lines(r: &EmissionAnalysis, n: usize) -> Vec<Value> {
+    let receiver = r.receiver.as_ref();
+    let d = &receiver.map_or_else(
+        || r.disturbance.clone(),
+        |r| r.disturbance(DetectorKind::Peak),
+    );
+    let detectors = receiver.map(|r| {
+        [DetectorKind::QuasiPeak, DetectorKind::Average].map(|kind| {
+            let d = r.disturbance(kind);
+            let (a, b) = (d.levels(Trace::Line1), d.levels(Trace::Line2));
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| a.max(*b))
+                .collect::<Vec<f64>>()
+        })
+    });
     let (Some(&first), Some(&last)) = (d.f.first(), d.f.last()) else {
         return vec![];
     };
@@ -344,10 +362,15 @@ fn highest_lines(d: &Disturbance, n: usize) -> Vec<Value> {
     best.into_iter()
         .flatten()
         .map(|k| {
-            json!({
+            let mut line = json!({
                 "f": d.f[k], "line_1": levels[0][k], "line_2": levels[1][k],
                 "common": levels[2][k], "differential": levels[3][k],
-            })
+            });
+            if let Some([quasi_peak, average]) = &detectors {
+                line["quasi_peak"] = json!(quasi_peak[k]);
+                line["average"] = json!(average[k]);
+            }
+            line
         })
         .collect()
 }
@@ -600,16 +623,18 @@ pub(super) fn conducted_emission(args: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     let mut out = json!({
         "f_0": r.disturbance.f_0,
+        "receiver_model": r.receiver.is_some(),
         "lines_in_range": r.disturbance.f.len(),
         "margins": r.margins,
-        "lines": highest_lines(&r.disturbance, a.max_lines),
+        "lines": highest_lines(&r, a.max_lines),
         "limits": r.limits.iter().map(|l| json!({
             "id": l.id, "name": l.name, "note": l.note, "source": l.source,
         })).collect::<Vec<_>>(),
         "change_from_the_period_before": r.repeat_change,
         "notes": case.notes_on(Some(&r)),
         "units": {
-            "f, f_0": "Hz", "line_1, line_2, common, differential, level, limit": "dBµV (RMS)",
+            "f, f_0": "Hz",
+            "line_1, line_2, common, differential, quasi_peak, average, level, limit": "dBµV (RMS)",
             "margin, change_from_the_period_before": "dB",
         },
     });

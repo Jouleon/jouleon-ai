@@ -81,7 +81,7 @@ struct CompactTool {
 /// such files itself), `propose_schematic` (needs a model that sees pictures; the app reads a photo
 /// with [`crate::sketch::read_sketch`]), `double_pulse_test`, `switching_edge`,
 /// `conducted_emission`, `emc_filter_response`, `emc_filter_design`, `emc_trade_off` (long device
-/// records), `foster_to_cauer`,
+/// records), `signal_analysis` and `field2d_stray_field` (a schematic and a drawn geometry), `foster_to_cauer`,
 /// `shared_heatsink_temperatures`, `validate_project`, `buck_thermal` and `b6_thermal`.
 pub const COMPACT_TOOLS: &[&str] = &[
     "list_components",
@@ -241,7 +241,11 @@ const COMPACT: &[CompactTool] = &[
             "bh_currents",
             "points",
         ],
-        drop_enum: &[("template", "coaxial_coils"), ("template", "custom")],
+        drop_enum: &[
+            ("template", "coaxial_coils"),
+            ("template", "custom"),
+            ("template", "busbar_pair"),
+        ],
         require: &["frequencies"],
         // The full description ("f > 0 for ... busbar") read as "no DC for a busbar" to a 7B
         // model, which then left out the DC point the question asked for (v2.12.0 eval,
