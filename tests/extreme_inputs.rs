@@ -127,7 +127,8 @@ fn microstrip_extreme_aspect_ratio_is_an_error() {
 }
 
 /// Small requests for more waveform values than fit in memory: a ladder of 80 RC sections and
-/// 10⁷ steps, as a netlist and as a schematic. Refused before the first step.
+/// 10⁷ steps with 20 probes, as a netlist and as a schematic. Refused before the first step. (Only the
+/// probes are kept since jouleon-core 3.14, so the same run without probes needs little memory.)
 #[test]
 fn transient_that_needs_too_much_memory_is_an_error() {
     let mut elements = vec![json!({
@@ -145,7 +146,12 @@ fn transient_that_needs_too_much_memory_is_an_error() {
     }
     let circuit = json!({ "elements": elements });
     let schematic = tools::call("schematic_create", &json!({ "circuit": circuit })).unwrap();
-    let run = json!({ "t_stop": 1.0, "dt_max": 1e-7 });
+    let probes: Vec<Value> = (1..=20)
+        .map(|k| {
+            json!({ "name": format!("p{k}"), "kind": "voltage", "nodes": [format!("n{k}"), "0"] })
+        })
+        .collect();
+    let run = json!({ "t_stop": 1.0, "dt_max": 1e-7, "probes": probes });
     for (tool, key, value) in [
         ("transient_simulate", "circuit", &circuit),
         ("schematic_simulate", "schematic", &schematic["schematic"]),

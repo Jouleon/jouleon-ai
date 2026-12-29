@@ -14,8 +14,8 @@ use jouleon_core::circuit::templates::{
     SignalStats, TemplateDevice, TemplateThermal, TEMPLATE_R_OFF,
 };
 use jouleon_core::circuit::{
-    Circuit, ElementKind, NodeId, OpAmpModel, PeriodicMode, PeriodicOptions, Pwm, SwitchingOptions,
-    SwitchingResult, Waveform,
+    Circuit, ElementKind, NodeId, OpAmpModel, PeriodicMode, PeriodicOptions, Pwm, Recording,
+    SwitchingOptions, SwitchingResult, Waveform,
 };
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_io::schematic::SymbolData;
@@ -665,12 +665,21 @@ fn run_transient(
     };
     let (res, controller) = match simulate {
         Some(run) => run(&net.circuit, &opts, x0.as_deref()).map(|(r, c)| (r, Some(c)))?,
-        None => (
-            net.circuit
-                .switching_transient_observed(&opts, x0.as_deref(), &mut cancel::observer())
-                .map_err(|e| core_error(e, &[]))?,
-            None,
-        ),
+        None => {
+            // Only the probes are read below; the other waveforms would cost time and memory.
+            let recording = probes.iter().fold(Recording::none(), |r, (_, p)| match *p {
+                ProbeKind::Voltage(a, b) => r.voltage(a).voltage(b),
+                ProbeKind::Current(j) => r.current(j),
+            });
+            let observer = &mut cancel::observer();
+            let run = net.circuit.switching_transient_recorded(
+                &opts,
+                x0.as_deref(),
+                &recording,
+                observer,
+            );
+            (run.map_err(|e| core_error(e, &[]))?, None)
+        }
     };
 
     let mut samples = Map::new();
