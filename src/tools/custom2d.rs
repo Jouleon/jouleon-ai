@@ -2,6 +2,8 @@
 //! model (`model`) through the jouleon-fem2d builders (V12-AI-01). Only mapping: the
 //! capacitance and inductance matrices, R' and Z' come from jouleon-fem2d.
 
+use std::sync::OnceLock;
+
 use jouleon_core::circuit::Control;
 use jouleon_fem2d::axisymmetric::axisymmetric_inductance_matrix;
 use jouleon_fem2d::custom::MaterialProperty;
@@ -27,15 +29,30 @@ fn fem(e: jouleon_core::Error) -> String {
 }
 
 /// Runs independent field solves side by side ([`jouleon_io::field::solve_all`]) and returns their
-/// results in the order of `items`, or the first error. Ends when the tool call is cancelled.
+/// results in the order of `items`. The first error ends the other solves and is returned. Ends when
+/// the tool call is cancelled.
 fn solve_all<T: Sync>(
     items: &[T],
     solve: impl Fn(&T, &mut dyn FnMut(SolveProgress) -> Control) -> Result<Value, String> + Sync,
 ) -> Result<Vec<Value>, String> {
-    jouleon_io::field::solve_all(items, solve, &mut cancel::observer())
-        .ok_or_else(|| jouleon_core::Error::Cancelled.to_string())?
-        .into_iter()
-        .collect()
+    let first_error = OnceLock::new();
+    let solve_unless_failed = |item: &T, observer: &mut dyn FnMut(SolveProgress) -> Control| {
+        if first_error.get().is_some() {
+            return None;
+        }
+        let r = solve(item, &mut |p| match first_error.get() {
+            Some(_) => Control::Stop,
+            None => observer(p),
+        });
+        // Only the first one is kept: the next ones may come from the stop above.
+        r.map_err(|e| first_error.set(e)).ok()
+    };
+    let results = jouleon_io::field::solve_all(items, solve_unless_failed, &mut cancel::observer())
+        .ok_or_else(|| jouleon_core::Error::Cancelled.to_string())?;
+    match first_error.into_inner() {
+        Some(e) => Err(e),
+        None => Ok(results.into_iter().flatten().collect()),
+    }
 }
 
 /// `field2d_capacitance` with template custom: Maxwell capacitance matrix of the model's
@@ -335,6 +352,7 @@ fn bh_currents(args: &Value) -> Result<Option<Vec<f64>>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::solve_all;
     use crate::tools::call;
     use jouleon_fem2d::custom::CustomModel;
     use jouleon_fem2d::eddy::solve_eddy_current;
@@ -372,6 +390,25 @@ mod tests {
             .unwrap()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn the_first_error_ends_the_other_solves() {
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let items: Vec<usize> = (0..200).collect();
+        let r = solve_all(&items, |&k, _| {
+            started.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            if k == 3 {
+                Err("model: k = 3".to_string())
+            } else {
+                Ok(json!(k))
+            }
+        });
+        assert_eq!(r, Err("model: k = 3".to_string()));
+        assert!(started.into_inner() < 100);
+        let r = solve_all(&items, |&k, _| Ok(json!(k))).unwrap();
+        assert_eq!(json!(r), json!(items));
     }
 
     #[test]
