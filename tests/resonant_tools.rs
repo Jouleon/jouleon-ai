@@ -369,22 +369,24 @@ fn the_default_method_is_the_exact_circuit() {
 }
 
 /// `l_lk` of the push-pull lowers the turn-on energy. Hand numbers at 24 V, 6 A, 100 kHz with 60 µJ and 40 µJ
-/// at 50 A, 50 V: di/dt = 0.721688 A/ns; assumed leakage 16.875 nH: 0.792463 W, 100 nH: 0.649449 W.
+/// at 50 A, 50 V: di/dt = 0.721688 A/ns; assumed leakage 16.875 nH (loop 0.75 of it):
+/// 0.813530 W, 100 nH: 0.669366 W.
 /// The simulation has the same loss within 2 %.
 #[test]
 fn push_pull_losses_depend_on_the_leakage() {
     let fet = json!({ "r_ds_on_25": 0.004, "e_on_ref": 6e-5, "e_off_ref": 4e-5, "i_ref": 50.0, "v_ref": 50.0 });
     let mut a = json!({ "v_in": 24.0, "v_out": 12.0, "i_out": 10.0, "n": 1.5, "i_ripple": 2.0, "f_sw": 1e5,
                         "switches_device": fet, "rectifier_device": fet, "t_j": 25.0 });
-    for (l_lk, used, want) in [
-        (None, 16.875e-9, 0.792_463),
-        (Some(100e-9), 100e-9, 0.649_449),
+    for (l_lk, used, want, clamp) in [
+        (None, 16.875e-9, 0.813_530, 0.102_093_75),
+        (Some(100e-9), 100e-9, 0.669_366, 0.605),
     ] {
         if let Some(l) = l_lk {
             a["l_lk"] = json!(l);
         }
         let r = call("push_pull_losses", &a).unwrap();
         assert!((f(&r, "/l_lk_h") - used).abs() < 1e-15);
+        assert!((f(&r, "/clamp_w") - clamp).abs() < 1e-9);
         let p = f(&r, "/switches/a/switching_w");
         assert!((p - want).abs() < 2e-6, "{p}");
         let mut s = a.clone();

@@ -217,8 +217,9 @@ pub(super) fn push_pull_description() -> String {
          inductor in CCM: V_out = 2·D·V_in/n, n = N_p/N_s of one half winding. Rectifier: diodes \
          (rectifier_diode) or synchronous MOSFETs (rectifier_device, negative drain to source \
          current). Returns duty, i_in_avg_a (lossless P_out/V_in), switches.{{a,b}} and \
-         rectifier.{{a,b}} and l_lk_h (the leakage used in H). The turn-on energy is lowered by \
-         the leakage: E_on/(1 + l_lk·(di/dt)/v_in) with di/dt from the datasheet energy (an estimate). \
+         rectifier.{{a,b}}, l_lk_h (the leakage used in H) and clamp_w (loss of the drain clamps at \
+         3·v_in, not in total_w). The turn-on energy is lowered by the leakage: \
+         E_on/(1 + 0.75·l_lk·(di/dt)/v_in) with di/dt from the datasheet energy (an estimate). \
          {RESULT_CONVENTION}"
     )
 }
@@ -233,7 +234,7 @@ pub(super) fn push_pull_schema() -> Value {
             "n": num_prop("Turns ratio N_p/N_s of one half winding in 1, > 0"),
             "i_ripple": num_prop("Peak-to-peak output inductor ripple in A, >= 0"),
             "f_sw": num_prop("Switching frequency of each switch in Hz, > 0 (the output inductor sees 2·f_sw)"),
-            "l_lk": num_prop("Total leakage inductance of the transformer in H, > 0, referred to one primary half; it lowers the turn-on energy (default 1e-3·n²·L_out, 0 without ripple)"),
+            "l_lk": num_prop("Total leakage inductance of the transformer in H, > 0, referred to one primary half; it lowers the turn-on energy and raises the clamp loss (default: a small assumed value, 1e-3·n²·L_out or less; measure it)"),
             "switches_device": mosfet_schema("MOSFET of both primary switches"),
             "rectifier_diode": diode_schema("Rectifier diode (alternative to rectifier_device)"),
             "rectifier_device": mosfet_schema("Synchronous rectifier MOSFET (alternative to rectifier_diode)"),
@@ -961,6 +962,7 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
         "duty": w.duty,
         "i_in_avg_a": w.i_in_avg,
         "l_lk_h": a.l_lk,
+        "clamp_w": a.op.clamp_loss(a.l_lk).map_err(|e| core_error(e, &[]))?,
         "switches": { "a": sa, "b": sb },
         "rectifier": { "a": ra, "b": rb },
         "total_w": l.total(),
