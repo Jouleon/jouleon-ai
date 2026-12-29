@@ -2,6 +2,9 @@
 //! model (`model`) through the jouleon-fem2d builders (V12-AI-01). Only mapping: the
 //! capacitance and inductance matrices, R' and Z' come from jouleon-fem2d.
 
+use std::sync::OnceLock;
+
+use jouleon_core::circuit::Control;
 use jouleon_fem2d::axisymmetric::axisymmetric_inductance_matrix;
 use jouleon_fem2d::custom::MaterialProperty;
 use jouleon_fem2d::eddy::solve_eddy_current_observed;
@@ -13,7 +16,7 @@ use jouleon_fem2d::nonlinear::{inductance_curve, inductance_curve_axisymmetric, 
 use jouleon_fem2d::probe::{
     probe_eddy, probe_electrostatic, probe_electrostatic_axisymmetric, probe_magnetostatic,
 };
-use jouleon_fem2d::ModelKind;
+use jouleon_fem2d::{ModelKind, SolveProgress};
 use serde_json::{json, Value};
 
 use super::array;
@@ -23,6 +26,33 @@ use super::probe;
 
 fn fem(e: jouleon_core::Error) -> String {
     format!("model: {e}")
+}
+
+/// Runs independent field solves side by side ([`jouleon_io::field::solve_all`]) and returns their
+/// results in the order of `items`. The first error ends the other solves and is returned. Ends when
+/// the tool call is cancelled.
+fn solve_all<T: Sync>(
+    items: &[T],
+    solve: impl Fn(&T, &mut dyn FnMut(SolveProgress) -> Control) -> Result<Value, String> + Sync,
+) -> Result<Vec<Value>, String> {
+    let first_error = OnceLock::new();
+    let solve_unless_failed = |item: &T, observer: &mut dyn FnMut(SolveProgress) -> Control| {
+        if first_error.get().is_some() {
+            return None;
+        }
+        let r = solve(item, &mut |p| match first_error.get() {
+            Some(_) => Control::Stop,
+            None => observer(p),
+        });
+        // Only the first one is kept: the next ones may come from the stop above.
+        r.map_err(|e| first_error.set(e)).ok()
+    };
+    let results = jouleon_io::field::solve_all(items, solve_unless_failed, &mut cancel::observer())
+        .ok_or_else(|| jouleon_core::Error::Cancelled.to_string())?;
+    match first_error.into_inner() {
+        Some(e) => Err(e),
+        None => Ok(results.into_iter().flatten().collect()),
+    }
 }
 
 /// `field2d_capacitance` with template custom: Maxwell capacitance matrix of the model's
@@ -137,10 +167,9 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
         if let Some(currents) = bh_currents(args)? {
             // Whole-body values (Wb, H) of the axisymmetric solver (v2.9.0).
             let problem = built.axisymmetric_nonlinear_problem().map_err(fem)?;
-            let curves = names
-                .iter()
-                .enumerate()
-                .map(|(k, n)| {
+            let curves = solve_all(
+                &names.iter().enumerate().collect::<Vec<_>>(),
+                |&(k, n), _| {
                     let c = inductance_curve_axisymmetric(
                         &problem,
                         k,
@@ -158,8 +187,8 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
                         })).collect::<Vec<_>>(),
                         "newton_iterations": c.newton_iterations,
                     }))
-                })
-                .collect::<Result<Vec<Value>, String>>()?;
+                },
+            )?;
             out["inductance_curves"] = json!(curves);
             out["nonlinear_materials"] = json!(built
                 .bh_curves()
@@ -176,6 +205,29 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
         return Err("model: expected a planar model".into());
     };
     let sigma = built.material_table(MaterialProperty::Sigma).map_err(fem)?;
+    // One eddy-current solve per frequency and coil, independent of each other.
+    let solves: Vec<(f64, &String)> = frequencies
+        .iter()
+        .filter(|&&f| f > 0.0)
+        .flat_map(|&f| names.iter().map(move |n| (f, n)))
+        .collect();
+    let mut harmonic = solve_all(&solves, |&(f, n), observer| {
+        let problem = built.eddy_problem(n, f).map_err(fem)?;
+        let s = solve_eddy_current_observed(&problem, observer).map_err(fem)?;
+        let mut coil = json!({
+            "name": n,
+            "r_ohm_per_m": s.r_ohm_per_m,
+            "l_h_per_m": s.l_h_per_m,
+            "z_re_ohm_per_m": s.z_ohm_per_m.re,
+            "z_im_ohm_per_m": s.z_ohm_per_m.im,
+        });
+        if !pts.is_empty() {
+            let probes = probe_eddy(built.mesh(), &s.a, 1.0, &pts).map_err(fem)?;
+            coil["points"] = probe::harmonic_json(&probes, &|id| shape_name(&built, id));
+        }
+        Ok(coil)
+    })?
+    .into_iter();
     let mut static_entry: Option<Value> = None;
     let mut results = Vec::with_capacity(frequencies.len());
     for &f in &frequencies {
@@ -221,26 +273,7 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
             results.push(static_entry.clone().unwrap_or(Value::Null));
             continue;
         }
-        let coils = names
-            .iter()
-            .map(|n| {
-                let problem = built.eddy_problem(n, f).map_err(fem)?;
-                let s =
-                    solve_eddy_current_observed(&problem, &mut cancel::observer()).map_err(fem)?;
-                let mut coil = json!({
-                    "name": n,
-                    "r_ohm_per_m": s.r_ohm_per_m,
-                    "l_h_per_m": s.l_h_per_m,
-                    "z_re_ohm_per_m": s.z_ohm_per_m.re,
-                    "z_im_ohm_per_m": s.z_ohm_per_m.im,
-                });
-                if !pts.is_empty() {
-                    let probes = probe_eddy(built.mesh(), &s.a, 1.0, &pts).map_err(fem)?;
-                    coil["points"] = probe::harmonic_json(&probes, &|id| shape_name(&built, id));
-                }
-                Ok(coil)
-            })
-            .collect::<Result<Vec<Value>, String>>()?;
+        let coils: Vec<Value> = harmonic.by_ref().take(names.len()).collect();
         if coils.is_empty() {
             return Err("model: the model has no conductors".into());
         }
@@ -266,10 +299,9 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
     });
     if let Some(currents) = bh_currents(args)? {
         let problem = built.nonlinear_magnetostatic_problem().map_err(fem)?;
-        let curves = names
-            .iter()
-            .enumerate()
-            .map(|(k, n)| {
+        let curves = solve_all(
+            &names.iter().enumerate().collect::<Vec<_>>(),
+            |&(k, n), _| {
                 let c = inductance_curve(&problem, k, &currents, &NewtonOptions::default())
                     .map_err(fem)?;
                 Ok(json!({
@@ -287,8 +319,8 @@ pub(super) fn extract_rl(args: &Value) -> Result<Value, String> {
                     })).collect::<Vec<_>>(),
                     "newton_iterations": c.newton_iterations,
                 }))
-            })
-            .collect::<Result<Vec<Value>, String>>()?;
+            },
+        )?;
         out["inductance_curves"] = json!(curves);
         out["nonlinear_materials"] = json!(built
             .bh_curves()
@@ -320,6 +352,7 @@ fn bh_currents(args: &Value) -> Result<Option<Vec<f64>>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::solve_all;
     use crate::tools::call;
     use jouleon_fem2d::custom::CustomModel;
     use jouleon_fem2d::eddy::solve_eddy_current;
@@ -357,6 +390,25 @@ mod tests {
             .unwrap()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn the_first_error_ends_the_other_solves() {
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let items: Vec<usize> = (0..200).collect();
+        let r = solve_all(&items, |&k, _| {
+            started.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            if k == 3 {
+                Err("model: k = 3".to_string())
+            } else {
+                Ok(json!(k))
+            }
+        });
+        assert_eq!(r, Err("model: k = 3".to_string()));
+        assert!(started.into_inner() < 100);
+        let r = solve_all(&items, |&k, _| Ok(json!(k))).unwrap();
+        assert_eq!(json!(r), json!(items));
     }
 
     #[test]
