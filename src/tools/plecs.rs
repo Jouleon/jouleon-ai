@@ -5,6 +5,7 @@
 //! model names a local file instead of copying its thousands of numbers into the arguments; the
 //! file is only read. Nothing is saved.
 
+use jouleon_core::losses::FreewheelKind;
 use jouleon_io::plecs::{PlecsConditions, PlecsModel, PlecsRecordInput};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -87,6 +88,7 @@ pub(super) fn input_schema() -> Value {
                 "items": { "type": "number", "description": "Junction temperature in °C" },
                 "description": "Junction temperatures for the full energy tables in °C, strictly increasing; omit for no tables"
             },
+            "e_on_diode": { "type": "string", "enum": ["with_recovery", "without_recovery"], "description": "Freewheeling device of the E_on measurement, which the file does not state; take it from the datasheet, omit when unknown: with_recovery = body diode, without_recovery = SiC Schottky diode or GaN HEMT" },
             "id": { "type": "string", "description": "Library id of the component: letters, digits, - and _; default made from the part number" }
         }
     })
@@ -104,6 +106,7 @@ struct Args {
     variables: std::collections::BTreeMap<String, f64>,
     #[serde(default)]
     temperatures: Vec<f64>,
+    e_on_diode: Option<FreewheelKind>,
     id: Option<String>,
 }
 
@@ -235,7 +238,8 @@ pub(super) fn import_plecs_model(args: &Value) -> Result<Value, String> {
         None => id_of(&m.part_number),
     };
     notes.push("not checked by a person yet: compare the values with the datasheet".into());
-    let input = PlecsRecordInput::new(id, NOT_CHECKED);
+    let mut input = PlecsRecordInput::new(id, NOT_CHECKED);
+    input.e_on_diode = a.e_on_diode;
     let component = match m.mosfet_record(&c, &input) {
         Ok(record) => {
             notes.push(NOTE_SCALING.into());

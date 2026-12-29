@@ -17,7 +17,9 @@
 
 use jouleon_core::circuit::templates::{PeriodicResult, RESONANT_SWITCH_NAMES};
 use jouleon_core::circuit::transformer_losses;
-use jouleon_core::losses::{DiodeParams, EnergyScaling, Losses, MosfetParams};
+use jouleon_core::losses::{
+    DiodeParams, EnergyScaling, FreewheelKind, Losses, MosfetParams, TurnOnBasis,
+};
 use jouleon_core::topology::{
     efficiency, BidirectionalCllOperatingPoint, BoostOperatingPoint, BoostRectifier, BoostWaveform,
     CllcOperatingPoint, DabOperatingPoint, FlybackMode, FlybackOperatingPoint,
@@ -25,9 +27,10 @@ use jouleon_core::topology::{
     ResonantLosses, ResonantSwitch, ZvsResult, DAB_SWITCHES, FULL_BRIDGE_POSITIONS,
     RESONANT_SWITCHES,
 };
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::{buck_switch, core_error, num};
+use super::{buck_switch, core_error, num, ResultWarnings};
 
 /// Names of the four positions of a full bridge, in the core's order.
 pub(super) const POSITIONS: [&str; 4] = ["a_upper", "a_lower", "b_upper", "b_lower"];
@@ -43,7 +46,7 @@ pub(super) fn mosfet_schema(description: &str) -> Value {
     s["description"] = json!(format!(
         "{description}. Inline values (object: r_ds_on_25 in Ω, r_ds_on_tc in 1/K, e_on_ref and \
          e_off_ref in J at i_ref in A and v_ref in V, their temperature coefficients e_on_tc and \
-         e_off_tc in 1/K) or a library MOSFET id (string, see \
+         e_off_tc in 1/K, freewheel: the diode of the E_on test and a second E_on) or a library MOSFET id (string, see \
          list_components)"
     ));
     s
@@ -62,7 +65,8 @@ pub(super) fn diode_schema(description: &str) -> Value {
             "t_j_ref": { "type": "number", "description": "Reference junction temperature of V_F0 and r_F in °C", "default": 25 },
             "e_rec_ref": { "type": "number", "description": "Reverse-recovery energy at i_ref and v_ref in J, >= 0", "default": 0 },
             "i_ref": { "type": "number", "description": "Test current of e_rec_ref in A, > 0 (required with e_rec_ref > 0)" },
-            "v_ref": { "type": "number", "description": "Test voltage of e_rec_ref in V, > 0 (required with e_rec_ref > 0)" }
+            "v_ref": { "type": "number", "description": "Test voltage of e_rec_ref in V, > 0 (required with e_rec_ref > 0)" },
+            "recovery": { "type": "string", "enum": ["with_recovery", "without_recovery"], "description": "Kind of the diode, decides which turn-on energy of the switch counts: with_recovery = pn diode, without_recovery = SiC Schottky diode. Default: with_recovery if e_rec_ref > 0, else unknown" }
         },
         "required": ["v_f0", "r_f"]
     })
@@ -81,7 +85,10 @@ const RESULT_CONVENTION: &str = "Switch currents are signed (MOSFET drain to sou
     to cathode): i_avg_a, i_rms_a, i_on_a and i_off_a (currents at the turn-on / turn-off \
     instant; a MOSFET with i_on_a <= 0 turns on at zero voltage, i_on_a > 0 is hard switching), \
     plus v_block_v where defined, conduction_w and switching_w per position, total_w, \
-    efficiency_switches_only (null without power flow) and warnings. Ideal model: no dead time, \
+    efficiency_switches_only (null without power flow), warnings and warning_details. turn_on per \
+    position says how the turn-on energy fits the freewheeling device: includes_recovery, no_recovery, \
+    not_stated (the data name no test diode, taken as the usual body diode), too_high, too_low, maybe_too_high, \
+    maybe_too_low (these four with a warning), null without a hard turn-on. Ideal model: no dead time, \
     output capacitances or winding losses. Units: V, A, Ω, H, F, J, s, Hz, W, °C.";
 
 pub(super) fn boost_description() -> String {
@@ -454,6 +461,12 @@ pub(super) fn diode_arg(args: &Value, key: &str) -> Result<DiodeParams, String> 
         r_f_tc: f("r_f_tc", Some(0.0))?,
         e_rec_ref,
         e_scaling: scaling,
+        recovery: match v.get("recovery") {
+            None | Some(Value::Null) => None,
+            Some(k) => {
+                Some(FreewheelKind::deserialize(k).map_err(|e| format!("{key}: recovery: {e}"))?)
+            }
+        },
     })
 }
 
@@ -730,6 +743,7 @@ fn position(
     i_off: f64,
     v_block: Option<f64>,
     l: &Losses,
+    turn_on: Option<TurnOnBasis>,
 ) -> Value {
     let mut m = Map::new();
     m.insert("i_avg_a".into(), json!(i_avg));
@@ -741,7 +755,16 @@ fn position(
     }
     m.insert("conduction_w".into(), json!(l.conduction));
     m.insert("switching_w".into(), json!(l.switching));
+    m.insert("turn_on".into(), json!(turn_on));
     Value::Object(m)
+}
+
+/// Warnings of a loss tool: the texts of the argument handling, then those of the turn-on energies.
+fn warnings(texts: Vec<String>, turn_on: &[Option<TurnOnBasis>]) -> ResultWarnings {
+    let mut w = ResultWarnings::default();
+    texts.into_iter().for_each(|t| w.text(t));
+    w.losses(&jouleon_io::turn_on_warnings(turn_on.iter().copied()));
+    w
 }
 
 /// `null` when the efficiency is undefined (no power flow, losses above the input).
@@ -757,7 +780,12 @@ pub(super) fn boost_losses(args: &Value) -> Result<Value, String> {
             .map_err(|e| core_error(e, &["high_side", "low_side"]))?;
     let w = a.op.waveform(sync).map_err(|e| core_error(e, &[]))?;
     let p_out = a.op.p_out().map_err(|e| core_error(e, &[]))?;
-    Ok(boost_result(&a.op, &w, &l, sync, p_out, a.warnings))
+    let turn_on =
+        a.op.turn_on_basis(&a.rectifier, &a.low_side)
+            .map_err(|e| core_error(e, &[]))?;
+    let mut out = boost_result(&a.op, &w, &l, sync, p_out, turn_on);
+    warnings(a.warnings, &[turn_on.0, turn_on.1]).insert_into(&mut out);
+    Ok(out)
 }
 
 fn boost_result(
@@ -766,7 +794,7 @@ fn boost_result(
     l: &jouleon_core::topology::BoostLosses,
     sync: bool,
     p_out: f64,
-    warnings: Vec<String>,
+    (on_hs, on_ls): (Option<TurnOnBasis>, Option<TurnOnBasis>),
 ) -> Value {
     // Q: drain to source; the synchronous rectifier carries its current source to drain
     // (negative); the diode anode to cathode.
@@ -780,11 +808,10 @@ fn boost_result(
         "i_l_peak_a": w.i_peak,
         "i_in_avg_a": w.i_l_avg,
         "p_out_w": p_out,
-        "low_side": position(w.i_avg_switch, w.i_rms_switch, w.i_valley, w.i_peak, Some(op.v_out), &l.low_side),
-        "high_side": position(s * w.i_avg_rectifier, w.i_rms_rectifier, i_on_hs, i_off_hs, Some(op.v_out), &l.high_side),
+        "low_side": position(w.i_avg_switch, w.i_rms_switch, w.i_valley, w.i_peak, Some(op.v_out), &l.low_side, on_ls),
+        "high_side": position(s * w.i_avg_rectifier, w.i_rms_rectifier, i_on_hs, i_off_hs, Some(op.v_out), &l.high_side, on_hs),
         "total_w": l.total(),
         "efficiency_switches_only": eff(p_out, l.total()),
-        "warnings": warnings,
     })
 }
 
@@ -811,12 +838,20 @@ pub(super) fn dab_losses(args: &Value) -> Result<Value, String> {
             let s = &r.switches[first + k];
             m.insert(
                 (*name).into(),
-                position(s.i_avg, s.i_rms, -i_switched, i_switched, None, &s.losses),
+                position(
+                    s.i_avg,
+                    s.i_rms,
+                    -i_switched,
+                    i_switched,
+                    None,
+                    &s.losses,
+                    s.turn_on,
+                ),
             );
         }
         Value::Object(m)
     };
-    Ok(json!({
+    let mut out = json!({
         "power_w": p,
         "i_in_avg_a": i_in,
         "i_out_avg_a": i_out,
@@ -830,8 +865,10 @@ pub(super) fn dab_losses(args: &Value) -> Result<Value, String> {
         "secondary": bridge(4, c.i_switched_secondary),
         "total_w": r.total(),
         "efficiency_switches_only": eff(p, r.total()),
-        "warnings": Vec::<String>::new(),
-    }))
+    });
+    let turn_on: Vec<_> = r.switches.iter().map(|s| s.turn_on).collect();
+    warnings(Vec::new(), &turn_on).insert_into(&mut out);
+    Ok(out)
 }
 
 pub(super) fn full_bridge_losses(args: &Value) -> Result<Value, String> {
@@ -857,7 +894,15 @@ pub(super) fn full_bridge_losses(args: &Value) -> Result<Value, String> {
         };
         primary.insert(
             (*name).into(),
-            position(i_avg, w.i_switch_rms, -i_tr, i_tr, None, &r.primary[k]),
+            position(
+                i_avg,
+                w.i_switch_rms,
+                -i_tr,
+                i_tr,
+                None,
+                &r.primary[k],
+                None,
+            ),
         );
         rectifier.insert(
             (*name).into(),
@@ -897,7 +942,10 @@ pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
             .map_err(|e| core_error(e, &["switch", "rectifier"]))?;
     let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
     let s = if a.synchronous { -1.0 } else { 1.0 };
-    Ok(json!({
+    let turn_on =
+        a.op.turn_on_basis(&a.switch, &a.rectifier)
+            .map_err(|e| core_error(e, &[]))?;
+    let mut out = json!({
         "mode": match w.mode { FlybackMode::Continuous => "ccm", FlybackMode::Discontinuous => "dcm" },
         "duty": w.duty,
         "i_m_on_avg_a": w.i_m_on_avg,
@@ -914,6 +962,7 @@ pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
             w.i_switch_off,
             Some(w.v_switch_off),
             &l.switch,
+            turn_on,
         ),
         "rectifier": position(
             s * w.i_rectifier_avg,
@@ -922,11 +971,13 @@ pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
             s * w.i_rectifier_off,
             Some(w.v_rectifier_off),
             &l.rectifier,
+            None,
         ),
         "total_w": l.total(),
         "efficiency_switches_only": eff(p, l.total()),
-        "warnings": Vec::<String>::new(),
-    }))
+    });
+    warnings(Vec::new(), &[turn_on]).insert_into(&mut out);
+    Ok(out)
 }
 
 pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
@@ -942,6 +993,9 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
     let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
     let w = a.op.waveforms().map_err(|e| core_error(e, &[]))?;
     let s = if a.synchronous { -1.0 } else { 1.0 };
+    let turn_on =
+        a.op.turn_on_basis([&a.switches; 2], [&a.rectifier; 2])
+            .map_err(|e| core_error(e, &[]))?;
     let side = |k: usize| {
         (
             position(
@@ -951,6 +1005,7 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
                 w.i_switch_off,
                 Some(w.v_switch_off),
                 &l.switches[k],
+                turn_on[k],
             ),
             position(
                 s * w.i_rectifier_avg,
@@ -959,11 +1014,12 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
                 s * w.i_rectifier_off,
                 Some(w.v_rectifier_off),
                 &l.rectifiers[k],
+                None,
             ),
         )
     };
     let ((sa, ra), (sb, rb)) = (side(0), side(1));
-    Ok(json!({
+    let mut out = json!({
         "duty": w.duty,
         "i_in_avg_a": w.i_in_avg,
         "l_lk_h": a.l_lk,
@@ -972,8 +1028,9 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
         "rectifier": { "a": ra, "b": rb },
         "total_w": l.total(),
         "efficiency_switches_only": eff(p, l.total()),
-        "warnings": Vec::<String>::new(),
-    }))
+    });
+    warnings(Vec::new(), &turn_on).insert_into(&mut out);
+    Ok(out)
 }
 
 /// The model of the resonant tools from `args["method"]`: `true` for the first-harmonic approximation.
@@ -1098,6 +1155,7 @@ fn resonant_result(
                     "v_block_v": v_dc,
                     "conduction_w": s.losses.conduction,
                     "switching_w": s.losses.switching,
+                    "turn_on": s.turn_on,
                 }),
             );
         }
@@ -1107,16 +1165,16 @@ fn resonant_result(
     m.insert("secondary".into(), bridge(4, v_out));
     m.insert("total_w".into(), json!(r.total));
     m.insert("efficiency_switches_only".into(), eff(r.p_out, r.total));
-    let mut warnings = Vec::<String>::new();
+    let mut texts = Vec::<String>::new();
     if fha {
-        warnings.push(
+        texts.push(
             "first-harmonic approximation: power and losses can be off by more than a factor of two \
              away from the series resonance; method \"exact\" has no such error"
                 .into(),
         );
     }
     if !r.zvs {
-        warnings.push(
+        texts.push(
             "the current at the turn-on of the driving bridge is not negative: it does not turn on at \
              zero voltage"
                 .into(),
@@ -1135,11 +1193,13 @@ fn resonant_result(
             }),
         );
         if let Some(w) = z.warning() {
-            warnings.push(w);
+            texts.push(w);
         }
     }
-    m.insert("warnings".into(), json!(warnings));
-    Value::Object(m)
+    let turn_on: Vec<_> = r.switches.iter().map(|s| s.turn_on).collect();
+    let mut out = Value::Object(m);
+    warnings(texts, &turn_on).insert_into(&mut out);
+    out
 }
 
 /// The eight switches of a resonant converter: four primary, four secondary.
@@ -1258,6 +1318,7 @@ pub(super) fn resonant_period_result(
                     "v_block_v": v_dc,
                     "conduction_w": l.conduction,
                     "switching_w": l.switching,
+                    "turn_on": r.losses.devices[first + k].turn_on,
                 }),
             );
         }
