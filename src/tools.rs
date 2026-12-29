@@ -1043,7 +1043,7 @@ fn base_specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "template": { "type": "string", "enum": ["buck", "half_bridge", "b6", "boost", "dab", "full_bridge", "flyback", "push_pull", "cllc", "bidirectional_cll"], "description": "Converter template. boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll take the operating-point fields and inline devices of boost_losses, dab_losses, full_bridge_losses, flyback_losses, push_pull_losses, cllc_losses, bidirectional_cll_losses (no load / duty) plus c_out in F (boost, full_bridge, flyback: output capacitance, > 0; push_pull: optional, default the template's nominal value) and t_j in °C; result: signals.<element> current statistics, power, losses.devices[] and clamp_w (flyback, push_pull), flyback needs l_lk > 0 and CCM. cllc and bidirectional_cll (exact circuit of the mode-1 FHA model, both bridges between two DC sources, direction forward or reverse, f_sw sets the power) additionally return, in the case convention of the mode-1 tools, f_r_hz, p_out_w (into v_out, signed), i_out_a, i_in_avg_a, primary_tank_rms_a / secondary_tank_rms_a (cllc) or tank_rms_a / transformer_secondary_rms_a (bidirectional_cll), magnetizing_rms_a and primary.* / secondary.* {i_avg_a, i_rms_a, i_on_a, i_off_a (A at the switching events of the period, null without event), v_block_v, conduction_w, switching_w}, plus losses.snubber_w (numerical snubber, see k_snubber); t_dead must be 0" },
+                    "template": { "type": "string", "enum": ["buck", "half_bridge", "b6", "boost", "dab", "full_bridge", "flyback", "push_pull", "cllc", "bidirectional_cll"], "description": "Converter template. boost, dab, full_bridge, flyback, push_pull, cllc, bidirectional_cll take the operating-point fields and inline devices of boost_losses, dab_losses, full_bridge_losses, flyback_losses, push_pull_losses, cllc_losses, bidirectional_cll_losses (no load / duty) plus c_out in F (boost, full_bridge, flyback: output capacitance, > 0; push_pull: optional, default the template's nominal value) and t_j in °C; result: signals.<element> current statistics, power, losses.devices[] and clamp_w (flyback, push_pull), flyback needs l_lk > 0 and CCM, push_pull has the turn-on energy that its l_lk leaves. cllc and bidirectional_cll (circuit of the mode-1 tools, both bridges between two DC sources, direction forward or reverse, f_sw sets the power) additionally return, in the case convention of the mode-1 tools, f_r_hz, p_out_w (into v_out, signed), i_out_a, i_in_avg_a, primary_tank_rms_a / secondary_tank_rms_a (cllc) or tank_rms_a / transformer_secondary_rms_a (bidirectional_cll), magnetizing_rms_a and primary.* / secondary.* {i_avg_a, i_rms_a, i_on_a, i_off_a (A at the switching events of the period, null without event), v_block_v, conduction_w, switching_w}, plus losses.snubber_w (numerical snubber, see k_snubber); t_dead must be 0" },
                     "direction": { "type": "string", "enum": ["forward", "reverse"], "description": "cllc / bidirectional_cll: power flow direction, forward = v_in to v_out (primary bridge drives), reverse = v_out to v_in", "default": "forward" },
                     "secondary_leakage_rel": { "type": "number", "description": "bidirectional_cll: part of the series inductance l_s that the template places on the secondary winding (its transformer needs a leakage on every winding), referred, in 1, in (0, 1); default 1e-4 (core CLL_SECONDARY_LEAKAGE_REL). A numerical parameter: the tank has none, and at a tank-sensitive point it shifts the power by about 0.1 % at 1e-4; lower it (e.g. 1e-6) together with k_snubber for accuracy" },
                     "k_snubber": { "type": "number", "description": "cllc / bidirectional_cll: capacitance of the numerical snubber across the receiving bridge, referred to the primary, as a fraction of the primary resonant capacitance in 1, > 0 (core default 1e-4). It delays each rectifier commutation by about the square root of k_snubber and so raises the power of a tank-sensitive operating point (about 7 % at k = 1e-4 for the symmetric CLLC 400 V to 380 V at 162 kHz); a smaller value is more accurate and stiffer (smaller steps, longer run)" },
@@ -1148,12 +1148,13 @@ fn base_specs() -> Vec<ToolSpec> {
 
 /// Schema of a project argument: the JSON object of a `.jouleon` file (format in `jouleon-io`).
 fn project_schema() -> Value {
+    let newest = jouleon_io::FORMAT_VERSION;
     json!({
         "type": "object",
-        "description": "Project file content as JSON object with integer format_version (1 to 21; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design, format 9 a study of type `circuit` with an embedded schematic, which runs with circuit_losses and circuit_frequency_response instead), \
+        "description": format!("Project file content as JSON object with integer format_version (1 to {newest}; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design, format 9 a study of type `circuit` with an embedded schematic, which runs with circuit_losses and circuit_frequency_response instead), \
                         name, units (si), parts, thermal and study; all numbers in SI units \
                         (V, A, H, Hz, °C, K/W, s). Pass a project from the user's message \
-                        unchanged"
+                        unchanged")
     })
 }
 
@@ -1247,8 +1248,10 @@ fn buck_mosfet_schema(description: &str) -> Value {
             "id": { "type": "string", "description": "Name of the device (informational)" },
             "r_ds_on_25": { "type": "number", "description": "On-state resistance R_DS(on) at 25 °C in Ω, >= 0" },
             "r_ds_on_tc": { "type": "number", "description": "Linear temperature coefficient of R_DS(on) in K^-1 (e.g. 0.006)", "default": 0 },
-            "e_on_ref": { "type": "number", "description": "Turn-on energy at i_ref and v_ref in J, >= 0" },
-            "e_off_ref": { "type": "number", "description": "Turn-off energy at i_ref and v_ref in J, >= 0" },
+            "e_on_ref": { "type": "number", "description": "Turn-on energy at i_ref, v_ref and 25 °C in J, >= 0; the datasheet value measured with a body diode contains the recovery of that diode" },
+            "e_off_ref": { "type": "number", "description": "Turn-off energy at i_ref, v_ref and 25 °C in J, >= 0" },
+            "e_on_tc": { "type": "number", "description": "Relative temperature coefficient of the turn-on energy above 25 °C in K^-1 (e.g. 0.0036 for a 1200 V SiC MOSFET, from the datasheet curve over T_j)", "default": 0 },
+            "e_off_tc": { "type": "number", "description": "Relative temperature coefficient of the turn-off energy above 25 °C in K^-1", "default": 0 },
             "i_ref": { "type": "number", "description": "Test current of the switching energies in A, > 0 (energies scale linearly with current)" },
             "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0 (energies scale linearly with voltage)" }
         },
@@ -1583,6 +1586,8 @@ const COMPONENT_UNITS: &[(&str, &str)] = &[
     ("r_ds_on_tc", "1/K"),
     ("e_on_ref", "J"),
     ("e_off_ref", "J"),
+    ("e_on_tc", "1/K"),
+    ("e_off_tc", "1/K"),
     ("i_ref", "A"),
     ("v_ref", "V"),
     // Foster elements of z_th_jc
@@ -1946,6 +1951,8 @@ fn buck_switch(key: &str, v: &Value) -> Result<(MosfetParams, Option<f64>), Stri
             e_off_ref: field("e_off_ref", None)?,
             i_ref: field("i_ref", None)?,
             v_ref: field("v_ref", None)?,
+            e_on_tc: field("e_on_tc", Some(0.0))?,
+            e_off_tc: field("e_off_tc", Some(0.0))?,
         },
         None,
     ))
@@ -2988,6 +2995,8 @@ fn shared_heatsink_temperatures(args: &Value) -> Result<Value, String> {
                 e_off_ref: 0.0,
                 i_ref: 1.0,
                 v_ref: 1.0,
+                e_on_tc: 0.0,
+                e_off_tc: 0.0,
             },
             p_fixed,
         });
@@ -3374,6 +3383,8 @@ mod tests {
             e_off_ref: 3e-5,
             i_ref: 40.0,
             v_ref: 60.0,
+            e_on_tc: 0.0,
+            e_off_tc: 0.0,
         };
         // High side from the library (device_id), low side inline: per-switch override.
         let mut a = buck_thermal_args();
@@ -4322,6 +4333,8 @@ mod tests {
             e_off_ref: 0.0,
             i_ref: 1.0,
             v_ref: 1.0,
+            e_on_tc: 0.0,
+            e_off_tc: 0.0,
         };
         let (t, res) = sink
             .solve_coupled(

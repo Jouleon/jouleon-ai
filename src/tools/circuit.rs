@@ -1244,6 +1244,7 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
                 None => PushPullTemplate::nominal_c_out(&a.op).map_err(|e| core_error(e, &[]))?,
             };
             let t = PushPullTemplate::from_operating_point(&a.op, c_out, devices)
+                .and_then(|t| t.with_leakage(a.l_lk))
                 .map_err(|e| core_error(e, &[]))?;
             (PeriodicTemplate::PushPull(t), a.t_j, "V_in", &["I_load"])
         }

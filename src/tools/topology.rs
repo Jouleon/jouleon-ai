@@ -21,8 +21,9 @@ use jouleon_core::losses::{DiodeParams, EnergyScaling, Losses, MosfetParams};
 use jouleon_core::topology::{
     efficiency, BidirectionalCllOperatingPoint, BoostOperatingPoint, BoostRectifier, BoostWaveform,
     CllcOperatingPoint, DabOperatingPoint, FlybackMode, FlybackOperatingPoint,
-    FullBridgeOperatingPoint, PowerDirection, PushPullOperatingPoint, ResonantLosses, DAB_SWITCHES,
-    FULL_BRIDGE_POSITIONS, RESONANT_SWITCHES,
+    FullBridgeOperatingPoint, PowerDirection, PushPullOperatingPoint, ResonantExactLosses,
+    ResonantLosses, ResonantSwitch, ZvsResult, DAB_SWITCHES, FULL_BRIDGE_POSITIONS,
+    RESONANT_SWITCHES,
 };
 use serde_json::{json, Map, Value};
 
@@ -41,7 +42,8 @@ pub(super) fn mosfet_schema(description: &str) -> Value {
     s["type"] = json!(["object", "string"]);
     s["description"] = json!(format!(
         "{description}. Inline values (object: r_ds_on_25 in Ω, r_ds_on_tc in 1/K, e_on_ref and \
-         e_off_ref in J at i_ref in A and v_ref in V) or a library MOSFET id (string, see \
+         e_off_ref in J at i_ref in A and v_ref in V, their temperature coefficients e_on_tc and \
+         e_off_tc in 1/K) or a library MOSFET id (string, see \
          list_components)"
     ));
     s
@@ -184,8 +186,10 @@ pub(super) fn flyback_description() -> String {
          primary magnetizing current during the on-time), i_m_valley_a, i_m_peak_a, duty_eff \
          (power-transfer fraction), t_commutation_s (CCM turn-on commutation of the leakage), \
          i_m_turn_on_a (magnetizing current at the switch turn-on), clamp_w and \
-         per position switch and rectifier the switch quantities. With l_lk > 0 the switch and \
-         the rectifier turn on at zero current (leakage limits di/dt). {RESULT_CONVENTION}"
+         per position switch and rectifier the switch quantities. In CCM the \
+         leakage slows the turn-on: the switch has the part of e_on_ref and the rectifier diode the \
+         part of e_rec_ref that are left, none in DCM. c_oss adds the energy of the output \
+         capacitance that e_off_ref does not contain. {RESULT_CONVENTION}"
     )
 }
 
@@ -201,6 +205,7 @@ pub(super) fn flyback_schema() -> Value {
             "l_lk": { "type": "number", "description": "Leakage inductance referred to the primary in H, >= 0", "default": 0 },
             "v_clamp": { "type": "number", "description": "RCD clamp voltage in V, > n·v_out (unused for l_lk = 0)", "default": 0 },
             "f_sw": num_prop("Switching frequency in Hz, > 0"),
+            "c_oss": { "type": "number", "description": "Energy-equivalent output capacitance of the switch in F, >= 0 (0: no capacitive turn-on loss)", "default": 0 },
             "switch_device": mosfet_schema("Primary switch"),
             "rectifier_diode": diode_schema("Output rectifier diode (alternative to rectifier_device)"),
             "rectifier_device": mosfet_schema("Synchronous rectifier MOSFET (alternative to rectifier_diode)"),
@@ -216,7 +221,10 @@ pub(super) fn push_pull_description() -> String {
          inductor in CCM: V_out = 2·D·V_in/n, n = N_p/N_s of one half winding. Rectifier: diodes \
          (rectifier_diode) or synchronous MOSFETs (rectifier_device, negative drain to source \
          current). Returns duty, i_in_avg_a (lossless P_out/V_in), switches.{{a,b}} and \
-         rectifier.{{a,b}}. {RESULT_CONVENTION}"
+         rectifier.{{a,b}}, l_lk_h (the leakage used in H) and clamp_w (loss of the drain clamps at \
+         3·v_in, not in total_w). The turn-on energy is lowered by the leakage: \
+         E_on/(1 + 0.75·l_lk·(di/dt)/v_in) with di/dt from the datasheet energy (an estimate). \
+         {RESULT_CONVENTION}"
     )
 }
 
@@ -230,6 +238,7 @@ pub(super) fn push_pull_schema() -> Value {
             "n": num_prop("Turns ratio N_p/N_s of one half winding in 1, > 0"),
             "i_ripple": num_prop("Peak-to-peak output inductor ripple in A, >= 0"),
             "f_sw": num_prop("Switching frequency of each switch in Hz, > 0 (the output inductor sees 2·f_sw)"),
+            "l_lk": num_prop("Total leakage inductance of the transformer in H, > 0, referred to one primary half; it lowers the turn-on energy and raises the clamp loss (default: a small assumed value, 1e-3·n²·L_out or less; measure it)"),
             "switches_device": mosfet_schema("MOSFET of both primary switches"),
             "rectifier_diode": diode_schema("Rectifier diode (alternative to rectifier_device)"),
             "rectifier_device": mosfet_schema("Synchronous rectifier MOSFET (alternative to rectifier_diode)"),
@@ -249,28 +258,38 @@ fn direction_schema() -> Value {
     })
 }
 
-const RESONANT_RESULT: &str = "First-harmonic approximation (FHA, an approximation: accurate \
-    near the series resonance, off by tens of per cent far from it; periodic_steady_state \
-    simulates the exact circuit). Both DC voltages are fixed, so f_sw sets the power: the FHA \
-    solves the AC load resistance r_ac_ohm (referred to the primary, 8·n²·R_load/π²) from the \
-    voltage gain gain = n·v_out/v_in (forward) or v_in/(n·v_out) (reverse); an operating \
-    point the tank cannot reach at f_sw is an error. Returns direction, f_r_hz (primary series \
-    resonance), gain, r_ac_ohm, q (Z_0/r_ac), phi_rad (phase of the driving current behind \
-    the bridge voltage; > 0: inductive), zvs (phi_rad > 0), p_out_w (into port 2, signed: < 0 \
-    in reverse), i_out_a and i_in_avg_a (DC currents of v_out and v_in, positive = delivered \
-    to v_out / drawn from v_in), the winding RMS currents, magnetizing_rms_a (referred to the \
-    primary), and per position primary.{a_upper,a_lower,b_upper,b_lower} and secondary.* \
-    (primary / secondary bridge) i_rms_a (half the winding current amplitude), i_on_a (drain \
-    to source current at turn-on; <= 0 is zero-voltage turn-on, the receiving bridge switches \
-    at zero current), i_off_a (FHA tank current at the turn-off instant, > 0 is a hard turn-off; a hard \
-    turn-on loss when i_on_a > 0; 0 for the receiving bridge), v_block_v (DC voltage of the bridge), conduction_w, switching_w; plus \
-    total_w, efficiency_switches_only (null without power flow) and warnings. Ideal model: \
-    no winding or core losses; dead time and output capacitance only with c_oss and t_dead > 0, \
-    then the result has zvs_transition {q_required_c, q_available_c, zvs_margin, \
-    t_transition_s (null: swing incomplete), v_residual_v, e_on_j} applied to the FHA current \
-    (a warning when the margin is within the FHA error; for phi <= 0 e_on_j is informative only, \
-    the hard turn-on uses e_on_ref). t_dead must be below 1/(2·f_sw). Units: V, A, Ω, H, F, J, s, \
-    Hz, rad, W, °C.";
+/// Schema of the `method` argument of the resonant tools.
+fn method_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["exact", "fha"],
+        "description": "Model: exact = steady state of the switched circuit with R_DS(on) in the tank (default); fha = first-harmonic approximation with a lossless tank, an estimate that can be off by more than a factor of two in the losses away from the series resonance",
+        "default": "exact"
+    })
+}
+
+const RESONANT_RESULT: &str = "Both DC voltages are fixed, so f_sw sets the power; an operating \
+    point at which no power flows is an error. method exact (default) solves the switched circuit \
+    with the on-resistances of both bridges and ideal edges, as periodic_steady_state simulates it; \
+    method fha is the first-harmonic approximation (an estimate, good only near the series \
+    resonance). Returns method, direction, f_r_hz (primary series resonance), gain (n·v_out/v_in \
+    forward, v_in/(n·v_out) reverse), zvs (the driving bridge turns on with a negative current), \
+    p_out_w (into port 2, signed: < 0 in reverse), i_out_a and i_in_avg_a (DC currents of v_out and \
+    v_in, positive = delivered to v_out / drawn from v_in), the winding RMS currents, \
+    magnetizing_rms_a (referred to the primary), and per position \
+    primary.{a_upper,a_lower,b_upper,b_lower} and secondary.* (primary / secondary bridge) i_rms_a, \
+    i_on_a (drain to source current at turn-on; <= 0 is zero-voltage turn-on, the receiving bridge \
+    switches at zero current), i_off_a (current at the turn-off, > 0 is a hard turn-off; a hard \
+    turn-on loss when i_on_a > 0; 0 for the receiving bridge), v_block_v (DC voltage of the bridge), \
+    conduction_w, switching_w; plus total_w, efficiency_switches_only (null without power flow) and \
+    warnings. Only exact: conduction (part of the period in which the receiving bridge conducts, 0 to \
+    1). Only fha: r_ac_ohm (load resistance referred to the primary, 8·n²·R_load/π²), q (Z_0/r_ac), \
+    phi_rad (phase of the driving current behind the bridge voltage). Not included: winding and core \
+    losses; dead time and output capacitance only with c_oss and t_dead > 0, then the result has \
+    zvs_transition {q_required_c, q_available_c, zvs_margin, t_transition_s (null: swing \
+    incomplete), v_residual_v, e_on_j} with the charge of the tank current (fha: a warning when the \
+    margin is within its error). Without zvs e_on_j is informative only, the hard turn-on uses \
+    e_on_ref. t_dead must be below 1/(2·f_sw). Units: V, A, Ω, H, F, J, s, Hz, rad, W, °C.";
 
 pub(super) fn cllc_description() -> String {
     format!(
@@ -296,6 +315,7 @@ pub(super) fn cllc_schema() -> Value {
             "l_m": num_prop("Magnetizing inductance referred to the primary in H, > 0"),
             "f_sw": num_prop("Switching frequency in Hz, > 0 (sets the power: frequency control)"),
             "direction": direction_schema(),
+            "method": method_schema(),
             "primary_device": mosfet_schema("MOSFET of the four primary switches"),
             "secondary_device": mosfet_schema("MOSFET of the four secondary switches"),
             "c_oss": num_prop("Charge-equivalent output capacitance per switch of the driving bridge in F, >= 0 (default 0: ideal, no ZVS transition model)"),
@@ -329,6 +349,7 @@ pub(super) fn bidirectional_cll_schema() -> Value {
             "l_p": num_prop("Parallel (magnetizing) inductance referred to the primary in H, > 0"),
             "f_sw": num_prop("Switching frequency in Hz, > 0 (sets the power: frequency control)"),
             "direction": direction_schema(),
+            "method": method_schema(),
             "primary_device": mosfet_schema("MOSFET of the four primary switches"),
             "secondary_device": mosfet_schema("MOSFET of the four secondary switches"),
             "c_oss": num_prop("Charge-equivalent output capacitance per switch of the driving bridge in F, >= 0 (default 0: ideal, no ZVS transition model)"),
@@ -574,6 +595,7 @@ pub(super) fn flyback_args(args: &Value) -> Result<FlybackArgs, String> {
             l_lk: num(args, "l_lk", Some(0.0))?,
             v_clamp: num(args, "v_clamp", Some(0.0))?,
             f_sw: num(args, "f_sw", None)?,
+            c_oss: num(args, "c_oss", Some(0.0))?,
         },
         switch: mosfet_arg(args, "switch_device")?,
         rectifier,
@@ -585,6 +607,8 @@ pub(super) fn flyback_args(args: &Value) -> Result<FlybackArgs, String> {
 /// Push-pull: operating point, switches and rectifier.
 pub(super) struct PushPullArgs {
     pub op: PushPullOperatingPoint,
+    /// Leakage inductance in H, given or assumed by the core.
+    pub l_lk: f64,
     pub switches: MosfetParams,
     pub rectifier: DiodeParams,
     pub synchronous: bool,
@@ -593,15 +617,27 @@ pub(super) struct PushPullArgs {
 
 pub(super) fn push_pull_args(args: &Value) -> Result<PushPullArgs, String> {
     let (rectifier, synchronous) = rectifier_arg(args, "rectifier")?;
+    let op = PushPullOperatingPoint {
+        v_in: num(args, "v_in", None)?,
+        v_out: num(args, "v_out", None)?,
+        i_out: num(args, "i_out", None)?,
+        n: num(args, "n", None)?,
+        i_ripple: num(args, "i_ripple", None)?,
+        f_sw: num(args, "f_sw", None)?,
+    };
+    let l_lk = match args.get("l_lk") {
+        Some(v) if !v.is_null() => {
+            let l = num(args, "l_lk", None)?;
+            if l <= 0.0 {
+                return Err(format!("l_lk = {l} H must be > 0"));
+            }
+            l
+        }
+        _ => op.assumed_leakage().map_err(|e| core_error(e, &[]))?,
+    };
     Ok(PushPullArgs {
-        op: PushPullOperatingPoint {
-            v_in: num(args, "v_in", None)?,
-            v_out: num(args, "v_out", None)?,
-            i_out: num(args, "i_out", None)?,
-            n: num(args, "n", None)?,
-            i_ripple: num(args, "i_ripple", None)?,
-            f_sw: num(args, "f_sw", None)?,
-        },
+        op,
+        l_lk,
         switches: mosfet_arg(args, "switches_device")?,
         rectifier,
         synchronous,
@@ -896,10 +932,11 @@ pub(super) fn flyback_losses(args: &Value) -> Result<Value, String> {
 pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
     let a = push_pull_args(args)?;
     let l =
-        a.op.losses(
+        a.op.losses_with_leakage(
             [&a.switches, &a.switches],
             [&a.rectifier, &a.rectifier],
             [a.t_j; 4],
+            a.l_lk,
         )
         .map_err(|e| core_error(e, &[]))?;
     let p = a.op.p_out().map_err(|e| core_error(e, &[]))?;
@@ -929,6 +966,8 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
     Ok(json!({
         "duty": w.duty,
         "i_in_avg_a": w.i_in_avg,
+        "l_lk_h": a.l_lk,
+        "clamp_w": a.op.clamp_loss(a.l_lk).map_err(|e| core_error(e, &[]))?,
         "switches": { "a": sa, "b": sb },
         "rectifier": { "a": ra, "b": rb },
         "total_w": l.total(),
@@ -937,20 +976,94 @@ pub(super) fn push_pull_losses(args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// The model of the resonant tools from `args["method"]`: `true` for the first-harmonic approximation.
+fn is_fha(args: &Value) -> Result<bool, String> {
+    match args.get("method").map(|v| (v, v.as_str())) {
+        None | Some((_, Some("exact"))) => Ok(false),
+        Some((_, Some("fha"))) => Ok(true),
+        Some((v, _)) => Err(format!("method must be \"exact\" or \"fha\", got {v}")),
+    }
+}
+
+/// The quantities that both models of a resonant converter have, as the core gives them.
+struct Resonant<'a> {
+    direction: PowerDirection,
+    gain: f64,
+    zvs: bool,
+    p_out: f64,
+    i_out: f64,
+    i_in: f64,
+    i_1_rms: f64,
+    i_2_rms: f64,
+    i_m_rms: f64,
+    switches: &'a [ResonantSwitch],
+    total: f64,
+    transition: Option<&'a ZvsResult>,
+    /// Keys and values of this model only, first the method.
+    own: Vec<(&'static str, Value)>,
+}
+
+macro_rules! resonant {
+    ($r:expr, $s:expr, $own:expr) => {
+        Resonant {
+            direction: $s.direction,
+            gain: $s.gain,
+            zvs: $s.zvs,
+            p_out: $s.p_out,
+            i_out: $s.i_out,
+            i_in: $s.i_in,
+            i_1_rms: $s.i_1_rms,
+            i_2_rms: $s.i_2_rms,
+            i_m_rms: $s.i_m_rms,
+            switches: &$r.switches,
+            total: $r.total(),
+            transition: $r.zvs.as_ref(),
+            own: $own,
+        }
+    };
+}
+
+impl<'a> From<&'a ResonantLosses> for Resonant<'a> {
+    fn from(r: &'a ResonantLosses) -> Self {
+        let f = &r.fha;
+        let own = vec![
+            ("method", json!("fha")),
+            ("r_ac_ohm", json!(f.r_ac)),
+            ("q", json!(f.q)),
+            ("phi_rad", json!(f.phi)),
+        ];
+        resonant!(r, f, own)
+    }
+}
+
+impl<'a> From<&'a ResonantExactLosses> for Resonant<'a> {
+    fn from(r: &'a ResonantExactLosses) -> Self {
+        let s = &r.state;
+        let own = vec![
+            ("method", json!("exact")),
+            ("conduction", json!(s.conduction)),
+        ];
+        resonant!(r, s, own)
+    }
+}
+
 /// Result of a resonant converter: `cllc` is the CLLC operating point (CLLC keys), `None` for
-/// the CLL; every number is a field of the core's [`ResonantLosses`].
+/// the CLL; every number is a field of the core's result.
 fn resonant_result(
-    r: &ResonantLosses,
+    r: Resonant,
     v_in: f64,
     v_out: f64,
     cllc: Option<&CllcOperatingPoint>,
     f_r_hz: f64,
 ) -> Value {
-    let f = &r.fha;
     let mut m = Map::new();
+    let fha = r.own.iter().any(|(_, v)| v == "fha");
+    for (key, value) in r.own {
+        m.insert(key.into(), value);
+    }
     m.insert(
         "direction".into(),
-        json!(match f.direction {
+        json!(match r.direction {
             PowerDirection::Forward => "forward",
             PowerDirection::Reverse => "reverse",
         }),
@@ -959,22 +1072,19 @@ fn resonant_result(
     if let Some(o) = cllc {
         m.insert("f_r2_hz".into(), json!(o.f_r2()));
     }
-    m.insert("gain".into(), json!(f.gain));
-    m.insert("r_ac_ohm".into(), json!(f.r_ac));
-    m.insert("q".into(), json!(f.q));
-    m.insert("phi_rad".into(), json!(f.phi));
-    m.insert("zvs".into(), json!(f.zvs));
-    m.insert("p_out_w".into(), json!(f.p_out));
-    m.insert("i_out_a".into(), json!(f.i_out));
-    m.insert("i_in_avg_a".into(), json!(f.i_in));
+    m.insert("gain".into(), json!(r.gain));
+    m.insert("zvs".into(), json!(r.zvs));
+    m.insert("p_out_w".into(), json!(r.p_out));
+    m.insert("i_out_a".into(), json!(r.i_out));
+    m.insert("i_in_avg_a".into(), json!(r.i_in));
     let (tank, secondary) = if cllc.is_some() {
         ("primary_tank_rms_a", "secondary_tank_rms_a")
     } else {
         ("tank_rms_a", "transformer_secondary_rms_a")
     };
-    m.insert(tank.into(), json!(f.i_1_rms));
-    m.insert(secondary.into(), json!(f.i_2_rms));
-    m.insert("magnetizing_rms_a".into(), json!(f.i_m_rms));
+    m.insert(tank.into(), json!(r.i_1_rms));
+    m.insert(secondary.into(), json!(r.i_2_rms));
+    m.insert("magnetizing_rms_a".into(), json!(r.i_m_rms));
     let bridge = |first: usize, v_dc: f64| {
         let mut b = Map::new();
         for (k, name) in POSITIONS.iter().enumerate() {
@@ -995,17 +1105,24 @@ fn resonant_result(
     };
     m.insert("primary".into(), bridge(0, v_in));
     m.insert("secondary".into(), bridge(4, v_out));
-    m.insert("total_w".into(), json!(r.total()));
-    m.insert("efficiency_switches_only".into(), eff(f.p_out, r.total()));
+    m.insert("total_w".into(), json!(r.total));
+    m.insert("efficiency_switches_only".into(), eff(r.p_out, r.total));
     let mut warnings = Vec::<String>::new();
-    if !f.zvs {
+    if fha {
         warnings.push(
-            "the first-harmonic phase is not inductive (phi <= 0): the driving bridge does not \
-             turn on at zero voltage"
+            "first-harmonic approximation: power and losses can be off by more than a factor of two \
+             away from the series resonance; method \"exact\" has no such error"
                 .into(),
         );
     }
-    if let Some(z) = &r.zvs {
+    if !r.zvs {
+        warnings.push(
+            "the current at the turn-on of the driving bridge is not negative: it does not turn on at \
+             zero voltage"
+                .into(),
+        );
+    }
+    if let Some(z) = r.transition {
         m.insert(
             "zvs_transition".into(),
             json!({
@@ -1025,34 +1142,38 @@ fn resonant_result(
     Value::Object(m)
 }
 
+/// The eight switches of a resonant converter: four primary, four secondary.
+fn bridges(primary: &MosfetParams, secondary: &MosfetParams) -> Vec<MosfetParams> {
+    [primary, secondary]
+        .iter()
+        .flat_map(|m| vec![(*m).clone(); 4])
+        .collect()
+}
+
 pub(super) fn cllc_losses(args: &Value) -> Result<Value, String> {
     let a = cllc_args(args)?;
-    let sw = [a.primary.clone(), a.secondary.clone()]
-        .iter()
-        .flat_map(|m| vec![m.clone(); 4])
-        .collect::<Vec<_>>();
-    let r =
-        a.op.losses(&sw, &[a.t_j; RESONANT_SWITCHES])
-            .map_err(|e| core_error(e, &[]))?;
-    Ok(resonant_result(
-        &r,
-        a.op.v_in,
-        a.op.v_out,
-        Some(&a.op),
-        a.op.f_r1(),
-    ))
+    let (o, sw) = (&a.op, bridges(&a.primary, &a.secondary));
+    let t_j = [a.t_j; RESONANT_SWITCHES];
+    let result = |r: Resonant| resonant_result(r, o.v_in, o.v_out, Some(o), o.f_r1());
+    let error = |e| core_error(e, &[]);
+    Ok(if is_fha(args)? {
+        result((&o.losses(&sw, &t_j).map_err(error)?).into())
+    } else {
+        result((&o.exact_losses(&sw, &t_j).map_err(error)?).into())
+    })
 }
 
 pub(super) fn bidirectional_cll_losses(args: &Value) -> Result<Value, String> {
     let a = bidirectional_cll_args(args)?;
-    let sw = [a.primary.clone(), a.secondary.clone()]
-        .iter()
-        .flat_map(|m| vec![m.clone(); 4])
-        .collect::<Vec<_>>();
-    let r =
-        a.op.losses(&sw, &[a.t_j; RESONANT_SWITCHES])
-            .map_err(|e| core_error(e, &[]))?;
-    Ok(resonant_result(&r, a.op.v_in, a.op.v_out, None, a.op.f_r()))
+    let (o, sw) = (&a.op, bridges(&a.primary, &a.secondary));
+    let t_j = [a.t_j; RESONANT_SWITCHES];
+    let result = |r: Resonant| resonant_result(r, o.v_in, o.v_out, None, o.f_r());
+    let error = |e| core_error(e, &[]);
+    Ok(if is_fha(args)? {
+        result((&o.losses(&sw, &t_j).map_err(error)?).into())
+    } else {
+        result((&o.exact_losses(&sw, &t_j).map_err(error)?).into())
+    })
 }
 
 /// Result keys of a resonant `periodic_steady_state` (mode 3) in the case convention of the

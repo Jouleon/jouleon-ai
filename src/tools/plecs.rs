@@ -20,7 +20,7 @@ pub(super) const DESCRIPTION: &str =
      and gate voltages, unit in the description of the file, ranges if the file has them). For a \
      converter give its switched current, its voltage, the expected junction temperature and its \
      gate resistances: `component` is a library record that is exact at that point and scales \
-     E_on and E_off linearly with current and voltage from it. Use: component.electrical as \
+     E_on and E_off linearly with current, voltage and junction temperature from it. Use: component.electrical as \
      `device` of buck_thermal, with values.r_th_jc in the thermal path of each switch; or put the \
      component into components.parts of a project and give its id as library_id of a part. Values \
      outside the data of the file are an error, never extrapolated. Names, descriptions and \
@@ -65,7 +65,7 @@ const NOT_CHECKED: &str = "import_plecs_model, not checked by a person";
 
 const NOTE_SCALING: &str =
     "the component is exact at `conditions`; away from it the loss tools scale E_on and E_off \
-     linearly with current and voltage";
+     linearly with current, voltage and junction temperature";
 
 pub(super) fn input_schema() -> Value {
     json!({
