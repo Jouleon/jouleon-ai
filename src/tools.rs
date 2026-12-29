@@ -29,6 +29,7 @@ mod emc_filter;
 mod emission;
 mod fem_input;
 mod field2d;
+mod frequency;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_path;
 mod magnetics;
@@ -109,6 +110,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "circuit_losses",
             description: own_circuit::LOSSES_DESCRIPTION,
             input_schema: own_circuit::losses_schema(project_schema()),
+        },
+        ToolSpec {
+            name: "circuit_frequency_response",
+            description: frequency::DESCRIPTION,
+            input_schema: frequency::schema(project_schema()),
         },
         ToolSpec {
             name: "nonlinear_characteristic",
@@ -237,7 +243,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           MOSFET-like switches first (kind mosfet: v_ds_max in V, r_ds_on_25 in Ω, \
                           r_th_jc in K/W), then IGBT switch positions with antiparallel diode \
                           (kind igbt: v_ces_max in V, i_c_nom in A, r_th_jc of the IGBT and \
-                          r_th_jc_diode in K/W). Every entry has source: {kind: example} for \
+                          r_th_jc_diode in K/W), then thyristors for a schematic (kind thyristor: v_drm in V, \
+                          i_t_av in A, t_q in s, r_th_jc in K/W). Every entry has source: {kind: example} for \
                           generic example parts or {kind: datasheet, title, manufacturer, \
                           document_number, revision, page, url} to cite a real part. Full \
                           records: get_component.",
@@ -756,8 +763,8 @@ fn base_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "get_component",
             description: "Full record of one component of the Jouleon library by id: MOSFET-like \
-                          switches (kind mosfet) and IGBT switch positions with antiparallel diode \
-                          (kind igbt). Returns {kind, component, units}: component is the library \
+                          switches (kind mosfet), IGBT switch positions with antiparallel diode \
+                          (kind igbt) and thyristors (kind thyristor). Returns {kind, component, units}: component is the library \
                           record unchanged (electrical parameters, temperature coefficients, \
                           Z_th,jc Foster elements, source/provenance), units maps every numeric \
                           key of the record to its SI unit (V, A, Ω, J, K/W, s, °C, 1/K, V/K; 1 = \
@@ -829,12 +836,13 @@ fn base_specs() -> Vec<ToolSpec> {
                           conditions (v0, i0, SPICE UIC) or from the DC operating point \
                           (initial_state dc_operating_point): adaptive \
                           trapezoidal steps up to dt_max (fourth-order SDIRK steps where the error control sets a shorter step in a circuit without switches and diodes with DC or sine sources) with exact switching events of switches, \
-                          IGBTs and diodes (piecewise linear). Node \"0\" is ground. Returns the \
+                          IGBTs, thyristors and diodes (piecewise linear). Node \"0\" is ground. Returns the \
                           probes at sample_times or a uniform sample_grid {t_start, t_stop, n} (samples.<probe>[k], local cubic interpolation between steps within the segment between two events, linear with a step, pulse or PWL source; at most 1e6 points x probes), \
                           ringdown measures (measures.<name>.omega_d_rad_s in rad/s, alpha_per_s \
                           in 1/s), optional min/max-decimated waveforms (max_points), switching \
                           events (t_s, element, on, current_a, voltage_v), final_state per \
-                          capacitor (V) and inductor (A), step counts, solver_stats {factorizations, \
+                          capacitor (V) and inductor (A), thyristors [{name, hold_off_s (shortest time from the end of \
+                          the current to the next forward voltage, null = none), t_q_s, violations (turn-offs with less than t_q)}], step counts, solver_stats {factorizations, \
                           linear_solves, matrix_dim, nnz_lu, steps_sdirk} (counts of the linear solver; steps_sdirk = fourth-order SDIRK steps of a circuit without switches and diodes) and warnings. Element \
                           current direction: from nodes[0] through the element to nodes[1]. \
                           Controlled elements for amplifiers and signal chains: vcvs (v = gain · \
@@ -878,9 +886,9 @@ fn base_specs() -> Vec<ToolSpec> {
                                 "items": {
                                     "type": "object",
                                     "properties": {
-                                        "kind": { "type": "string", "enum": ["resistor", "capacitor", "inductor", "voltage_source", "current_source", "switch", "diode", "igbt", "vcvs", "vccs", "op_amp"], "description": "Element kind; the fields below say which kind uses them" },
+                                        "kind": { "type": "string", "enum": ["resistor", "capacitor", "inductor", "voltage_source", "current_source", "switch", "diode", "igbt", "thyristor", "vcvs", "vccs", "op_amp"], "description": "Element kind; the fields below say which kind uses them" },
                                         "name": { "type": "string", "description": "Unique element name (probes, events)" },
-                                        "nodes": { "type": "array", "description": "[n_plus, n_minus] node names; \"0\" is ground. Diode: [anode, cathode]; switch / igbt: [drain or collector, source or emitter]; vcvs / vccs: the output terminals; op_amp: [output, output reference (usually \"0\")]", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
+                                        "nodes": { "type": "array", "description": "[n_plus, n_minus] node names; \"0\" is ground. Diode, thyristor: [anode, cathode]; switch / igbt: [drain or collector, source or emitter]; vcvs / vccs: the output terminals; op_amp: [output, output reference (usually \"0\")]", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
                                         "control": { "type": "array", "description": "vcvs / vccs: [c_plus, c_minus] control node names (two different nodes); the control voltage is v(c_plus) - v(c_minus) in V, no current flows into them", "minItems": 2, "maxItems": 2, "items": { "type": "string" } },
                                         "gain": { "type": "number", "description": "vcvs: voltage gain in 1 (V/V): v(n_plus) - v(n_minus) = gain · control voltage" },
                                         "gm": { "type": "number", "description": "vccs: transconductance in S: gm · control voltage flows from n_plus through the source into n_minus" },
@@ -919,10 +927,23 @@ fn base_specs() -> Vec<ToolSpec> {
                                             },
                                             "required": ["kind"]
                                         },
-                                        "r_on": { "type": "number", "description": "switch / diode / igbt: on-state (slope) resistance in Ω, >= 0 (0 = ideal)", "default": 0 },
-                                        "r_off": { "type": "number", "description": "switch / diode / igbt: off-state resistance in Ω, > r_on", "default": TEMPLATE_R_OFF },
+                                        "r_on": { "type": "number", "description": "switch / diode / igbt / thyristor: on-state (slope) resistance in Ω, >= 0 (0 = ideal)", "default": 0 },
+                                        "r_off": { "type": "number", "description": "switch / diode / igbt / thyristor: off-state resistance in Ω, > r_on", "default": TEMPLATE_R_OFF },
                                         "v_f0": { "type": "number", "description": "diode: forward threshold voltage in V, >= 0", "default": 0 },
                                         "v_ce0": { "type": "number", "description": "igbt: collector-emitter threshold voltage in V, >= 0 (forward conduction only)", "default": 0 },
+                                        "v_t0": { "type": "number", "description": "thyristor: on-state threshold voltage in V, >= 0", "default": 0 },
+                                        "t_q": { "type": "number", "description": "thyristor: turn-off time in s, >= 0; the result thyristors compares it with the hold-off time (0 = no check)", "default": 0 },
+                                        "firing": {
+                                            "type": "object",
+                                            "description": "thyristor: gate pulse once per line period, from the angle natural + alpha for width, angles in rad of the source voltage sin(2·π·f_line·t), in a three-phase bridge that of phase a to neutral; it conducts from the pulse until its current ends",
+                                            "properties": {
+                                                "f_line": { "type": "number", "description": "Line frequency in Hz, > 0" },
+                                                "natural": { "type": "number", "description": "Natural commutation point in rad: 0 and pi in a single-phase bridge; pi/6 + (k-1)*pi/3 for thyristor k = 1..6 of a three-phase bridge", "default": 0 },
+                                                "alpha": { "type": "number", "description": "Firing angle in rad, 0 to pi" },
+                                                "width": { "type": "number", "description": "Pulse width in rad, > 0 and < 2*pi; more than pi/3 in a three-phase bridge", "default": std::f64::consts::FRAC_PI_3 * 2.0 }
+                                            },
+                                            "required": ["f_line", "alpha"]
+                                        },
                                         "gate": {
                                             "type": "object",
                                             "description": "switch / igbt: PWM gate, on during [phase·T + t_dead, phase·T + duty·T) of every period T = 1/f_sw (complementary: the rest of the period, turn-on delayed by t_dead)",
@@ -1129,7 +1150,7 @@ fn base_specs() -> Vec<ToolSpec> {
 fn project_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Project file content as JSON object with integer format_version (1 to 20; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design, format 9 a study of type `circuit` with an embedded schematic, which runs with circuit_losses instead), \
+        "description": "Project file content as JSON object with integer format_version (1 to 21; format 4 and later may carry a `simulation` section with mode analytic | switching | shooting, format 7 a `components` section with own part records, format 8 load_profile, optimizer and study.inductor.design, format 9 a study of type `circuit` with an embedded schematic, which runs with circuit_losses and circuit_frequency_response instead), \
                         name, units (si), parts, thermal and study; all numbers in SI units \
                         (V, A, H, Hz, °C, K/W, s). Pass a project from the user's message \
                         unchanged"
@@ -1347,9 +1368,10 @@ pub fn call_with(name: &str, args: &Value, ctx: &ToolContext) -> Result<Value, S
         "get_component" => get_component(args, &ctx.components),
         "validate_project" => validate_project(&*project_args(args, ctx)?),
         "evaluate_project" => evaluate_project(&*project_args(args, ctx)?),
-        "load_profile_simulate" | "optimize_design" | "circuit_losses" => {
-            call_tool(name, &*project_args(args, ctx)?)
-        }
+        "load_profile_simulate"
+        | "optimize_design"
+        | "circuit_losses"
+        | "circuit_frequency_response" => call_tool(name, &*project_args(args, ctx)?),
         "signal_analysis"
         | "conducted_emission"
         | "emc_filter_response"
@@ -1441,6 +1463,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "emc_trade_off" => emc_filter::emc_trade_off(args),
         "load_profile_simulate" => mission::load_profile_simulate(args),
         "circuit_losses" => own_circuit::circuit_losses(args),
+        "circuit_frequency_response" => frequency::circuit_frequency_response(args),
         "nonlinear_characteristic" => own_circuit::nonlinear_characteristic(args),
         "magnetics_design" => design::magnetics_design(args),
         "optimize_design" => optimizer::optimize_design(args),
@@ -1460,12 +1483,13 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
-/// `list_components`: the library MOSFETs, then the library IGBTs (fields as in the spec);
+/// `list_components`: the library MOSFETs, then the library IGBTs and thyristors (fields as in the spec);
 /// after them the records embedded in the open project (`embedded`, same fields plus
 /// `origin: "project"`).
 fn list_components(embedded: &jouleon_library::Library) -> Value {
     let mosfets = jouleon_library::builtin().into_iter().map(mosfet_entry);
     let igbts = jouleon_library::builtin_igbts().into_iter().map(igbt_entry);
+    let thyristors = (jouleon_library::builtin_thyristors().into_iter()).map(thyristor_entry);
     let project = embedded
         .parts
         .iter()
@@ -1476,7 +1500,13 @@ fn list_components(embedded: &jouleon_library::Library) -> Value {
             e["origin"] = json!("project");
             e
         });
-    Value::Array(mosfets.chain(igbts).chain(project).collect())
+    Value::Array(
+        mosfets
+            .chain(igbts)
+            .chain(thyristors)
+            .chain(project)
+            .collect(),
+    )
 }
 
 /// One MOSFET line of `list_components`.
@@ -1510,6 +1540,21 @@ fn igbt_entry(r: jouleon_library::IgbtRecord) -> Value {
             "source": component_source(&r.source),
         })
     }
+}
+
+/// One thyristor line of `list_components`.
+fn thyristor_entry(r: jouleon_library::ThyristorRecord) -> Value {
+    json!({
+        "id": r.id,
+        "kind": "thyristor",
+        "description": r.description,
+        "technology": r.technology,
+        "v_drm": r.v_drm,
+        "i_t_av": r.i_t_av,
+        "t_q": r.t_q,
+        "r_th_jc": r.z_th_jc.r_th(),
+        "source": component_source(&r.source),
+    })
 }
 
 /// Provenance of a library record for citing it: `{kind: "example"}` or `{kind: "datasheet",
@@ -1553,6 +1598,10 @@ const COMPONENT_UNITS: &[(&str, &str)] = &[
     ("r_g_on", "Ω"),
     ("r_g_off", "Ω"),
     ("e_rec_ref", "J"),
+    // ThyristorRecord
+    ("v_drm", "V"),
+    ("i_t_av", "A"),
+    ("t_q", "s"),
     // LinearOnState
     ("t_j_ref", "°C"),
     ("v_0_ref", "V"),
@@ -1609,6 +1658,9 @@ fn get_component(args: &Value, embedded: &jouleon_library::Library) -> Result<Va
     } else if let Some(r) = jouleon_library::find_igbt(id) {
         from_project = false;
         ("igbt", serde_json::to_value(r))
+    } else if let Some(r) = jouleon_library::find_thyristor(id) {
+        from_project = false;
+        ("thyristor", serde_json::to_value(r))
     } else {
         return Err(format!("unknown component: {id}"));
     };
@@ -3050,12 +3102,13 @@ mod tests {
     }
 
     #[test]
-    fn list_components_lists_mosfets_then_igbts() {
+    fn list_components_lists_mosfets_then_igbts_then_thyristors() {
         let r = call("list_components", &json!({})).unwrap();
         let items = r.as_array().unwrap();
         let mosfets = jouleon_library::builtin();
         let igbts = jouleon_library::builtin_igbts();
-        assert_eq!(items.len(), mosfets.len() + igbts.len());
+        let thyristors = jouleon_library::builtin_thyristors();
+        assert_eq!(items.len(), mosfets.len() + igbts.len() + thyristors.len());
         for (item, s) in items.iter().zip(&mosfets) {
             assert_eq!(item["id"], json!(s.id));
             assert_eq!(item["kind"], "mosfet");
@@ -3069,6 +3122,12 @@ mod tests {
             assert_eq!(item["i_c_nom"], json!(rec.i_c_nom));
             assert_eq!(item["r_th_jc"], json!(rec.igbt.z_th_jc.r_th()));
             assert_eq!(item["r_th_jc_diode"], json!(rec.diode.z_th_jc.r_th()));
+        }
+        let last = &items[mosfets.len() + igbts.len()..];
+        for (item, rec) in last.iter().zip(&thyristors) {
+            assert_eq!(item["id"], json!(rec.id));
+            assert_eq!(item["kind"], "thyristor");
+            assert_eq!(item["t_q"], json!(rec.t_q));
         }
         assert!(items.iter().any(|i| i["id"] == "example-igbt-1200v"));
     }
