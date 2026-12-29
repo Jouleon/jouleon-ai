@@ -122,7 +122,7 @@ fn controller_schema() -> Value {
                 "items": { "type": "object", "properties": {
                     "name": name,
                     "kind": { "type": "object", "description": "Default: duty cycle", "properties": {
-                        "type": { "type": "string", "enum": ["duty", "frequency", "phase", "state", "level"], "description": "duty: duty cycle (1); frequency: switching frequency in Hz; phase: shift in periods, added to the drawn phase (thyristor: firing angle / 2*pi); state: switches on (1) or off (0) at once; level: threshold of a comparator, without gates" },
+                        "type": { "type": "string", "enum": ["duty", "frequency", "phase", "state", "level"], "description": "duty: duty cycle (1); frequency: switching frequency in Hz; phase: shift in periods, added to the drawn phase (thyristor: added to the drawn alpha, 0.25 = 90 degrees later); state: switches on (1) or off (0) at once; level: threshold of a comparator, without gates" },
                         "min": { "type": "number", "description": "frequency in Hz, phase in periods: smallest value" },
                         "max": { "type": "number", "description": "frequency in Hz, phase in periods: largest value" }
                     }, "required": ["type"] },
@@ -369,10 +369,18 @@ pub(super) fn schematic_create(args: &Value) -> Result<Value, String> {
             }
             let mut s = Schematic::from_circuit(&c, title.unwrap_or("Circuit"))
                 .map_err(|e| e.to_string())?;
-            // The characteristic as given, not as the table it became in the circuit.
+            // As given: the characteristic, not the table it became in the circuit; the firing angle, not
+            // its sum with the natural commutation point.
             for (name, data) in circuit::characteristics(args)? {
                 if let Some(x) = s.symbols.iter_mut().find(|x| x.name == name) {
                     x.data = data;
+                }
+            }
+            for (name, given) in circuit::firings(args)? {
+                if let Some(SymbolData::Thyristor { firing, .. }) =
+                    (s.symbols.iter_mut().find(|x| x.name == name)).map(|x| &mut x.data)
+                {
+                    *firing = given;
                 }
             }
             s

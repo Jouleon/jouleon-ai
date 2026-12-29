@@ -2,8 +2,8 @@
 //! (jouleon/jouleon#427). Only mapping: the numbers come from [`jouleon_io::analyse_document_frequency`].
 
 use jouleon_io::{
-    analyse_document_frequency, new_frequency_analysis, FrequencyAnalysis, FrequencyNote,
-    FrequencyRun, Study, MAX_FREQUENCY_POINTS,
+    analyse_document_frequency, new_frequency_analysis, new_loop_frequencies, FrequencyAnalysis,
+    FrequencyNote, FrequencyRun, Study, MAX_FREQUENCY_POINTS,
 };
 use serde_json::{json, Map, Value};
 
@@ -41,7 +41,7 @@ pub(super) fn schema(project: Value) -> Value {
                 "type": "object",
                 "description": "response: where the small sine goes in",
                 "properties": {
-                    "type": { "type": "string", "enum": ["source", "duty", "phase", "frequency"], "description": "source: value of a voltage or current source; duty: duty cycle (per 1); phase: phase shift, or firing angle of thyristors (per period); frequency: switching frequency (per Hz)" },
+                    "type": { "type": "string", "enum": ["source", "duty", "phase", "frequency"], "description": "source: value of a voltage or current source; duty: duty cycle (per 1); phase: phase shift, or firing angle of thyristors (per period, 2*pi rad); frequency: switching frequency (per Hz)" },
                     "symbol": text("source: name of the source"),
                     "gates": names("duty, phase, frequency: names of the switches, both of a phase leg"),
                     "sampling": { "type": "string", "enum": ["natural", "period_start"], "description": "duty, phase: natural = comparison with a sawtooth at the edge, period_start = value taken at the start of the period (digital, without computation delay)", "default": "natural" }
@@ -55,8 +55,8 @@ pub(super) fn schema(project: Value) -> Value {
             "amplitude": { "type": "number", "description": "loop_gain: peak value of the test signal, > 0, about 1 % of the value of the output: duty cycle in 1, frequency in Hz, phase in periods, level in the unit of its signal" },
             "t_settle": { "type": "number", "description": "loop_gain: time in s, >= 0, until the loop has settled; default t_stop of the project" },
             "f_min": { "type": "number", "description": "Lowest frequency in Hz, > 0; default: that of the project, else a thousandth of the switching frequency" },
-            "f_max": { "type": "number", "description": "Highest frequency in Hz, > f_min; default: that of the project, else 0.45 of the switching frequency. A loop gain ends below half the sampling frequency" },
-            "points": { "type": "integer", "minimum": 2, "maximum": MAX_FREQUENCY_POINTS, "description": "Number of frequencies, evenly spaced on a logarithmic axis (count)", "default": DEFAULT_POINTS }
+            "f_max": { "type": "number", "description": "Highest frequency in Hz, > f_min; default: that of the project, else 0.45 of the switching frequency. A loop gain has to end below half the sampling frequency, else an error; its default is at most 0.45 of the sampling frequency" },
+            "points": { "type": "integer", "minimum": 2, "maximum": MAX_FREQUENCY_POINTS, "description": "Number of frequencies, evenly spaced on a logarithmic axis (count); a loop gain takes at most 200", "default": DEFAULT_POINTS }
         },
         "required": ["project"]
     })
@@ -82,9 +82,12 @@ pub(super) fn circuit_frequency_response(args: &Value) -> Result<Value, String> 
     else {
         return Err("the project has no own circuit (study type circuit)".into());
     };
-    let mut a =
-        (analysis.frequency_response.clone()).unwrap_or_else(|| new_frequency_analysis(schematic));
     let quantity = args.get("quantity").and_then(Value::as_str);
+    let start = || match &analysis.controller {
+        Some(c) if quantity == Some("loop_gain") => new_loop_frequencies(schematic, c),
+        _ => new_frequency_analysis(schematic),
+    };
+    let mut a = (analysis.frequency_response.clone()).unwrap_or_else(start);
     let mut q = Map::new();
     for (name, keys) in KEYS {
         for key in keys {

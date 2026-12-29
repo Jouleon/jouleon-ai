@@ -154,6 +154,13 @@ fn thyristor_in_a_transient() {
     )
     .unwrap();
     assert_eq!(s["elements"][1]["kind"], "thyristor");
+    let t1 = &s["schematic"]["symbols"].as_array().unwrap()[1];
+    assert_eq!(t1["name"], "T1");
+    let firing = &t1["params"]["firing"];
+    assert_eq!(
+        (num(&firing["natural"]), num(&firing["alpha"])),
+        (0.0, alpha)
+    );
     let args = json!({ "schematic": s["schematic"], "t_stop": 0.04, "dt_max": 2e-5 });
     let again = call("schematic_simulate", &args).unwrap();
     assert_eq!(again["thyristors"][0]["t_q_s"], t["t_q_s"]);

@@ -228,7 +228,7 @@ fn node_pair(n: &mut Netlist, e: &Value, key: &str, at: &str) -> Result<[NodeId;
 }
 
 /// Firing pulse of a thyristor from its `firing` object (Hz and rad).
-fn firing(v: &Value, at: &str) -> Result<Pwm, String> {
+fn firing(v: &Value, at: &str) -> Result<Firing, String> {
     let g = v
         .get("firing")
         .filter(|g| g.is_object())
@@ -242,7 +242,7 @@ fn firing(v: &Value, at: &str) -> Result<Pwm, String> {
         follows: None,
     };
     firing.validate().map_err(|e| format!("{at} firing: {e}"))?;
-    Ok(firing.gate())
+    Ok(firing)
 }
 
 /// Symbol data of the capacitor or inductor `e` with its characteristic, if it has one.
@@ -276,6 +276,7 @@ fn reactive(data: &SymbolData) -> Result<ElementKind, String> {
 }
 
 /// Name and symbol data of every element of `args.circuit` with a `saturation` or a `bias`.
+/// The thyristors have their firing in [`firings`].
 pub(super) fn characteristics(args: &Value) -> Result<Vec<(String, SymbolData)>, String> {
     let elements = args.pointer("/circuit/elements").and_then(Value::as_array);
     let given = |e: &Value, key: &str| e.get(key).is_some_and(|v| !v.is_null());
@@ -291,6 +292,16 @@ pub(super) fn characteristics(args: &Value) -> Result<Vec<(String, SymbolData)>,
             };
             nonlinear.then(|| reactive_data(e, kind, name).map(|d| (name.to_string(), d)))
         })
+        .collect()
+}
+
+/// Name and firing of every thyristor of `args.circuit`.
+pub(super) fn firings(args: &Value) -> Result<Vec<(String, Firing)>, String> {
+    let elements = args.pointer("/circuit/elements").and_then(Value::as_array);
+    (elements.into_iter().flatten())
+        .filter(|e| e.get("kind").and_then(Value::as_str) == Some("thyristor"))
+        .filter_map(|e| Some((e, e.get("name")?.as_str()?)))
+        .map(|(e, name)| Ok((name.to_string(), firing(e, name)?)))
         .collect()
 }
 
@@ -409,7 +420,7 @@ fn netlist(args: &Value) -> Result<Netlist, String> {
                 r_off: f("r_off", Some(TEMPLATE_R_OFF))?,
                 v_t0: f("v_t0", Some(0.0))?,
                 t_q: f("t_q", Some(0.0))?,
-                gate: firing(e, &at)?,
+                gate: firing(e, &at)?.gate(),
             },
             "vcvs" => ElementKind::Vcvs {
                 gain: f("gain", None)?,

@@ -935,7 +935,7 @@ fn base_specs() -> Vec<ToolSpec> {
                                         "t_q": { "type": "number", "description": "thyristor: turn-off time in s, >= 0; the result thyristors compares it with the hold-off time (0 = no check)", "default": 0 },
                                         "firing": {
                                             "type": "object",
-                                            "description": "thyristor: gate pulse once per line period, from the angle natural + alpha for width, angles in rad of a line voltage sin(2·π·f_line·t); it conducts from the pulse until its current ends",
+                                            "description": "thyristor: gate pulse once per line period, from the angle natural + alpha for width, angles in rad of the source voltage sin(2·π·f_line·t), in a three-phase bridge that of phase a to neutral; it conducts from the pulse until its current ends",
                                             "properties": {
                                                 "f_line": { "type": "number", "description": "Line frequency in Hz, > 0" },
                                                 "natural": { "type": "number", "description": "Natural commutation point in rad: 0 and pi in a single-phase bridge; pi/6 + (k-1)*pi/3 for thyristor k = 1..6 of a three-phase bridge", "default": 0 },
