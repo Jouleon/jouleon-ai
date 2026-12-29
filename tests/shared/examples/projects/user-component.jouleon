@@ -1,5 +1,5 @@
 {
-  "format_version": 20,
+  "format_version": 21,
   "name": "Example: buck 48→12 V, 20 A with an embedded user component",
   "units": "si",
   "parts": [
