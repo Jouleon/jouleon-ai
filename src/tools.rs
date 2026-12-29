@@ -1226,8 +1226,10 @@ fn buck_mosfet_schema(description: &str) -> Value {
             "id": { "type": "string", "description": "Name of the device (informational)" },
             "r_ds_on_25": { "type": "number", "description": "On-state resistance R_DS(on) at 25 °C in Ω, >= 0" },
             "r_ds_on_tc": { "type": "number", "description": "Linear temperature coefficient of R_DS(on) in K^-1 (e.g. 0.006)", "default": 0 },
-            "e_on_ref": { "type": "number", "description": "Turn-on energy at i_ref and v_ref in J, >= 0" },
-            "e_off_ref": { "type": "number", "description": "Turn-off energy at i_ref and v_ref in J, >= 0" },
+            "e_on_ref": { "type": "number", "description": "Turn-on energy at i_ref, v_ref and 25 °C in J, >= 0; the datasheet value measured with a body diode contains the recovery of that diode" },
+            "e_off_ref": { "type": "number", "description": "Turn-off energy at i_ref, v_ref and 25 °C in J, >= 0" },
+            "e_on_tc": { "type": "number", "description": "Relative temperature coefficient of the turn-on energy above 25 °C in K^-1 (e.g. 0.0036 for a 1200 V SiC MOSFET, from the datasheet curve over T_j)", "default": 0 },
+            "e_off_tc": { "type": "number", "description": "Relative temperature coefficient of the turn-off energy above 25 °C in K^-1", "default": 0 },
             "i_ref": { "type": "number", "description": "Test current of the switching energies in A, > 0 (energies scale linearly with current)" },
             "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0 (energies scale linearly with voltage)" }
         },
@@ -1538,6 +1540,8 @@ const COMPONENT_UNITS: &[(&str, &str)] = &[
     ("r_ds_on_tc", "1/K"),
     ("e_on_ref", "J"),
     ("e_off_ref", "J"),
+    ("e_on_tc", "1/K"),
+    ("e_off_tc", "1/K"),
     ("i_ref", "A"),
     ("v_ref", "V"),
     // Foster elements of z_th_jc
@@ -1894,6 +1898,8 @@ fn buck_switch(key: &str, v: &Value) -> Result<(MosfetParams, Option<f64>), Stri
             e_off_ref: field("e_off_ref", None)?,
             i_ref: field("i_ref", None)?,
             v_ref: field("v_ref", None)?,
+            e_on_tc: field("e_on_tc", Some(0.0))?,
+            e_off_tc: field("e_off_tc", Some(0.0))?,
         },
         None,
     ))
@@ -2936,6 +2942,8 @@ fn shared_heatsink_temperatures(args: &Value) -> Result<Value, String> {
                 e_off_ref: 0.0,
                 i_ref: 1.0,
                 v_ref: 1.0,
+                e_on_tc: 0.0,
+                e_off_tc: 0.0,
             },
             p_fixed,
         });
@@ -3315,6 +3323,8 @@ mod tests {
             e_off_ref: 3e-5,
             i_ref: 40.0,
             v_ref: 60.0,
+            e_on_tc: 0.0,
+            e_off_tc: 0.0,
         };
         // High side from the library (device_id), low side inline: per-switch override.
         let mut a = buck_thermal_args();
@@ -4263,6 +4273,8 @@ mod tests {
             e_off_ref: 0.0,
             i_ref: 1.0,
             v_ref: 1.0,
+            e_on_tc: 0.0,
+            e_off_tc: 0.0,
         };
         let (t, res) = sink
             .solve_coupled(

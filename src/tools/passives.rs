@@ -467,6 +467,7 @@ pub(super) fn converter_filter_design(args: &Value) -> Result<Value, String> {
                 l_lk,
                 v_clamp: opt(args, "v_clamp")?.unwrap_or(0.0),
                 f_sw,
+                c_oss: 0.0,
             };
             if l_lk > 0.0 && args.get("v_clamp").is_none() {
                 return Err("flyback with l_lk > 0 needs v_clamp (V)".into());

@@ -38,7 +38,9 @@ fn values_and_component_at_the_operating_point() {
     close(&r["values"]["r_th_jc"], 0.5);
     let c = &r["component"];
     assert_eq!(c["id"], "my-part");
-    close(&c["electrical"]["e_on_ref"], 0.33e-3);
+    // Straight line through 25 °C and the operating point: 0.3 mJ·(1 + 0.001·100 K) = 0.33 mJ.
+    close(&c["electrical"]["e_on_ref"], 0.3e-3);
+    close(&c["electrical"]["e_on_tc"], 0.001);
     assert_eq!(c["electrical"]["v_ref"], 800.0);
     // The record itself says that nobody checked it.
     let by = c["source"]["extracted_by"]["by"].as_str().unwrap();
@@ -79,7 +81,9 @@ fn component_feeds_the_loss_tools() {
         .unwrap()
     };
     let by_hand = json!({ "r_ds_on_25": 0.044, "r_ds_on_tc": 0.004, "e_on_ref": 0.2e-3,
-                          "e_off_ref": 0.08e-3, "i_ref": 50.0, "v_ref": 800.0 });
+                          "e_off_ref": 0.08e-3, "i_ref": 50.0, "v_ref": 800.0,
+                          // File: E_on·(1 + 0.001·(T − 25 °C)); E_off 0.08 mJ at 25 °C, 0.1 mJ at 175 °C.
+                          "e_on_tc": 0.001, "e_off_tc": 0.25 / 150.0 });
     let t_j = |v: &Value| {
         v["high_side"]["t_j_c"]
             .as_f64()
@@ -89,7 +93,7 @@ fn component_feeds_the_loss_tools() {
     assert!((t_j(&got) - t_j(&want)).abs() < 1e-6 && t_j(&want) > 30.0);
 
     let project = json!({
-        "format_version": 15, "name": "Buck", "units": "si",
+        "format_version": 22, "name": "Buck", "units": "si",
         "components": { "parts": [r["component"]] },
         "parts": [{ "id": "hs", "library_id": "my-part", "kind": "mosfet" },
                   { "id": "ls", "library_id": "my-part", "kind": "mosfet" }],

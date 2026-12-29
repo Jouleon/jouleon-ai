@@ -186,7 +186,7 @@ pub fn app_specs() -> Vec<ToolSpec> {
                         "enum": templates,
                         "description": format!("Parameter keys: {}", keys.join("; ")),
                     },
-                    "values": change("Only what the user named; leave out the rest, it keeps the template's value"),
+                    "values": change("Only what the user named; the rest keeps the template's value"),
                     "netlist": { "type": "string", "description": "SPICE netlist of an own circuit, title in the first line" },
                     "name": { "type": "string", "description": "Project name" },
                 }),

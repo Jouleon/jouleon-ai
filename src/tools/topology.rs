@@ -42,7 +42,8 @@ pub(super) fn mosfet_schema(description: &str) -> Value {
     s["type"] = json!(["object", "string"]);
     s["description"] = json!(format!(
         "{description}. Inline values (object: r_ds_on_25 in Ω, r_ds_on_tc in 1/K, e_on_ref and \
-         e_off_ref in J at i_ref in A and v_ref in V) or a library MOSFET id (string, see \
+         e_off_ref in J at i_ref in A and v_ref in V, their temperature coefficients e_on_tc and \
+         e_off_tc in 1/K) or a library MOSFET id (string, see \
          list_components)"
     ));
     s
@@ -185,8 +186,10 @@ pub(super) fn flyback_description() -> String {
          primary magnetizing current during the on-time), i_m_valley_a, i_m_peak_a, duty_eff \
          (power-transfer fraction), t_commutation_s (CCM turn-on commutation of the leakage), \
          i_m_turn_on_a (magnetizing current at the switch turn-on), clamp_w and \
-         per position switch and rectifier the switch quantities. With l_lk > 0 the switch and \
-         the rectifier turn on at zero current (leakage limits di/dt). {RESULT_CONVENTION}"
+         per position switch and rectifier the switch quantities. In CCM the \
+         leakage slows the turn-on: the switch has the part of e_on_ref and the rectifier diode the \
+         part of e_rec_ref that are left, none in DCM. c_oss adds the energy of the output \
+         capacitance that e_off_ref does not contain. {RESULT_CONVENTION}"
     )
 }
 
@@ -202,6 +205,7 @@ pub(super) fn flyback_schema() -> Value {
             "l_lk": { "type": "number", "description": "Leakage inductance referred to the primary in H, >= 0", "default": 0 },
             "v_clamp": { "type": "number", "description": "RCD clamp voltage in V, > n·v_out (unused for l_lk = 0)", "default": 0 },
             "f_sw": num_prop("Switching frequency in Hz, > 0"),
+            "c_oss": { "type": "number", "description": "Energy-equivalent output capacitance of the switch in F, >= 0 (0: no capacitive turn-on loss)", "default": 0 },
             "switch_device": mosfet_schema("Primary switch"),
             "rectifier_diode": diode_schema("Output rectifier diode (alternative to rectifier_device)"),
             "rectifier_device": mosfet_schema("Synchronous rectifier MOSFET (alternative to rectifier_diode)"),
@@ -591,6 +595,7 @@ pub(super) fn flyback_args(args: &Value) -> Result<FlybackArgs, String> {
             l_lk: num(args, "l_lk", Some(0.0))?,
             v_clamp: num(args, "v_clamp", Some(0.0))?,
             f_sw: num(args, "f_sw", None)?,
+            c_oss: num(args, "c_oss", Some(0.0))?,
         },
         switch: mosfet_arg(args, "switch_device")?,
         rectifier,

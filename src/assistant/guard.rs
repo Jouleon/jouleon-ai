@@ -904,6 +904,7 @@ mod tests {
             ("r_th_jc_diode", Some("K/W")),
             ("z_th", Some("K/W")),
             ("e_on_ref", Some("J")),
+            ("e_on_tc", None),
             ("b_peak_t", Some("T")),
             ("delta_skin_m", Some("m")),
             ("tau", Some("s")),
