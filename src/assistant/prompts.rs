@@ -235,7 +235,7 @@ pub(crate) const MAX_QUOTED_ERROR_CHARS: usize = 300;
 /// The tools that take a Jouleon project as `project` ([`super::context::PROJECT_TOOLS`]),
 /// in the order [`Language::pasted_project_hint`] lists them, with their purpose in English
 /// and German.
-pub(crate) const PROJECT_TOOL_PURPOSES: [(&str, &str, &str); 6] = [
+pub(crate) const PROJECT_TOOL_PURPOSES: [(&str, &str, &str); 7] = [
     (
         "evaluate_project",
         "to evaluate losses and temperatures",
@@ -245,6 +245,11 @@ pub(crate) const PROJECT_TOOL_PURPOSES: [(&str, &str, &str); 6] = [
         "circuit_losses",
         "for the losses and temperatures of an own circuit",
         "für Verluste und Temperaturen einer eigenen Schaltung",
+    ),
+    (
+        "circuit_frequency_response",
+        "for the frequency response of an own circuit",
+        "für den Frequenzgang einer eigenen Schaltung",
     ),
     ("optimize_design", "to optimise", "zum Optimieren"),
     (

@@ -22,11 +22,12 @@ const ITEM_MAX_CHARS: usize = 300;
 const CIRCUIT_MAX_CHARS: usize = 700;
 
 /// Tools that take the open project when their `project` argument is omitted.
-pub const PROJECT_TOOLS: [&str; 6] = [
+pub const PROJECT_TOOLS: [&str; 7] = [
     "validate_project",
     "evaluate_project",
     "load_profile_simulate",
     "circuit_losses",
+    "circuit_frequency_response",
     "magnetics_design",
     "optimize_design",
 ];

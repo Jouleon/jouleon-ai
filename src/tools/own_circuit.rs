@@ -9,6 +9,7 @@ use jouleon_core::losses::AirGap;
 use jouleon_io::schematic::{inductor_from_core, SymbolData};
 use jouleon_io::{
     simulate_circuit_document, CircuitAnalysisMode, CircuitProjectRun, JunctionOverTime, Study,
+    ThyristorHoldOff,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -37,7 +38,9 @@ pub(super) const LOSSES_DESCRIPTION: &str = "Simulates the own circuit of a Joul
      conduction_w, switching_w, reverse_recovery_w, total_w, t_j_c (steady state, over time the mean \
      of the averaging window), t_j_peak_c (over time: highest value in the window, else null), \
      t_j_max_c (limit of the part)}], device_loss_w, passive_loss_w, source_power_w, t_sink_c, \
-     thermal_nodes [{name, t_c}] of a drawn thermal network, window_s (averaging window), warnings and \
+     thermal_nodes [{name, t_c}] of a drawn thermal network, thyristors [{name, hold_off_s \
+     (shortest time from the end of the current to the next forward voltage, null = none), t_q_s, \
+     violations}] (count of turn-offs with a hold-off time below t_q: a real thyristor would conduct again), window_s (averaging window), warnings and \
      series {t_s, signals: {expression: {unit, values}}}. signals are expressions of V(node), \
      I(element), and with temperatures over time T(device) in °C, P(device) in W and T(name) of a net \
      or probe of the drawn thermal network; default with junction_over_time: every T and P. Heating \
@@ -101,7 +104,7 @@ struct LossArgs {
 }
 
 /// The arguments without `null` entries.
-fn read<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
+pub(super) fn read<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
     let given: serde_json::Map<_, _> = args
         .as_object()
         .ok_or("the arguments must be an object")?
@@ -190,8 +193,18 @@ fn run_json(r: &CircuitProjectRun) -> Value {
         "source_power_w": r.p_sources,
         "t_sink_c": r.t_sink,
         "thermal_nodes": thermal_nodes(r),
+        "thyristors": thyristors(&r.run.thyristors),
         "window_s": [r.run.window_start, r.run.window_end],
     })
+}
+
+/// Hold-off times of the thyristors of a run.
+pub(crate) fn thyristors(all: &[ThyristorHoldOff]) -> Vec<Value> {
+    all.iter()
+        .map(|t| {
+            json!({ "name": t.name, "hold_off_s": t.hold_off, "t_q_s": t.t_q, "violations": t.violations })
+        })
+        .collect()
 }
 
 /// Temperatures of the thermal network drawn in the schematic: `[{name, t_c}]`.
@@ -334,7 +347,7 @@ struct CharacteristicArgs {
 
 /// `v` as a `T`, named `what` in errors. A key that `T` does not have is an error: the types of the project
 /// file ignore it.
-fn exactly<T: serde::de::DeserializeOwned + serde::Serialize>(
+pub(super) fn exactly<T: serde::de::DeserializeOwned + serde::Serialize>(
     v: &Value,
     what: &str,
 ) -> Result<T, String> {

@@ -30,13 +30,14 @@ pub const MAX_PLOT_SIGNALS: usize = 8;
 
 /// The views of the app that [`AppAction::OpenView`] can open. The names are stored on devices
 /// and are part of the action's schema, so they are never renamed.
-pub const APP_VIEWS: [&str; 16] = [
+pub const APP_VIEWS: [&str; 17] = [
     "project",
     "results",
     "schematic",
     "plot",
     "switching",
     "emc",
+    "frequency",
     "field",
     "magnetics",
     "mission",
@@ -146,7 +147,7 @@ pub fn app_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "app_open_view",
-            description: "Show a view of the Jouleon app next to the conversation.",
+            description: "Show a view of the app next to the chat.",
             input_schema: object(
                 json!({ "view": { "type": "string", "enum": APP_VIEWS } }),
                 json!(["view"]),

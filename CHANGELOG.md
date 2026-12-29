@@ -4,6 +4,25 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.21.0] - 2026-12-29
+
+### Added
+
+- Tool `circuit_frequency_response` (jouleon/jouleon#427): response of the own circuit of a project to a small
+  signal on a source, a duty cycle, a phase shift or the switching frequency; input and output impedance; loop gain
+  of the controller with its margins.
+- `schematic_simulate`, `switching_edge`: the outputs of the controller may set the switching frequency, a phase
+  shift, a switch state or a threshold (`kind`), and `comparators` call the script between the samples
+  (jouleon/jouleon#425). The result has `comparator_calls`.
+- `transient_simulate`, `schematic_create`: element kind `thyristor` with a firing angle (jouleon/jouleon#426).
+  Runs with thyristors return their hold-off times against t_q in `thyristors`.
+- `list_components` and `get_component` list the thyristors of the library, after the IGBTs.
+- App view `frequency` (Bode plot).
+
+### Changed
+
+- Pin jouleon-core 3.15.0, library 3.9.0, fem2d 3.2.2, io 12.0.0 (project format 21) and vcs 3.1.13.
+
 ## [3.20.2] - 2026-12-29
 
 ### Changed

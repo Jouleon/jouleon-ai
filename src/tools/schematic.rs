@@ -51,9 +51,9 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
      schematic_to_netlist) or element names. Returns the transient_simulate result \
      (samples at sample_times, optional min/max-decimated waveforms with max_points, \
      measures, switching events, final_state, step counts, warnings) plus nodes and the \
-     schematic warnings. With controller the duty cycles come from a digital controller, a Rhai \
-     script called once per sampling period (closed loop); the result then has controller: \
-     {samples, t_s, inputs, outputs, signals, steps}, each signal with unit, first, last, min, \
+     schematic warnings. With controller a Rhai script sets duty cycles, frequencies, phase shifts or \
+     switch states (closed loop), once per sampling period and at the crossings of its comparators; the \
+     result then has controller: {samples, comparator_calls (counts), t_s, inputs, outputs, signals, steps}, each signal with unit, first, last, min, \
      max and values at t_s (at most 1000 evenly spaced samples); steps: after the start and each \
      load or source step the overshoot, undershoot (in unit), t_settling_s (into ±1 % of the set \
      point, null = not reached), final_error and final_ripple of an input with a set point \
@@ -64,7 +64,7 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
 pub(super) fn schematic_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Schematic file content (*.jsch.json; schematic_create and propose_schematic return one) as JSON object: format_version 1, title, symbols [{name, kind, params, position {x, y}, rotation, mirror}], wires [{points}], junctions; parameters in SI units (Ω, F, H, V, A, s, Hz). An inductor may have params.saturation, a capacitor params.bias (nonlinear_characteristic makes both). Thermal symbols are on nets of their own: thermal_resistor {r_th} in K/W, thermal_capacitor {c_th} in J/K, heat_source {p} in W, fixed_temperature {t} in °C, thermal_ambient, device_heat {device, at: case | junction} (the net that a semiconductor heats); they act only in a project (circuit_losses). Pass it unchanged"
+        "description": "Schematic file content (*.jsch.json; schematic_create and propose_schematic return one) as JSON object: format_version 1, title, symbols [{name, kind, params, position {x, y}, rotation, mirror}], wires [{points}], junctions; parameters in SI units (Ω, F, H, V, A, s, Hz). An inductor may have params.saturation, a capacitor params.bias (nonlinear_characteristic makes both). thyristor {r_on, r_off, v_t0, t_q, firing {f_line in Hz, natural, alpha, width in rad, follows: name of the thyristor whose firing angle it takes}}: one alpha sets a whole bridge. Thermal symbols are on nets of their own: thermal_resistor {r_th} in K/W, thermal_capacitor {c_th} in J/K, heat_source {p} in W, fixed_temperature {t} in °C, thermal_ambient, device_heat {device, at: case | junction} (the net that a semiconductor heats); they act only in a project (circuit_losses). Pass it unchanged"
     })
 }
 
@@ -102,29 +102,45 @@ fn controller_schema() -> Value {
         json!({ "type": "string", "description": "Name in the script (letters, digits, _)" });
     json!({
         "type": "object",
-        "description": "Digital controller that sets duty cycles while the circuit runs (the analysis.controller object of a Jouleon project)",
+        "description": "Digital controller that sets duty cycles, frequencies, phase shifts or switch states while the circuit runs (the analysis.controller object of a Jouleon project)",
         "properties": {
             "enabled": { "type": "boolean", "description": "false: run open loop, the controller is ignored", "default": true },
             "script": {
                 "type": ["string", "array"],
                 "items": { "type": "string" },
-                "description": "Rhai source, one text or an array of lines. fn control(m, p) is called once per sample: m.<input> measured values (V, A), m.t time in s, p.<parameter>, p.t_s sampling period in s, `this` the state kept between samples; it returns a map with one duty cycle (0 to 1) per output, further numbers are recorded. Optional fn init(p) returns the start state. Example: fn init(p) { #{ i: 0.0 } } fn control(m, p) { let e = p.v_ref - m.v_out; this.i = clamp(this.i + p.ki * p.t_s * e, 0.0, 0.9); #{ duty: clamp(this.i + p.kp * e, 0.0, 0.9) } }"
+                "description": "Rhai source, one text or an array of lines. fn control(m, p) is called once per sample: m.<input> measured values (V, A), m.t time in s, p.<parameter>, p.t_s sampling period in s, `this` the state kept between samples; m.event is the name of the comparator that called, \"\" at a sample; it returns a map with one value per output (duty cycle 0 to 1, Hz, periods, state 1 or 0, threshold), further numbers are recorded. Optional fn init(p) returns the start state. Example: fn init(p) { #{ i: 0.0 } } fn control(m, p) { let e = p.v_ref - m.v_out; this.i = clamp(this.i + p.ki * p.t_s * e, 0.0, 0.9); #{ duty: clamp(this.i + p.kp * e, 0.0, 0.9) } }"
             },
             "inputs": {
                 "type": "array", "description": "Measured signals",
                 "items": { "type": "object", "properties": {
                     "name": name,
-                    "signal": { "type": "string", "description": "v(net) or v(net, net) in V (net label or probe name), i(element) in A" }
+                    "signal": { "type": "string", "description": "v(net) or v(net, net) in V (net label or probe name), i(element) in A; t(device): junction temperature in °C, only in a project with junction_over_time" }
                 }, "required": ["name", "signal"] }
             },
             "outputs": {
-                "type": "array", "description": "Duty cycles",
+                "type": "array", "description": "What the script sets",
                 "items": { "type": "object", "properties": {
                     "name": name,
-                    "gates": { "type": "array", "items": { "type": "string" }, "description": "Names of the switches that follow it; give both switches of a phase leg (the complementary one is on for the rest of the period)" },
-                    "initial": { "type": "number", "description": "Duty cycle in 1 (0 to 1) until the first result acts; default: the duty cycle of the symbol" }
+                    "kind": { "type": "object", "description": "Default: duty cycle", "properties": {
+                        "type": { "type": "string", "enum": ["duty", "frequency", "phase", "state", "level"], "description": "duty: duty cycle (1); frequency: switching frequency in Hz; phase: shift in periods, added to the drawn phase (thyristor: firing angle / 2*pi); state: switches on (1) or off (0) at once; level: threshold of a comparator, without gates" },
+                        "min": { "type": "number", "description": "frequency in Hz, phase in periods: smallest value" },
+                        "max": { "type": "number", "description": "frequency in Hz, phase in periods: largest value" }
+                    }, "required": ["type"] },
+                    "gates": { "type": "array", "items": { "type": "string" }, "description": "Names of the switches that follow it, [] for a level; give both switches of a phase leg (the complementary one is on for the rest of the period)" },
+                    "initial": { "type": "number", "description": "Value until the first result acts: duty cycle in 1, frequency in Hz, phase in periods, state 0 or 1, level in the unit of its signal; default: duty cycle or frequency of the symbol, 0 for the other kinds" }
                 }, "required": ["name", "gates"] }
             },
+            "comparators": {
+                "type": "array", "description": "Call the script between the samples, at the instant at which a signal crosses a threshold: hysteresis, peak current or zero-current control",
+                "items": { "type": "object", "properties": {
+                    "name": name,
+                    "signal": { "type": "string", "description": "As for inputs" },
+                    "level": { "type": ["number", "string"], "description": "Threshold in V for v(...), in A for i(...), or the name of an output of the kind level" },
+                    "slope": { "type": "number", "description": "Slope of the threshold after each sample in V/s or A/s (slope compensation)", "default": 0 },
+                    "edge": { "type": "string", "enum": ["rising", "falling", "both"], "description": "Which crossings call" }
+                }, "required": ["name", "signal", "level", "edge"] }
+            },
+            "t_comparator": { "type": "number", "description": "Time in s, >= 0, from a crossing until the result acts", "default": 0 },
             "parameters": {
                 "type": "array", "description": "Numbers the script reads as p.<name>",
                 "items": { "type": "object", "properties": {
@@ -174,8 +190,10 @@ pub(crate) fn controller_json(
             .collect::<serde_json::Map<_, _>>()
             .into()
     };
+    let events = c.events.iter().flatten().count();
     let mut out = json!({
-        "samples": c.times.len(),
+        "samples": c.times.len() - events,
+        "comparator_calls": events,
         "inputs": group(&c.inputs),
         "outputs": group(&c.outputs),
         "signals": group(&c.signals),
@@ -240,6 +258,7 @@ fn kind_name(k: &ElementKind) -> &'static str {
         ElementKind::Switch { .. } => "switch",
         ElementKind::Diode { .. } => "diode",
         ElementKind::Igbt { .. } => "igbt",
+        ElementKind::Thyristor { .. } => "thyristor",
         _ => "other",
     }
 }
