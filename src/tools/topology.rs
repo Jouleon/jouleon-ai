@@ -626,14 +626,14 @@ pub(super) fn push_pull_args(args: &Value) -> Result<PushPullArgs, String> {
         f_sw: num(args, "f_sw", None)?,
     };
     let l_lk = match args.get("l_lk") {
-        Some(_) => {
+        Some(v) if !v.is_null() => {
             let l = num(args, "l_lk", None)?;
             if l <= 0.0 {
                 return Err(format!("l_lk = {l} H must be > 0"));
             }
             l
         }
-        None => op.assumed_leakage().map_err(|e| core_error(e, &[]))?,
+        _ => op.assumed_leakage().map_err(|e| core_error(e, &[]))?,
     };
     Ok(PushPullArgs {
         op,

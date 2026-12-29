@@ -20,6 +20,8 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 - The flyback in continuous conduction with a leakage has the turn-on energy and the recovery that the leakage leaves
   (they were 0), and the full bridge of `periodic_steady_state` the recovery of its rectifier diodes.
 - The descriptions say that a turn-on energy measured with a body diode contains the recovery of that diode.
+- `optimize_design` with `surrogate` needs about a third of the simulations for a simulated full bridge or push-pull: the
+  surrogate learns the deviation from the analytic mode.
 
 ## [3.21.0] - 2026-12-29
 
