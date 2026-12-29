@@ -10,6 +10,7 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 
 - `field2d_rac_sweep` and `field2d_extract_rl` with template custom solve their frequencies, coils and
   L(I) curves side by side. The results do not change.
+- Pin jouleon-core 3.13.1, jouleon-library 3.8.3, jouleon-fem2d 3.2.0, jouleon-io 11.1.0 and jouleon-vcs 3.1.11.
 
 ## [3.20.0] - 2026-12-28
 
