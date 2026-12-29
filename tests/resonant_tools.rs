@@ -28,6 +28,12 @@ fn cll(v_out: f64, f_sw: f64, direction: &str) -> Value {
             "primary_device": fet(0.05), "secondary_device": fet(0.004), "t_j": 25.0 })
 }
 
+/// The same input for the first-harmonic approximation.
+fn fha(mut a: Value) -> Value {
+    a["method"] = json!("fha");
+    a
+}
+
 fn f(v: &Value, path: &str) -> f64 {
     v.pointer(path)
         .and_then(Value::as_f64)
@@ -72,7 +78,8 @@ fn resonant_tools_are_listed_once_with_units_and_a_direction_enum() {
 /// numbers, and the reverse direction of the symmetric tank mirrors the forward power.
 #[test]
 fn cllc_losses_translate_the_core_result_in_both_directions() {
-    let fwd = call("cllc_losses", &cllc(380.0, 162e3, "forward")).unwrap();
+    let fwd = call("cllc_losses", &fha(cllc(380.0, 162e3, "forward"))).unwrap();
+    assert_eq!(fwd["method"], "fha");
     assert_eq!(fwd["direction"], "forward");
     assert!(f(&fwd, "/p_out_w") > 0.0);
     assert_eq!(fwd["zvs"], true);
@@ -112,7 +119,7 @@ fn cllc_losses_translate_the_core_result_in_both_directions() {
     assert!((f(&fwd, "/f_r2_hz") - f_r).abs() < 1e-9 * f_r);
 
     // Reverse with swapped voltages: the symmetric tank delivers the same power backwards.
-    let mut rev_in = cllc(400.0, 162e3, "reverse");
+    let mut rev_in = fha(cllc(400.0, 162e3, "reverse"));
     rev_in["v_in"] = json!(380.0);
     let rev = call("cllc_losses", &rev_in).unwrap();
     assert_eq!(rev["direction"], "reverse");
@@ -130,17 +137,29 @@ fn cllc_losses_translate_the_core_result_in_both_directions() {
 /// eq. 6) has an FHA point, forward M > 1 beyond the no-load gain has none.
 #[test]
 fn bidirectional_cll_losses_use_the_cll_keys_and_both_directions() {
-    let fwd = call("bidirectional_cll_losses", &cll(30.0, 150e3, "forward")).unwrap();
+    let fwd = call(
+        "bidirectional_cll_losses",
+        &fha(cll(30.0, 150e3, "forward")),
+    )
+    .unwrap();
     assert!(fwd.get("tank_rms_a").is_some() && fwd.get("transformer_secondary_rms_a").is_some());
     assert!(fwd.get("primary_tank_rms_a").is_none() && fwd.get("f_r2_hz").is_none());
     let f_r = 1.0 / (2.0 * PI * (172e-6_f64 * 7.5e-9).sqrt());
     assert!((f(&fwd, "/f_r_hz") - f_r).abs() < 1e-9 * f_r);
     // Reverse at M_rev = 450/(12.5·40) = 0.9, 145 kHz.
-    let rev = call("bidirectional_cll_losses", &cll(40.0, 145e3, "reverse")).unwrap();
+    let rev = call(
+        "bidirectional_cll_losses",
+        &fha(cll(40.0, 145e3, "reverse")),
+    )
+    .unwrap();
     assert!(f(&rev, "/p_out_w") < 0.0 && f(&rev, "/i_in_avg_a") < 0.0);
     assert!((f(&rev, "/gain") - 450.0 / (12.5 * 40.0)).abs() < 1e-12);
     // 1.28 > no-load gain at 140 kHz: no operating point, the core's message passes through.
-    let e = call("bidirectional_cll_losses", &cll(55.0, 150e3, "forward")).unwrap_err();
+    let e = call(
+        "bidirectional_cll_losses",
+        &fha(cll(55.0, 150e3, "forward")),
+    )
+    .unwrap_err();
     assert!(e.contains("first-harmonic"), "{e}");
 }
 
@@ -160,8 +179,13 @@ fn resonant_tools_reject_bad_input() {
         .unwrap_err()
         .contains("secondary_device"));
     // Far above resonance the no-load gain is below 1: no FHA point at M = 1.
-    let e = call("cllc_losses", &cllc(400.0, 400e3, "forward")).unwrap_err();
+    let e = call("cllc_losses", &fha(cllc(400.0, 400e3, "forward"))).unwrap_err();
     assert!(e.contains("first-harmonic"), "{e}");
+    let e = call("cllc_losses", &cllc(400.0, 400e3, "forward")).unwrap_err();
+    assert!(e.contains("no power"), "{e}");
+    let mut a = cllc(380.0, 162e3, "forward");
+    a["method"] = json!("guess");
+    assert!(call("cllc_losses", &a).unwrap_err().contains("method"));
 }
 
 fn periodic(template: &str, mut a: Value, dt_max: f64) -> Value {
@@ -267,11 +291,11 @@ fn k_snubber_and_secondary_leakage_are_optional_and_validated() {
 /// the tool's own φ and tank RMS, not from the core function under test.
 #[test]
 fn resonant_tools_report_the_zvs_transition_with_c_oss_and_dead_time() {
-    let ideal = call("cllc_losses", &cllc(380.0, 170e3, "forward")).unwrap();
+    let ideal = call("cllc_losses", &fha(cllc(380.0, 170e3, "forward"))).unwrap();
     assert!(ideal.get("zvs_transition").is_none(), "{ideal}");
 
     let (c, t_d, f_sw, v) = (500e-12, 50e-9, 170e3, 400.0);
-    let mut a = cllc(380.0, f_sw, "forward");
+    let mut a = fha(cllc(380.0, f_sw, "forward"));
     a["c_oss"] = json!(c);
     a["t_dead"] = json!(t_d);
     let r = call("cllc_losses", &a).unwrap();
@@ -313,4 +337,63 @@ fn resonant_tools_reject_a_dead_time_of_half_a_period() {
     b["c_oss"] = json!(100e-12);
     b["t_dead"] = json!(0.6 / 102e3);
     assert!(call("bidirectional_cll_losses", &b).is_err());
+}
+
+/// Method `exact` (default) with negligible resistances gives the exact ideal circuit: the values of the
+/// reference cases `topology/cllc-time-domain` and `topology/bidirectional-cll-time-domain` (oracle
+/// `tests/oracle/v23_resonant.py`).
+#[test]
+fn the_default_method_is_the_exact_circuit() {
+    let small = |mut a: Value| {
+        a["primary_device"] = fet(1e-9);
+        a["secondary_device"] = fet(1e-9);
+        a
+    };
+    let r = call("cllc_losses", &small(cllc(380.0, 162e3, "forward"))).unwrap();
+    assert_eq!((&r["method"], &r["zvs"]), (&json!("exact"), &json!(true)));
+    assert_eq!(r["warnings"], json!([]));
+    assert!(r.get("phi_rad").is_none() && r.get("r_ac_ohm").is_none());
+    let close = |x: f64, y: f64| assert!((x - y).abs() < 1e-6 * y.abs(), "{x} vs {y}");
+    close(f(&r, "/p_out_w"), 1721.534146);
+    close(f(&r, "/primary_tank_rms_a"), 5.829950834);
+    close(f(&r, "/secondary_tank_rms_a"), 4.9554241);
+    close(f(&r, "/magnetizing_rms_a"), 2.277057463);
+    close(f(&r, "/primary/a_upper/i_on_a"), -6.022234416);
+    let r = call(
+        "bidirectional_cll_losses",
+        &small(cll(30.0, 150e3, "forward")),
+    )
+    .unwrap();
+    close(f(&r, "/p_out_w"), 1421.478626);
+    close(f(&r, "/tank_rms_a"), 5.006470484);
+}
+
+/// `l_lk` of the push-pull lowers the turn-on energy. Hand numbers at 24 V, 6 A, 100 kHz with 60 µJ and 40 µJ
+/// at 50 A, 50 V: di/dt = 0.721688 A/ns; assumed leakage 16.875 nH: 0.792463 W, 100 nH: 0.649449 W.
+/// The simulation has the same loss within 2 %.
+#[test]
+fn push_pull_losses_depend_on_the_leakage() {
+    let fet = json!({ "r_ds_on_25": 0.004, "e_on_ref": 6e-5, "e_off_ref": 4e-5, "i_ref": 50.0, "v_ref": 50.0 });
+    let mut a = json!({ "v_in": 24.0, "v_out": 12.0, "i_out": 10.0, "n": 1.5, "i_ripple": 2.0, "f_sw": 1e5,
+                        "switches_device": fet, "rectifier_device": fet, "t_j": 25.0 });
+    for (l_lk, used, want) in [
+        (None, 16.875e-9, 0.792_463),
+        (Some(100e-9), 100e-9, 0.649_449),
+    ] {
+        if let Some(l) = l_lk {
+            a["l_lk"] = json!(l);
+        }
+        let r = call("push_pull_losses", &a).unwrap();
+        assert!((f(&r, "/l_lk_h") - used).abs() < 1e-15);
+        let p = f(&r, "/switches/a/switching_w");
+        assert!((p - want).abs() < 2e-6, "{p}");
+        let mut s = a.clone();
+        s["template"] = json!("push_pull");
+        s["dt_max"] = json!(5e-8);
+        let r = call("periodic_steady_state", &s).unwrap();
+        let p = f(&r, "/losses/devices/0/switching_w");
+        assert!((p - want).abs() < 0.02 * want, "{r}");
+    }
+    a["l_lk"] = json!(0.0);
+    assert!(call("push_pull_losses", &a).unwrap_err().contains("l_lk"));
 }
