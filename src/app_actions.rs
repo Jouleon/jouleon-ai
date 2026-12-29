@@ -163,7 +163,7 @@ pub fn app_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "app_plot",
             description: "Plot signals of the last simulation run in the app, by name or \
-                          expression, e.g. v(out), i(L1), v(a)*i(R1).",
+                          expression, e.g. v(out), v(a)*i(R1), T(M1), P(M1).",
             input_schema: object(
                 json!({ "signals": {
                     "type": "array",
@@ -544,6 +544,21 @@ pub fn run_result(doc: &ProjectDocument) -> Result<Value, String> {
             "devices": r.devices.iter().map(|d| device(&d.name, d.total(), d.t_j, d.t_j_max)).collect::<Vec<_>>(),
             "warnings": warnings(&r.warnings),
         });
+        for (d, row) in r
+            .devices
+            .iter()
+            .zip(out["devices"].as_array_mut().into_iter().flatten())
+        {
+            if let Some(t) = d.t_j_peak {
+                row["t_j_peak_c"] = json!(t);
+            }
+        }
+        if let Some(t) = r.t_sink {
+            out["t_sink_c"] = json!(t);
+        }
+        if !r.thermal_nodes.is_empty() {
+            out["thermal_nodes"] = json!(crate::tools::own_circuit::thermal_nodes(&r));
+        }
         if let (
             Some(trace),
             Study::Circuit {
