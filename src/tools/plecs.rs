@@ -239,7 +239,7 @@ pub(super) fn import_plecs_model(args: &Value) -> Result<Value, String> {
     };
     notes.push("not checked by a person yet: compare the values with the datasheet".into());
     let mut input = PlecsRecordInput::new(id, NOT_CHECKED);
-    input.e_on_diode = a.e_on_diode;
+    input.freewheel.e_on_diode = a.e_on_diode;
     let component = match m.mosfet_record(&c, &input) {
         Ok(record) => {
             notes.push(NOTE_SCALING.into());
