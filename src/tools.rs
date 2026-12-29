@@ -1013,8 +1013,8 @@ fn base_specs() -> Vec<ToolSpec> {
                           element_losses[] (per switch / diode element: element, device, \
                           conduction_w, switching_w, reverse_recovery_w), circuit_balance (sources, dissipation, stored energy change in W), \
                           iterations, solver_stats {factorizations, linear_solves, matrix_dim, nnz_lu, steps_sdirk} \
-                          (counts of the final period integration, not summed over the shooting \
-                          iterations) and warnings; the optional inductor result also has \
+                          (factorizations, linear_solves and steps_sdirk of all period integrations of the \
+                          search, with coupled T_j of the last one) and warnings; the optional inductor result also has \
                           warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, e.g. {code: flux_density_above_saturation, b_max_t, b_sat_t}; text-only warnings have none). Switching energies are evaluated on the \
                           waveforms and not drawn from the circuit, so with library parts \
                           energy_residual_w is minus their switching loss. Units: V, A, Ω, H, \

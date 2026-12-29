@@ -4,6 +4,16 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.20.2] - 2026-12-29
+
+### Changed
+
+- `transient_simulate` keeps only the waveforms of its probes: less time and memory for a large circuit. The limit
+  of stored values counts these only.
+- Steady states: the solver counters of the result cover the whole search, not only the last period.
+- Pin jouleon-core 3.14.0 (steady states about 10 times faster, transients 1.5 to 2.1 times), library 3.8.4,
+  fem2d 3.2.1, io 11.1.1 and vcs 3.1.12.
+
 ## [3.20.1] - 2026-12-29
 
 ### Changed
