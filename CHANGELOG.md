@@ -4,12 +4,31 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.20.1] - 2026-12-29
 
 ### Changed
 
 - `field2d_rac_sweep` and `field2d_extract_rl` with template custom solve their frequencies, coils and
   L(I) curves side by side. The results do not change.
+
+## [3.20.0] - 2026-12-28
+
+### Added
+
+- Tool `circuit_losses`: losses and junction temperatures of the own circuit of a project, in the steady state
+  or over time (jouleon/jouleon#421), with the heat sink of the project or a drawn thermal network
+  (jouleon/jouleon#422).
+- Tool `nonlinear_characteristic`: inductor that saturates, from core, turns and gap, data sheet values or a
+  curve (jouleon/jouleon#423), and capacitor whose capacitance depends on the voltage (jouleon/jouleon#424).
+- `transient_simulate`, `schematic_create`: `saturation` of an inductor and `bias` of a capacitor.
+- `load_profile_simulate`: load profile of an own circuit with `circuit_channels`.
+- The result of `app_calculate` has the peak junction temperature, the heat sink and the drawn thermal network;
+  `app_plot` knows the temperature `T(M1)` and the loss `P(M1)`.
+
+### Changed
+
+- The type `ProjectDocument` in the API is that of jouleon-io 11 (project format 20).
+- Pin jouleon-core 3.13.0, jouleon-library 3.8.2, jouleon-fem2d 3.1.4, jouleon-io 11.0.0 and jouleon-vcs 3.1.10.
 
 ## [3.19.0] - 2026-12-28
 

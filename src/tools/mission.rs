@@ -36,7 +36,11 @@ pub(super) const DESCRIPTION: &str = "Simulation mode 4 of a Jouleon project (fo
      here (they replace it for this call; the project is not changed). Every channel is a \
      project parameter (load_current A, switching_frequency Hz, input_voltage V, \
      output_voltage V, ripple_current A, modulation_index 1, power_factor 1, \
-     ambient_temperature °C, inductance H, sink_resistance K/W, turns 1, air_gap m). Each step \
+     ambient_temperature °C, inductance H, sink_resistance K/W, turns 1, air_gap m). A project with \
+     an own circuit (study type circuit) has circuit_channels {symbol, parameter} instead, next to \
+     ambient_temperature; in a CSV they are columns like Iload.value [A]. Its circuit is simulated \
+     once per operating point (at most 200 simulations), so use step interpolation with a few \
+     different values. Each step \
      evaluates the mode-1 losses at the current junction temperatures and advances a transient \
      thermal network of the project's thermal setup (Foster Z_th,jc as Cauer ladder; shared \
      heat sink with c_sink in J/K). Returns per device (study order) t_j_max_c, t_j_min_c, \
@@ -63,6 +67,14 @@ pub(super) fn input_schema() -> Value {
                 "description": "Load profile replacing the project's load_profile for this call (layout of the file section)",
                 "properties": {
                     "channels": { "type": "array", "description": "Project parameter per value column, each at most once", "items": { "type": "string", "enum": ["load_current", "switching_frequency", "input_voltage", "output_voltage", "ripple_current", "modulation_index", "power_factor", "ambient_temperature", "inductance", "sink_resistance", "turns", "air_gap"], "description": "Parameter name (unit: see the tool description)" } },
+                    "circuit_channels": {
+                        "type": "array",
+                        "description": "Own circuit: parameters of schematic symbols, in the value columns after channels",
+                        "items": { "type": "object", "properties": {
+                            "symbol": { "type": "string", "description": "Name of the symbol, e.g. Iload" },
+                            "parameter": { "type": "string", "description": "Parameter of the symbol, e.g. value, r, l, duty, f_sw" }
+                        }, "required": ["symbol", "parameter"] }
+                    },
                     "time": { "type": "array", "description": "Sample times in s, strictly increasing, at least 2", "items": { "type": "number", "description": "Time in s" } },
                     "values": { "type": "array", "description": "One row per sample time with one value per channel in the channel's SI unit", "items": { "type": "array", "items": { "type": "number", "description": "Channel value in A, Hz, V, 1, °C, H, K/W or m (the channel's SI unit)" } } },
                     "interpolation": { "type": "string", "enum": ["step", "linear"], "description": "Between rows: step (row i holds until the next time) or linear", "default": "step" },
@@ -174,7 +186,8 @@ pub(super) fn load_profile_simulate(args: &Value) -> Result<Value, String> {
             let csv = csv
                 .as_str()
                 .ok_or("load_profile_csv must be a string (CSV text)")?;
-            let lp = jouleon_io::parse_load_profile_csv(csv).map_err(|e| e.to_string())?;
+            let lp = jouleon_io::parse_load_profile_csv_for(csv, &doc.project)
+                .map_err(|e| e.to_string())?;
             doc.project.load_profile = Some(lp);
         }
         (None, None) => {}
