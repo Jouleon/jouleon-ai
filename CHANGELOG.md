@@ -4,6 +4,13 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.23.1] - 2026-12-30
+
+### Changed
+
+- Pin jouleon-core 5.0.1, jouleon-library 5.0.1, jouleon-fem2d 3.2.5, jouleon-io 14.0.1 and
+  jouleon-vcs 3.1.16: faster circuit simulation, same results.
+
 ## [3.23.0] - 2026-12-29
 
 ### Added
