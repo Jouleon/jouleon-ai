@@ -140,3 +140,38 @@ fn simulation_and_wrong_values() {
         assert!(e.contains("freewheel"), "{e}");
     }
 }
+
+/// A misspelled name inside `freewheel` is an error that names it, not a calculation without the value; `null` counts
+/// as not given.
+#[test]
+fn names_inside_freewheel_are_checked() {
+    let call = |freewheel: Value| {
+        let (key, diode) = schottky();
+        let mut args = json!({
+            "v_in": 400.0, "v_out": 800.0, "i_out": 10.0, "i_ripple": 0.0, "f_sw": 5e4,
+            "low_side_device": { "r_ds_on_25": 0.04, "e_on_ref": 4e-4, "e_off_ref": 1e-4, "i_ref": 40.0,
+                                 "v_ref": 800.0, "freewheel": freewheel }
+        });
+        args[key] = diode;
+        tools::call("boost_losses", &args)
+    };
+    for (data, name) in [
+        (
+            json!({ "e_on_diode": "with_recovery", "e_on_without_recovery": 2e-4 }),
+            "e_on_without_recovery",
+        ),
+        (
+            json!({ "e_on_diode": "with_recovery", "e_on_other": { "e_ref": 2e-4, "e_on_tc": 0.01 } }),
+            "e_on_tc",
+        ),
+        (json!({ "e_on_diode": "body" }), "body"),
+    ] {
+        let e = call(data).unwrap_err();
+        assert!(e.contains(name) && e.contains("freewheel"), "{e}");
+    }
+    let nulls = json!({ "e_on_diode": "with_recovery", "e_on_other": { "e_ref": 2e-4, "tc": null }, "recovery_free": null });
+    let w = call(nulls).unwrap()["low_side"]["switching_w"]
+        .as_f64()
+        .unwrap();
+    assert!((w - 7.5).abs() < 1e-9, "{w}");
+}

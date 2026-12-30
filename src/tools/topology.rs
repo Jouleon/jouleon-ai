@@ -88,7 +88,7 @@ const RESULT_CONVENTION: &str = "Switch currents are signed (MOSFET drain to sou
     efficiency_switches_only (null without power flow), warnings and warning_details. turn_on per \
     position says how the turn-on energy fits the freewheeling device: includes_recovery, no_recovery, \
     not_stated (the data name no test diode, taken as the usual body diode), too_high, too_low, maybe_too_high, \
-    maybe_too_low (these four with a warning), null without a hard turn-on. Ideal model: no dead time, \
+    maybe_too_low (these four with a warning, warning_details code turn_on_energy_mismatch with basis), null without a hard turn-on. Ideal model: no dead time, \
     output capacitances or winding losses. Units: V, A, Ω, H, F, J, s, Hz, W, °C.";
 
 pub(super) fn boost_description() -> String {
@@ -160,7 +160,8 @@ pub(super) fn full_bridge_description() -> String {
          lagging_zvs_energy_j (½·l_lk·i² available for ZVS of the lagging leg, J), zvs_leading / \
          zvs_lagging (only meaningful with c_oss > 0), primary.{{a_upper,a_lower,b_upper,b_lower}} \
          (leg a leads, leg b lags) and rectifier.* with i_avg_a, i_rms_a, conduction_w and \
-         switching_w (recovery). {RESULT_CONVENTION}"
+         switching_w (recovery). The primary switches turn on at zero voltage or with the energy of \
+         c_oss: e_on_ref and freewheel are not used, turn_on is null. {RESULT_CONVENTION}"
     )
 }
 

@@ -261,7 +261,7 @@ fn base_specs() -> Vec<ToolSpec> {
                           not_stated, too_high, too_low, maybe_too_high, maybe_too_low; null without a hard turn-on), t_j_c, t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown), total_w, \
                           efficiency_switches_only and warnings (e.g. t_j_c above t_j_max_c, beyond the CCM boundary i_ripple/2 > i_out, or i_ripple = 0 \
                           assumed because neither l nor i_ripple was given) and \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a} or {code: junction_temperature_above_maximum, t_j_c, t_j_max_c}; text-only warnings have none). \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a}, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c} or {code: turn_on_energy_mismatch, basis} (basis: the turn_on value); text-only warnings have none). \
                           Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
@@ -292,7 +292,7 @@ fn base_specs() -> Vec<ToolSpec> {
                           Also returns the output power, the efficiency counting only the switch \
                           losses, i_ripple_a, per switch turn_on (as buck_losses), t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown) and warnings (as buck_losses, \
                           including t_j_c above t_j_max_c) and \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a} or {code: junction_temperature_above_maximum, t_j_c, t_j_max_c}; text-only warnings have none). \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a}, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c} or {code: turn_on_energy_mismatch, basis} (basis: the turn_on value); text-only warnings have none). \
                           Units: V, A, H, Hz, °C, K/W, Ω, J, W.",
             input_schema: json!({
                 "type": "object",
@@ -324,7 +324,7 @@ fn base_specs() -> Vec<ToolSpec> {
                           mode, with electro-thermal coupling. The sign of the inductor current at \
                           each commutation decides which switch switches hard. Per switch also turn_on (as buck_losses) and \
                           t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown); warnings list junction temperatures above it, \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c}; text-only warnings have none). \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c} or {code: turn_on_energy_mismatch, basis} (basis: the turn_on value); text-only warnings have none). \
                           Units: V, A, Hz, °C, K/W.",
             input_schema: json!({
                 "type": "object",
@@ -1034,14 +1034,14 @@ fn base_specs() -> Vec<ToolSpec> {
                           v_out, i_hs, i_ls; half_bridge: i_l, i_hs, i_ls, i_ls from the \
                           negative rail into the switch node; b6: i_a, i_b, i_c), power.{p_in_w, \
                           p_out_w, energy_residual_w = p_in_w - p_out_w - losses.total_w}, \
-                          losses (high_side / low_side {conduction_w, switching_w, t_j_c}, \
+                          losses (high_side / low_side {conduction_w, switching_w, t_j_c, turn_on (as buck_losses)}, \
                           inductor_w, esr_w, total_w; b6: devices[] with reverse_recovery_w), \
                           element_losses[] (per switch / diode element: element, device, \
                           conduction_w, switching_w, reverse_recovery_w), circuit_balance (sources, dissipation, stored energy change in W), \
                           iterations, solver_stats {factorizations, linear_solves, matrix_dim, nnz_lu, steps_sdirk} \
                           (factorizations, linear_solves and steps_sdirk of all period integrations of the \
-                          search, with coupled T_j of the last one) and warnings; the optional inductor result also has \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, e.g. {code: flux_density_above_saturation, b_max_t, b_sat_t}; text-only warnings have none). Switching energies are evaluated on the \
+                          search, with coupled T_j of the last one) and, also in the optional inductor result, warnings and \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, e.g. {code: flux_density_above_saturation, b_max_t, b_sat_t} or {code: turn_on_energy_mismatch, basis}; text-only warnings have none). Switching energies are evaluated on the \
                           waveforms and not drawn from the circuit, so with library parts \
                           energy_residual_w is minus their switching loss. Units: V, A, Ω, H, \
                           F, s, Hz, °C, K/W, W.",
@@ -1263,6 +1263,31 @@ fn freewheel_schema() -> Value {
             "recovery_free": { "type": "boolean", "description": "true: the part conducts in reverse without stored charge (GaN HEMT); false: it has a body diode", "default": false }
         }
     })
+}
+
+/// The data of `freewheel` ([`freewheel_schema`]). An unknown name is an error: the calculation would run without the
+/// value. `null` counts as not given.
+fn freewheel_arg(v: &Value) -> Result<FreewheelData, String> {
+    fn given(v: &Value, schema: &Value) -> Result<Value, String> {
+        let (Some(o), Some(known)) = (v.as_object(), schema["properties"].as_object()) else {
+            return Ok(v.clone());
+        };
+        let mut out = serde_json::Map::new();
+        for (k, x) in o {
+            let Some(s) = known.get(k) else {
+                let names: Vec<&str> = known.keys().map(String::as_str).collect();
+                return Err(format!(
+                    "unknown argument: {k} (known: {})",
+                    names.join(", ")
+                ));
+            };
+            if !x.is_null() {
+                out.insert(k.clone(), given(x, s)?);
+            }
+        }
+        Ok(Value::Object(out))
+    }
+    FreewheelData::deserialize(given(v, &freewheel_schema())?).map_err(|e| e.to_string())
 }
 
 /// Schema of an inline MOSFET (`description` says what it is used for).
@@ -1991,9 +2016,7 @@ fn buck_switch(key: &str, v: &Value) -> Result<(MosfetParams, Option<f64>), Stri
             e_off_tc: field("e_off_tc", Some(0.0))?,
             freewheel: match v.get("freewheel") {
                 None | Some(Value::Null) => FreewheelData::default(),
-                Some(f) => {
-                    FreewheelData::deserialize(f).map_err(|e| format!("{key}: freewheel: {e}"))?
-                }
+                Some(f) => freewheel_arg(f).map_err(|e| format!("{key}: freewheel: {e}"))?,
             },
         },
         None,
@@ -3394,12 +3417,15 @@ mod tests {
             t_j: 180.0,
             t_j_max: 175.0,
         });
+        let e_on = keys(LossWarning::TurnOnEnergyMismatch {
+            basis: jouleon_core::losses::TurnOnBasis::TooHigh,
+        });
         let specs = specs();
         let desc = |name: &str| specs.iter().find(|s| s.name == name).unwrap().description;
         for (name, codes) in [
-            ("buck_losses", vec![&dcm, &t_j]),
-            ("buck_thermal", vec![&dcm, &t_j]),
-            ("half_bridge_losses", vec![&t_j]),
+            ("buck_losses", vec![&dcm, &t_j, &e_on]),
+            ("buck_thermal", vec![&dcm, &t_j, &e_on]),
+            ("half_bridge_losses", vec![&t_j, &e_on]),
             ("b6_thermal", vec![&t_j]),
         ] {
             let d = desc(name);
