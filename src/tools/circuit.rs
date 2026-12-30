@@ -1288,7 +1288,8 @@ fn new_template(template: &str, args: &Value, opts: &PeriodicOptions) -> Result<
         .enumerate()
         .map(|(k, d)| {
             json!({ "index": k, "conduction_w": d.losses.conduction,
-                    "switching_w": d.losses.switching, "t_j_c": r.t_j[k] })
+                    "switching_w": d.losses.switching, "turn_on": d.turn_on,
+                    "t_j_c": r.t_j[k] })
         })
         .collect();
     let mut out = common(&r);
@@ -1371,13 +1372,15 @@ fn inductor_result(r: &PeriodicResult, ind: &InductorArg, t_ambient: f64) -> Res
 
 fn common(r: &PeriodicResult) -> Value {
     let b = &r.losses.power;
-    let mut warnings = Vec::new();
+    let mut warnings = ResultWarnings::default();
     if r.solution.waveforms.late_events > 0 {
-        warnings.push(format!(
+        warnings.text(format!(
             "{} diode events were applied up to one step late; reduce dt_max",
             r.solution.waveforms.late_events
         ));
     }
+    let turn_on = r.losses.devices.iter().map(|d| d.turn_on);
+    warnings.losses(&jouleon_io::turn_on_warnings(turn_on));
     let element_losses: Vec<Value> = r
         .element_losses
         .iter()
@@ -1391,7 +1394,7 @@ fn common(r: &PeriodicResult) -> Value {
             })
         })
         .collect();
-    json!({
+    let mut out = json!({
         "element_losses": element_losses,
         "period_s": r.solution.period,
         "ss_residual": r.solution.residual,
@@ -1407,8 +1410,9 @@ fn common(r: &PeriodicResult) -> Value {
             "thermal": r.thermal_iterations,
         },
         "solver_stats": solver_stats(&r.solution.waveforms),
-        "warnings": warnings,
-    })
+    });
+    warnings.insert_into(&mut out);
+    out
 }
 
 /// Result of a buck or half bridge (case schema in `tests/reference/transient/README.md`).
@@ -1444,6 +1448,7 @@ fn leg_result(template: &str, r: &PeriodicResult, thermal: bool) -> Result<Value
         json!({
             "conduction_w": l.conduction,
             "switching_w": l.switching,
+            "turn_on": r.losses.devices[k].turn_on,
             "t_j_c": if thermal { json!(r.t_j[k]) } else { Value::Null },
         })
     };

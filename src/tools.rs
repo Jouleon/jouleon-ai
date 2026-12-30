@@ -7,7 +7,7 @@
 use jouleon_core::circuit::templates::TEMPLATE_R_OFF;
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{
-    DiodeParams, EnergyScaling, IgbtParams, LossWarning, Losses, MosfetParams,
+    DiodeParams, EnergyScaling, FreewheelData, IgbtParams, LossWarning, Losses, MosfetParams,
 };
 use jouleon_core::thermal::{
     Cauer, CauerElement, Foster, FosterElement, HeatsinkDevice, SharedHeatsink,
@@ -15,6 +15,7 @@ use jouleon_core::thermal::{
 use jouleon_core::topology::{
     efficiency, B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod arguments;
@@ -256,10 +257,11 @@ fn base_specs() -> Vec<ToolSpec> {
                           synchronous buck converter with electro-thermal coupling. The ripple is \
                           i_ripple or follows from the inductance l (CCM: (v_in - v_out)·D/(l·f_sw)); \
                           with both they must agree (rel 1e-3). Returns duty, i_ripple_a, per switch \
-                          conduction_w, switching_w, t_j_c, t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown), total_w, \
+                          conduction_w, switching_w, turn_on (how the turn-on energy fits the freewheeling device: includes_recovery, no_recovery, \
+                          not_stated, too_high, too_low, maybe_too_high, maybe_too_low; null without a hard turn-on), t_j_c, t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown), total_w, \
                           efficiency_switches_only and warnings (e.g. t_j_c above t_j_max_c, beyond the CCM boundary i_ripple/2 > i_out, or i_ripple = 0 \
                           assumed because neither l nor i_ripple was given) and \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a} or {code: junction_temperature_above_maximum, t_j_c, t_j_max_c}; text-only warnings have none). \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a}, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c} or {code: turn_on_energy_mismatch, basis} (basis: the turn_on value); text-only warnings have none). \
                           Units: V, A, H, Hz, °C, K/W, W.",
             input_schema: json!({
                 "type": "object",
@@ -288,9 +290,9 @@ fn base_specs() -> Vec<ToolSpec> {
                           both, or per switch high_side_id / high_side_device and low_side_id / \
                           low_side_device. Ripple: i_ripple or the inductance l (as buck_losses). \
                           Also returns the output power, the efficiency counting only the switch \
-                          losses, i_ripple_a, per switch t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown) and warnings (as buck_losses, \
+                          losses, i_ripple_a, per switch turn_on (as buck_losses), t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown) and warnings (as buck_losses, \
                           including t_j_c above t_j_max_c) and \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a} or {code: junction_temperature_above_maximum, t_j_c, t_j_max_c}; text-only warnings have none). \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: buck_discontinuous_conduction, i_out_a, half_ripple_a}, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c} or {code: turn_on_energy_mismatch, basis} (basis: the turn_on value); text-only warnings have none). \
                           Units: V, A, H, Hz, °C, K/W, Ω, J, W.",
             input_schema: json!({
                 "type": "object",
@@ -320,9 +322,9 @@ fn base_specs() -> Vec<ToolSpec> {
             description: "Calculate conduction and switching losses and junction temperatures of a \
                           synchronous DC-DC half bridge (MOSFET leg with inductor) in buck or boost \
                           mode, with electro-thermal coupling. The sign of the inductor current at \
-                          each commutation decides which switch switches hard. Per switch also \
+                          each commutation decides which switch switches hard. Per switch also turn_on (as buck_losses) and \
                           t_j_max_c (the part's maximum junction temperature in °C from the library, null if unknown); warnings list junction temperatures above it, \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c}; text-only warnings have none). \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, {code: junction_temperature_above_maximum, t_j_c, t_j_max_c} or {code: turn_on_energy_mismatch, basis} (basis: the turn_on value); text-only warnings have none). \
                           Units: V, A, Hz, °C, K/W.",
             input_schema: json!({
                 "type": "object",
@@ -801,7 +803,10 @@ fn base_specs() -> Vec<ToolSpec> {
                           electro-thermal steady state, exactly as the app does: parts from the \
                           project's embedded components (format 7) or the built-in library, buck / half bridge / B6 with per-device or shared \
                           heat-sink thermal setup. Returns per device (study order) conduction_w, \
-                          switching_w, reverse_recovery_w in W, t_j_c in °C and t_j_max_c in °C (part \
+                          switching_w, reverse_recovery_w in W, turn_on (how the turn-on energy of a MOSFET fits the \
+                          freewheeling device: includes_recovery = the recovery of that device is in switching_w, no_recovery, \
+                          not_stated, or with a warning too_high, too_low, maybe_too_high, maybe_too_low; null without a hard \
+                          turn-on), recovery_free (true: the part has no recovery), t_j_c in °C and t_j_max_c in °C (part \
                           rating, null if unknown), plus total_loss_w \
                           in W, efficiency (dimensionless, with every loss in total_loss_w; null where \
                           undefined) and t_sink_c in °C (null for per-device thermal paths), \
@@ -1029,14 +1034,14 @@ fn base_specs() -> Vec<ToolSpec> {
                           v_out, i_hs, i_ls; half_bridge: i_l, i_hs, i_ls, i_ls from the \
                           negative rail into the switch node; b6: i_a, i_b, i_c), power.{p_in_w, \
                           p_out_w, energy_residual_w = p_in_w - p_out_w - losses.total_w}, \
-                          losses (high_side / low_side {conduction_w, switching_w, t_j_c}, \
+                          losses (high_side / low_side {conduction_w, switching_w, t_j_c, turn_on (as buck_losses)}, \
                           inductor_w, esr_w, total_w; b6: devices[] with reverse_recovery_w), \
                           element_losses[] (per switch / diode element: element, device, \
                           conduction_w, switching_w, reverse_recovery_w), circuit_balance (sources, dissipation, stored energy change in W), \
                           iterations, solver_stats {factorizations, linear_solves, matrix_dim, nnz_lu, steps_sdirk} \
                           (factorizations, linear_solves and steps_sdirk of all period integrations of the \
-                          search, with coupled T_j of the last one) and warnings; the optional inductor result also has \
-                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, e.g. {code: flux_density_above_saturation, b_max_t, b_sat_t}; text-only warnings have none). Switching energies are evaluated on the \
+                          search, with coupled T_j of the last one) and, also in the optional inductor result, warnings and \
+                          warning_details (one object per loss-model warning in warnings, same order: code plus the raw values with their unit in the key, e.g. {code: flux_density_above_saturation, b_max_t, b_sat_t} or {code: turn_on_energy_mismatch, basis}; text-only warnings have none). Switching energies are evaluated on the \
                           waveforms and not drawn from the circuit, so with library parts \
                           energy_residual_w is minus their switching loss. Units: V, A, Ω, H, \
                           F, s, Hz, °C, K/W, W.",
@@ -1239,6 +1244,52 @@ fn b6_thermal_path_schema(class: &str) -> Value {
     })
 }
 
+/// Schema of `freewheel` of an inline MOSFET: the shape of `electrical.freewheel` in a library record.
+fn freewheel_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "What the datasheet says about freewheeling and recovery. Leave out what it does not state, never guess",
+        "properties": {
+            "e_on_diode": { "type": "string", "enum": ["with_recovery", "without_recovery"], "description": "Freewheeling device of the test that gave e_on_ref: with_recovery = body diode or another pn diode (the usual test), without_recovery = SiC Schottky diode or GaN HEMT" },
+            "e_on_other": {
+                "type": "object",
+                "description": "Second turn-on energy of the datasheet, measured at i_ref and v_ref with the other kind of freewheeling device; needs e_on_diode",
+                "properties": {
+                    "e_ref": { "type": "number", "description": "Turn-on energy at 25 °C in J, >= 0" },
+                    "tc": { "type": "number", "description": "Relative temperature coefficient above 25 °C in K^-1", "default": 0 }
+                },
+                "required": ["e_ref"]
+            },
+            "recovery_free": { "type": "boolean", "description": "true: the part conducts in reverse without stored charge (GaN HEMT); false: it has a body diode", "default": false }
+        }
+    })
+}
+
+/// The data of `freewheel` ([`freewheel_schema`]). An unknown name is an error: the calculation would run without the
+/// value. `null` counts as not given.
+fn freewheel_arg(v: &Value) -> Result<FreewheelData, String> {
+    fn given(v: &Value, schema: &Value) -> Result<Value, String> {
+        let (Some(o), Some(known)) = (v.as_object(), schema["properties"].as_object()) else {
+            return Ok(v.clone());
+        };
+        let mut out = serde_json::Map::new();
+        for (k, x) in o {
+            let Some(s) = known.get(k) else {
+                let names: Vec<&str> = known.keys().map(String::as_str).collect();
+                return Err(format!(
+                    "unknown argument: {k} (known: {})",
+                    names.join(", ")
+                ));
+            };
+            if !x.is_null() {
+                out.insert(k.clone(), given(x, s)?);
+            }
+        }
+        Ok(Value::Object(out))
+    }
+    FreewheelData::deserialize(given(v, &freewheel_schema())?).map_err(|e| e.to_string())
+}
+
 /// Schema of an inline MOSFET (`description` says what it is used for).
 fn buck_mosfet_schema(description: &str) -> Value {
     json!({
@@ -1248,12 +1299,13 @@ fn buck_mosfet_schema(description: &str) -> Value {
             "id": { "type": "string", "description": "Name of the device (informational)" },
             "r_ds_on_25": { "type": "number", "description": "On-state resistance R_DS(on) at 25 °C in Ω, >= 0" },
             "r_ds_on_tc": { "type": "number", "description": "Linear temperature coefficient of R_DS(on) in K^-1 (e.g. 0.006)", "default": 0 },
-            "e_on_ref": { "type": "number", "description": "Turn-on energy at i_ref, v_ref and 25 °C in J, >= 0; the datasheet value measured with a body diode contains the recovery of that diode" },
+            "e_on_ref": { "type": "number", "description": "Turn-on energy at i_ref, v_ref and 25 °C in J, >= 0. It contains the recovery of the freewheeling device of the datasheet test; name that device in freewheel" },
             "e_off_ref": { "type": "number", "description": "Turn-off energy at i_ref, v_ref and 25 °C in J, >= 0" },
             "e_on_tc": { "type": "number", "description": "Relative temperature coefficient of the turn-on energy above 25 °C in K^-1 (e.g. 0.0036 for a 1200 V SiC MOSFET, from the datasheet curve over T_j)", "default": 0 },
             "e_off_tc": { "type": "number", "description": "Relative temperature coefficient of the turn-off energy above 25 °C in K^-1", "default": 0 },
             "i_ref": { "type": "number", "description": "Test current of the switching energies in A, > 0 (energies scale linearly with current)" },
-            "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0 (energies scale linearly with voltage)" }
+            "v_ref": { "type": "number", "description": "Test voltage of the switching energies in V, > 0 (energies scale linearly with voltage)" },
+            "freewheel": freewheel_schema()
         },
         "required": ["r_ds_on_25", "e_on_ref", "e_off_ref", "i_ref", "v_ref"]
     })
@@ -1590,6 +1642,9 @@ const COMPONENT_UNITS: &[(&str, &str)] = &[
     ("e_off_tc", "1/K"),
     ("i_ref", "A"),
     ("v_ref", "V"),
+    // TurnOnEnergy
+    ("e_ref", "J"),
+    ("tc", "1/K"),
     // Foster elements of z_th_jc
     ("r", "K/W"),
     ("tau", "s"),
@@ -1720,6 +1775,8 @@ fn project_result_json(r: &jouleon_io::ProjectResult) -> Value {
             "conduction_w": d.conduction,
             "switching_w": d.switching,
             "reverse_recovery_w": d.reverse_recovery,
+            "turn_on": d.turn_on,
+            "recovery_free": d.recovery_free,
             "t_j_c": d.t_j,
             "t_j_max_c": d.t_j_max,
         })).collect::<Vec<_>>(),
@@ -1853,13 +1910,17 @@ fn buck_losses(args: &Value) -> Result<Value, String> {
         (Some(hs.id.as_str()), r.t_j_high_side),
         (Some(ls.id.as_str()), r.t_j_low_side),
     ])?;
+    let (on_hs, on_ls) = op
+        .turn_on_basis(&hs.electrical, &ls.electrical)
+        .map_err(|e| core_error(e, &[]))?;
     let mut warnings = buck_warnings(args, &op)?;
     warnings.losses(&t_j_warnings);
+    warnings.losses(&jouleon_io::turn_on_warnings([on_hs, on_ls]));
     let mut out = json!({
         "duty": op.duty(),
         "i_ripple_a": op.i_ripple,
-        "high_side": { "conduction_w": r.losses.high_side.conduction, "switching_w": r.losses.high_side.switching, "t_j_c": r.t_j_high_side, "t_j_max_c": limits[0] },
-        "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "t_j_c": r.t_j_low_side, "t_j_max_c": limits[1] },
+        "high_side": { "conduction_w": r.losses.high_side.conduction, "switching_w": r.losses.high_side.switching, "turn_on": on_hs, "t_j_c": r.t_j_high_side, "t_j_max_c": limits[0] },
+        "low_side": { "conduction_w": r.losses.low_side.conduction, "switching_w": r.losses.low_side.switching, "turn_on": on_ls, "t_j_c": r.t_j_low_side, "t_j_max_c": limits[1] },
         "total_w": r.losses.total(),
         "efficiency_switches_only": buck_efficiency(&op, r.losses.total())?,
     });
@@ -1953,6 +2014,10 @@ fn buck_switch(key: &str, v: &Value) -> Result<(MosfetParams, Option<f64>), Stri
             v_ref: field("v_ref", None)?,
             e_on_tc: field("e_on_tc", Some(0.0))?,
             e_off_tc: field("e_off_tc", Some(0.0))?,
+            freewheel: match v.get("freewheel") {
+                None | Some(Value::Null) => FreewheelData::default(),
+                Some(f) => freewheel_arg(f).map_err(|e| format!("{key}: freewheel: {e}"))?,
+            },
         },
         None,
     ))
@@ -2010,10 +2075,13 @@ fn buck_thermal(args: &Value) -> Result<Value, String> {
     let t = &r.temperatures;
     let (limits, t_j_warnings) =
         junction_limit_json(&[(hs_id.as_deref(), t.t_j[0]), (ls_id.as_deref(), t.t_j[1])])?;
+    let (on_hs, on_ls) = op.turn_on_basis(&hs, &ls).map_err(|e| core_error(e, &[]))?;
+    let turn_on = [on_hs, on_ls];
     let side = |l: &Losses, k: usize| {
         json!({
             "conduction_w": l.conduction,
             "switching_w": l.switching,
+            "turn_on": turn_on[k],
             "t_j_c": t.t_j[k],
             "t_j_max_c": limits[k],
             "t_case_c": t.t_case[k],
@@ -2021,6 +2089,7 @@ fn buck_thermal(args: &Value) -> Result<Value, String> {
     };
     let mut warnings = buck_warnings(args, &op)?;
     warnings.losses(&t_j_warnings);
+    warnings.losses(&jouleon_io::turn_on_warnings([on_hs, on_ls]));
     let total = r.losses.total();
     let mut out = json!({
         "duty": op.duty(),
@@ -2067,14 +2136,20 @@ fn half_bridge_losses(args: &Value) -> Result<Value, String> {
             "t_j_c": t_j,
         })
     };
-    let (limits, warnings) = junction_limit_json(&[
+    let (limits, mut warnings) = junction_limit_json(&[
         (Some(hs.id.as_str()), r.t_j_high_side),
         (Some(ls.id.as_str()), r.t_j_low_side),
     ])?;
+    let (on_hs, on_ls) = op
+        .turn_on_basis(&hs.electrical, &ls.electrical)
+        .map_err(|e| core_error(e, &[]))?;
+    warnings.extend(jouleon_io::turn_on_warnings([on_hs, on_ls]));
     let mut high_side = side(&r.losses.high_side, r.t_j_high_side);
     high_side["t_j_max_c"] = limits[0].clone();
+    high_side["turn_on"] = json!(on_hs);
     let mut low_side = side(&r.losses.low_side, r.t_j_low_side);
     low_side["t_j_max_c"] = limits[1].clone();
+    low_side["turn_on"] = json!(on_ls);
     let mut out = json!({
         "duty": r.losses.duty,
         "high_side": high_side,
@@ -2133,6 +2208,7 @@ fn b6_device(args: &Value, t_j_ref: f64) -> Result<(IgbtParams, DiodeParams), St
                 r_f_tc: 0.0,
                 e_rec_ref: field("e_rec_ref")?,
                 e_scaling: scaling,
+                recovery: None,
             };
             Ok((igbt, diode))
         }
@@ -2997,6 +3073,7 @@ fn shared_heatsink_temperatures(args: &Value) -> Result<Value, String> {
                 v_ref: 1.0,
                 e_on_tc: 0.0,
                 e_off_tc: 0.0,
+                freewheel: FreewheelData::default(),
             },
             p_fixed,
         });
@@ -3340,12 +3417,15 @@ mod tests {
             t_j: 180.0,
             t_j_max: 175.0,
         });
+        let e_on = keys(LossWarning::TurnOnEnergyMismatch {
+            basis: jouleon_core::losses::TurnOnBasis::TooHigh,
+        });
         let specs = specs();
         let desc = |name: &str| specs.iter().find(|s| s.name == name).unwrap().description;
         for (name, codes) in [
-            ("buck_losses", vec![&dcm, &t_j]),
-            ("buck_thermal", vec![&dcm, &t_j]),
-            ("half_bridge_losses", vec![&t_j]),
+            ("buck_losses", vec![&dcm, &t_j, &e_on]),
+            ("buck_thermal", vec![&dcm, &t_j, &e_on]),
+            ("half_bridge_losses", vec![&t_j, &e_on]),
             ("b6_thermal", vec![&t_j]),
         ] {
             let d = desc(name);
@@ -3385,6 +3465,7 @@ mod tests {
             v_ref: 60.0,
             e_on_tc: 0.0,
             e_off_tc: 0.0,
+            freewheel: FreewheelData::default(),
         };
         // High side from the library (device_id), low side inline: per-switch override.
         let mut a = buck_thermal_args();
@@ -3537,6 +3618,7 @@ mod tests {
             r_f_tc: 0.0,
             e_rec_ref: 0.004,
             e_scaling: s,
+            recovery: None,
         };
         let op = B6OperatingPoint {
             v_dc: 600.0,
@@ -3679,6 +3761,7 @@ mod tests {
                         r_f_tc: 0.0,
                         e_rec_ref: 0.004,
                         e_scaling: s,
+                        recovery: None,
                     },
                 )
             };
@@ -4335,6 +4418,7 @@ mod tests {
             v_ref: 1.0,
             e_on_tc: 0.0,
             e_off_tc: 0.0,
+            freewheel: FreewheelData::default(),
         };
         let (t, res) = sink
             .solve_coupled(

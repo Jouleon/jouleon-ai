@@ -1,5 +1,5 @@
 {
-  "format_version": 22,
+  "format_version": 23,
   "name": "Single-phase thyristor bridge",
   "units": "si",
   "parts": [

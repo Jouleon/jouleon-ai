@@ -1,5 +1,5 @@
 {
-  "format_version": 22,
+  "format_version": 23,
   "name": "Example: buck 48→12 V, 20 A with an embedded user component",
   "units": "si",
   "parts": [
@@ -359,6 +359,9 @@
           "r_ds_on_tc": 0.007,
           "e_on_ref": 0.00006,
           "e_off_ref": 0.00004,
+          "freewheel": {
+            "e_on_diode": "with_recovery"
+          },
           "i_ref": 50.0,
           "v_ref": 50.0
         },

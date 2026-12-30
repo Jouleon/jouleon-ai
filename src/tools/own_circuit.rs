@@ -35,7 +35,8 @@ pub(super) const LOSSES_DESCRIPTION: &str = "Simulates the own circuit of a Joul
      values follow the temperature after every update_interval. The heat sink is that of the project, \
      or the thermal network drawn in the schematic (kinds thermal_resistor, thermal_capacitor, \
      heat_source, fixed_temperature, thermal_ambient, device_heat). Returns devices [{name, library_id, \
-     conduction_w, switching_w, reverse_recovery_w, total_w, t_j_c (steady state, over time the mean \
+     conduction_w, switching_w, reverse_recovery_w, total_w, turn_on (how the turn-on energy fits the \
+     freewheeling device, null without a hard turn-on), recovery_free (the part has no recovery), t_j_c (steady state, over time the mean \
      of the averaging window), t_j_peak_c (over time: highest value in the window, else null), \
      t_j_max_c (limit of the part)}], device_loss_w, passive_loss_w, source_power_w, t_sink_c, \
      thermal_nodes [{name, t_c}] of a drawn thermal network, thyristors [{name, hold_off_s \
@@ -182,6 +183,7 @@ fn run_json(r: &CircuitProjectRun) -> Value {
                 "name": d.name, "library_id": d.library_id,
                 "conduction_w": d.conduction, "switching_w": d.switching,
                 "reverse_recovery_w": d.reverse_recovery, "total_w": d.total(),
+                "turn_on": d.turn_on, "recovery_free": d.recovery_free,
                 "t_j_c": d.t_j, "t_j_peak_c": d.t_j_peak, "t_j_max_c": d.t_j_max,
             })
         })

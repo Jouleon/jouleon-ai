@@ -4,6 +4,24 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.23.0] - 2026-12-29
+
+### Added
+
+- Inline MOSFETs of the loss tools: `freewheel` with the freewheeling device of the E_on test, a second turn-on energy
+  for the other kind of device and `recovery_free` (jouleon/jouleon#466). Inline diodes: `recovery`.
+- `import_plecs_model`: `e_on_diode`, the freewheeling device of the E_on measurement.
+- Loss tools, `periodic_steady_state`, `circuit_losses` and `evaluate_project` return `turn_on` for every switch: how the
+  turn-on energy fits the freewheeling device. A mismatch gives a warning with the direction
+  (`turn_on_energy_mismatch`). `evaluate_project` and `circuit_losses` also return `recovery_free`.
+- `warning_details` in the results of the topology tools and of `periodic_steady_state`.
+
+### Changed
+
+- The turn-on energy measured with the kind of freewheeling device that the converter has counts, if the part has it.
+  Parts without the new data give the same losses as before.
+- Pins jouleon-core 5.0.0, jouleon-library 5.0.0, jouleon-fem2d 3.2.4, jouleon-io 14.0.0 and jouleon-vcs 3.1.15.
+
 ## [3.22.0] - 2026-12-29
 
 ### Added
