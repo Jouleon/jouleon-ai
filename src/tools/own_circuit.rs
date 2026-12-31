@@ -36,7 +36,7 @@ pub(super) const LOSSES_DESCRIPTION: &str = "Simulates the own circuit of a Joul
      or the thermal network drawn in the schematic (kinds thermal_resistor, thermal_capacitor, \
      heat_source, fixed_temperature, thermal_ambient, device_heat). A drawn network without \
      semiconductor, also one without any circuit, gives its temperatures over time in every transient \
-     (t_stop up to hours, dt_max does not matter for it). Returns devices [{name, library_id, \
+     (without a circuit t_stop can be hours and dt_max does not matter). Returns devices [{name, library_id, \
      conduction_w, switching_w, reverse_recovery_w, total_w, turn_on (how the turn-on energy fits the \
      freewheeling device, null without a hard turn-on), recovery_free (the part has no recovery), t_j_c (steady state, over time the mean \
      of the averaging window), t_j_peak_c (over time: highest value in the window, else null), \
