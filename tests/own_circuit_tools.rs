@@ -149,6 +149,37 @@ fn the_temperature_over_time_follows_the_impedance() {
     close(num(&r["devices"][0]["t_j_c"]) - 25.0, RISE, 1e-3);
 }
 
+/// 10 W into 3 J/K with 2 K/W to ambient and no circuit at all: τ = 6 s, 25 °C + 20 K·(1 − e^(−t/τ)).
+#[test]
+fn a_thermal_network_alone() {
+    let ends = &["n", "amb"][..];
+    let parts = [
+        ("P1", "heat_source", json!({ "p": 10.0 }), None, ends),
+        (
+            "C1",
+            "thermal_capacitor",
+            json!({ "c_th": 3.0 }),
+            None,
+            ends,
+        ),
+        ("Rt", "thermal_resistor", json!({ "r_th": 2.0 }), None, ends),
+        ("TA", "thermal_ambient", Value::Null, None, &["amb"]),
+    ];
+    let p = project(&parts, json!({ "t_stop": 1.0, "h_max": 1e-6 }));
+    let r = call("circuit_losses", &json!({ "project": p, "t_stop": 12.0 })).unwrap();
+    close(num(&r["thermal_nodes"][0]["t_c"]), 45.0, 1e-9);
+    let (t, y) = (&r["series"]["t_s"], &r["series"]["signals"]["T(n)"]);
+    assert_eq!(y["unit"], "°C");
+    for (t, y) in (t.as_array().unwrap().iter()).zip(y["values"].as_array().unwrap()) {
+        close(num(y), 45.0 - 20.0 * (-num(t) / 6.0).exp(), 1e-9);
+    }
+    // The transient of the circuit alone has nothing to simulate and says so.
+    let s = &p["study"]["schematic"];
+    let args = json!({ "schematic": s, "t_stop": 1e-3, "dt_max": 1e-6, "sample_times": [1e-3] });
+    let e = call("schematic_simulate", &args).unwrap_err();
+    assert!(e.contains("circuit_losses"), "{e}");
+}
+
 #[test]
 fn wrong_settings_of_the_own_circuit_are_errors() {
     let e = |args: Value| call("circuit_losses", &args).unwrap_err();
