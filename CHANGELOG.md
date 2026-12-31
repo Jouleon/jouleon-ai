@@ -4,6 +4,18 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.24.0] - 2026-12-31
+
+### Added
+
+- `circuit_losses` gives the temperatures over time of a drawn thermal network without semiconductor, alone or next
+  to a circuit. The descriptions name the second pin `ref` of heat capacity and heat source.
+
+### Changed
+
+- `schematic_simulate` refers a schematic that has only a thermal network to `circuit_losses`.
+- Pin jouleon-core 5.1.0, jouleon-library 5.0.2, jouleon-fem2d 3.2.6, jouleon-io 14.1.0 and jouleon-vcs 3.1.17.
+
 ## [3.23.1] - 2026-12-30
 
 ### Changed

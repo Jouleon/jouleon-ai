@@ -34,19 +34,22 @@ pub(super) const LOSSES_DESCRIPTION: &str = "Simulates the own circuit of a Joul
      energies at the edges, transient thermal network of the parts and the heat sink; the on-state \
      values follow the temperature after every update_interval. The heat sink is that of the project, \
      or the thermal network drawn in the schematic (kinds thermal_resistor, thermal_capacitor, \
-     heat_source, fixed_temperature, thermal_ambient, device_heat). Returns devices [{name, library_id, \
+     heat_source, fixed_temperature, thermal_ambient, device_heat). A drawn network without \
+     semiconductor, also one without any circuit, gives its temperatures over time in every transient \
+     (t_stop up to hours, dt_max does not matter for it). Returns devices [{name, library_id, \
      conduction_w, switching_w, reverse_recovery_w, total_w, turn_on (how the turn-on energy fits the \
      freewheeling device, null without a hard turn-on), recovery_free (the part has no recovery), t_j_c (steady state, over time the mean \
      of the averaging window), t_j_peak_c (over time: highest value in the window, else null), \
      t_j_max_c (limit of the part)}], device_loss_w, passive_loss_w, source_power_w, t_sink_c, \
-     thermal_nodes [{name, t_c}] of a drawn thermal network, thyristors [{name, hold_off_s \
+     thermal_nodes [{name, t_c}] of a drawn thermal network (as t_j_c; without semiconductor always the \
+     steady state, which the run may not have reached: its end is the last value of the series), thyristors [{name, hold_off_s \
      (shortest time from the end of the current to the next forward voltage, null = none), t_q_s, \
      violations}] (count of turn-offs with a hold-off time below t_q: a real thyristor would conduct again), window_s (averaging window), warnings and \
      series {t_s, signals: {expression: {unit, values}}}. signals are expressions of V(node), \
      I(element), and with temperatures over time T(device) in °C, P(device) in W and T(name) of a net \
-     or probe of the drawn thermal network; default with junction_over_time: every T and P. Heating \
-     takes much longer than a switching period: a short run shows the ripple, for the warm-up over \
-     seconds use load_profile_simulate. Units: s, °C, K, W, J/K.";
+     or probe of the drawn thermal network; default: every T and P. Heating \
+     takes much longer than a switching period: a short run of a switched circuit shows the ripple, for \
+     its warm-up over seconds use load_profile_simulate. Units: s, °C, K, W, J/K.";
 
 pub(super) fn losses_schema(project: Value) -> Value {
     json!({
@@ -58,7 +61,7 @@ pub(super) fn losses_schema(project: Value) -> Value {
             "period": { "type": "number", "description": "Period in s, > 0, whose last one is the averaging window; default that of the project" },
             "junction_over_time": {
                 "type": "object",
-                "description": "Junction temperatures over time; {} uses the defaults. Default: the setting of the project. Not with a fixed junction temperature of the project",
+                "description": "Junction temperatures over time; {} uses the defaults. Default: the setting of the project. Not with a fixed junction temperature of the project. Without semiconductor only start counts",
                 "properties": {
                     "start": {
                         "type": "object",

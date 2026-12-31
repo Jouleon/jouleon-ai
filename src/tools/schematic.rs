@@ -64,7 +64,7 @@ pub(super) const SIMULATE_DESCRIPTION: &str = "Time-domain simulation of a schem
 pub(super) fn schematic_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Schematic file content (*.jsch.json; schematic_create and propose_schematic return one) as JSON object: format_version 1, title, symbols [{name, kind, params, position {x, y}, rotation, mirror}], wires [{points}], junctions; parameters in SI units (Ω, F, H, V, A, s, Hz). An inductor may have params.saturation, a capacitor params.bias (nonlinear_characteristic makes both). thyristor {r_on, r_off, v_t0, t_q, firing {f_line in Hz, natural, alpha, width in rad, follows: name of the thyristor whose firing angle it takes}}: one alpha sets a whole bridge. Thermal symbols are on nets of their own: thermal_resistor {r_th} in K/W, thermal_capacitor {c_th} in J/K, heat_source {p} in W, fixed_temperature {t} in °C, thermal_ambient, device_heat {device, at: case | junction} (the net that a semiconductor heats); they act only in a project (circuit_losses). Pass it unchanged"
+        "description": "Schematic file content (*.jsch.json; schematic_create and propose_schematic return one) as JSON object: format_version 1, title, symbols [{name, kind, params, position {x, y}, rotation, mirror}], wires [{points}], junctions; parameters in SI units (Ω, F, H, V, A, s, Hz). An inductor may have params.saturation, a capacitor params.bias (nonlinear_characteristic makes both). thyristor {r_on, r_off, v_t0, t_q, firing {f_line in Hz, natural, alpha, width in rad, follows: name of the thyristor whose firing angle it takes}}: one alpha sets a whole bridge. Thermal symbols are on nets of their own: thermal_resistor {r_th} in K/W, thermal_capacitor {c_th} in J/K, heat_source {p} in W, fixed_temperature {t} in °C, thermal_ambient, device_heat {device, at: case | junction} (the net that a semiconductor heats). thermal_capacitor and heat_source have the pins t (0, -2) and ref (0, 2): ref closes the circuit, for a capacitor at thermal_ambient or a fixed temperature, for a source at the net that it takes the heat from. Thermal symbols act only in a project (circuit_losses), with a circuit or alone. Pass it unchanged"
     })
 }
 
@@ -444,6 +444,12 @@ pub(super) fn schematic_to_netlist(args: &Value) -> Result<Value, String> {
 pub(super) fn schematic_simulate(args: &Value) -> Result<Value, String> {
     let s = schematic_arg(args)?;
     let n = s.to_circuit().map_err(|e| e.to_string())?;
+    if n.circuit.elements.is_empty() && !n.thermal.is_empty() {
+        return Err(
+            "the schematic has only a thermal network: circuit_losses calculates it in a project"
+                .into(),
+        );
+    }
     let probes = n.probes.iter().map(|p| (p.name.clone(), p.node)).collect();
     let nodes = n.circuit.nodes.clone();
     let controller = args
