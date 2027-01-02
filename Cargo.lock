@@ -1301,7 +1301,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2592,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-ai"
-version = "3.24.0"
+version = "3.25.0"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -2606,16 +2606,16 @@ dependencies = [
 
 [[package]]
 name = "jouleon-core"
-version = "5.1.0"
-source = "git+https://github.com/jouleon/jouleon-core?tag=v5.1.0#0cc0f318539bc588e48f92deba2334f4997a8714"
+version = "6.0.0"
+source = "git+https://github.com/jouleon/jouleon-core?tag=v6.0.0#3b56f931720e510ec7f85d55c7b230330c2c56da"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "jouleon-fem2d"
-version = "3.2.6"
-source = "git+https://github.com/jouleon/jouleon-fem2d?tag=v3.2.6#ecc60781479937571b5af0b0414338f857de2bac"
+version = "3.2.7"
+source = "git+https://github.com/jouleon/jouleon-fem2d?tag=v3.2.7#485b683fdce33f541b627a40ef386390eedea76b"
 dependencies = [
  "jouleon-core",
  "num-complex",
@@ -2625,8 +2625,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-io"
-version = "14.1.0"
-source = "git+https://github.com/jouleon/jouleon-io?tag=v14.1.0#023595fcda9452c186ec43909bcab1e27f186076"
+version = "15.0.0"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v15.0.0#b8d19f6a7dec6daf9637610f4908e37af8b73b1d"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -2641,8 +2641,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-library"
-version = "5.0.2"
-source = "git+https://github.com/jouleon/jouleon-library?tag=v5.0.2#fdd4faf8104a955cf2a1768d8a2e815a06c059f0"
+version = "6.0.0"
+source = "git+https://github.com/jouleon/jouleon-library?tag=v6.0.0#7542de7dbfd51bcceb0c31acc5ac871d90c787f1"
 dependencies = [
  "jouleon-core",
  "pdf-extract",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-llm"
-version = "3.24.0"
+version = "3.25.0"
 dependencies = [
  "base64",
  "jouleon-ai",
@@ -2667,16 +2667,16 @@ dependencies = [
 
 [[package]]
 name = "jouleon-sketch"
-version = "14.1.0"
-source = "git+https://github.com/jouleon/jouleon-io?tag=v14.1.0#023595fcda9452c186ec43909bcab1e27f186076"
+version = "15.0.0"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v15.0.0#b8d19f6a7dec6daf9637610f4908e37af8b73b1d"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "jouleon-surrogate"
-version = "14.1.0"
-source = "git+https://github.com/jouleon/jouleon-io?tag=v14.1.0#023595fcda9452c186ec43909bcab1e27f186076"
+version = "15.0.0"
+source = "git+https://github.com/jouleon/jouleon-io?tag=v15.0.0#b8d19f6a7dec6daf9637610f4908e37af8b73b1d"
 dependencies = [
  "burn",
  "jouleon-core",
@@ -2685,8 +2685,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-vcs"
-version = "3.1.17"
-source = "git+https://github.com/jouleon/jouleon-vcs?tag=v3.1.17#697e21af17382db86f15e76e2cda827a3ef61ca8"
+version = "3.1.18"
+source = "git+https://github.com/jouleon/jouleon-vcs?tag=v3.1.18#5c06c12dc883fb539bb8ec1677c756c06282d2d6"
 dependencies = [
  "gix",
  "gix-pack",
@@ -3695,7 +3695,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4031,7 +4031,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4381,7 +4381,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

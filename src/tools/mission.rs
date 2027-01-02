@@ -40,7 +40,7 @@ pub(super) const DESCRIPTION: &str = "Simulation mode 4 of a Jouleon project (fo
      an own circuit (study type circuit) has circuit_channels {symbol, parameter} instead, next to \
      ambient_temperature; in a CSV they are columns like Iload.value [A]. Its circuit is simulated \
      once per operating point (at most 200 simulations), so use step interpolation with a few \
-     different values. Each step \
+     different values; a resistor with a device_heat symbol is a device too, without lifetime. Each step \
      evaluates the mode-1 losses at the current junction temperatures and advances a transient \
      thermal network of the project's thermal setup (Foster Z_th,jc as Cauer ladder; shared \
      heat sink with c_sink in J/K). Returns per device (study order) t_j_max_c, t_j_min_c, \
