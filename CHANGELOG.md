@@ -4,6 +4,19 @@ All notable changes to `jouleon-ai` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.25.0] - 2027-01-02
+
+### Added
+
+- `circuit_losses` returns the resistors that heat the drawn thermal network (jouleon/jouleon#474) as `resistors`: loss,
+  resistance and temperature; the series have `T(R1)` and `P(R1)`. `app_calculate` has the same list. The descriptions
+  name `tc` and `t_ref` of a resistor and a resistor as `device` of `device_heat`.
+
+### Changed
+
+- Pin jouleon-core 6.0.0, jouleon-library 6.0.0, jouleon-fem2d 3.2.7, jouleon-io 15.0.0 (project format 24) and
+  jouleon-vcs 3.1.18.
+
 ## [3.24.0] - 2026-12-31
 
 ### Added
