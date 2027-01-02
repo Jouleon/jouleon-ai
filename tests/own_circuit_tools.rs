@@ -347,3 +347,60 @@ fn wrong_characteristics_are_errors() {
         "{text}"
     );
 }
+
+/// 10 V across 10 Ω at 25 °C on 5 K/W: 75 °C, and with α = 0.004 1/K θ·(1 + α·θ) = 50 K.
+#[test]
+fn a_resistor_heats_the_drawn_network() {
+    let with = |tc: f64| {
+        let v = json!({ "waveform": { "Dc": { "value": 10.0 } } });
+        let parts = [
+            ("V1", "voltage_source", v, None, &["a", "0"][..]),
+            (
+                "R1",
+                "resistor",
+                json!({ "r": 10.0, "tc": tc }),
+                None,
+                &["a", "0"],
+            ),
+            (
+                "H1",
+                "device_heat",
+                json!({ "device": "R1" }),
+                None,
+                &["body"],
+            ),
+            (
+                "Rt",
+                "thermal_resistor",
+                json!({ "r_th": 5.0 }),
+                None,
+                &["body", "amb"],
+            ),
+            ("TA", "thermal_ambient", Value::Null, None, &["amb"]),
+        ];
+        let mut p = project(&parts, short());
+        p["format_version"] = json!(24);
+        p
+    };
+    let args = json!({ "project": with(0.0), "junction_over_time": {} });
+    let r = call("circuit_losses", &args).unwrap();
+    assert_eq!(
+        (&r["devices"], &r["device_loss_w"]),
+        (&json!([]), &json!(0.0))
+    );
+    let x = &r["resistors"][0];
+    assert_eq!(x["name"], "R1");
+    close(num(&x["loss_w"]), 10.0, 1e-9);
+    assert_eq!(r["series"]["signals"]["T(R1)"]["unit"], "°C");
+    assert_eq!(r["series"]["signals"]["P(R1)"]["unit"], "W");
+
+    let r = call("circuit_losses", &json!({ "project": with(0.004) })).unwrap();
+    let x = &r["resistors"][0];
+    let rise = (-1.0 + (1.0f64 + 4.0 * 0.004 * 50.0).sqrt()) / (2.0 * 0.004);
+    close(num(&x["t_c"]) - 25.0, rise, 1e-4);
+    close(num(&x["loss_w"]), rise / 5.0, 1e-4);
+    close(num(&x["r_ohm"]), 10.0 * (1.0 + 0.004 * rise), 1e-4);
+    let doc = jouleon_io::ProjectDocument::from_json(&with(0.004).to_string()).unwrap();
+    let app = jouleon_ai::app_actions::run_result(&doc).unwrap();
+    assert_eq!(app["resistors"], r["resistors"]);
+}

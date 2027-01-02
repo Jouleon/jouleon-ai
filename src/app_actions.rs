@@ -557,6 +557,9 @@ pub fn run_result(doc: &ProjectDocument) -> Result<Value, String> {
         if let Some(t) = r.t_sink {
             out["t_sink_c"] = json!(t);
         }
+        if !r.resistors.is_empty() {
+            out["resistors"] = json!(crate::tools::own_circuit::resistors(&r));
+        }
         if !r.thermal_nodes.is_empty() {
             out["thermal_nodes"] = json!(crate::tools::own_circuit::thermal_nodes(&r));
         }
